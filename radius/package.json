@@ -158,7 +158,7 @@
     "@inspector/logger": "workspace:*",
     "@inspector/observability": "workspace:*",
     "@inspector/profile-extractor": "workspace:*",
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.0",
     "@nationaldesignstudio/rampart-edge": "2.0.5",
     "@pierre/diffs": "^1.4.1",
     "@sentry-internal/node-cpu-profiler": "2.4.1",
