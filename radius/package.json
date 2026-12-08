@@ -205,7 +205,7 @@
     "react-markdown": "^10.1.0",
     "react-syntax-highlighter": "^16.1.0",
     "remark-gfm": "^4.0.1",
-    "sharp": "0.34.5",
+    "sharp": "0.35.5",
     "smol-toml": "^1.7.1",
     "sonner": "^2.0.7",
     "streamdown": "^2.5.0",
