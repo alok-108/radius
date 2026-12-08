@@ -7913,7 +7913,15 @@ function registerPagePopupHandlers(): void {
   )
 }
 
-installTextContextMenu()
+installTextContextMenu({
+  openUrlInNewTab: (url, { ownerWindow }) => {
+    if (ownerWindow && !ownerWindow.isDestroyed()) {
+      sendOpenUrlInTab(ownerWindow, { url, active: true })
+      return
+    }
+    return openUrlInProfile(resolveExternalLinkProfileId(), url)
+  },
+})
 registerWorkOSAuthProtocol()
 
 const updateDockIcon = createAppIconController({

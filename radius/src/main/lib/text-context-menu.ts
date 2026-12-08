@@ -8,7 +8,22 @@ import {
   type WebContents,
 } from 'electron'
 
+import { showExternalProtocolDialog } from '@main/features/navigation/external-protocol-dialog'
+
 import { electronClipboard } from './electron-clipboard.ts'
+import {
+  classifyContextMenuLinkUrl,
+  routeContextMenuLink,
+  type ContextMenuLinkRoute,
+  type TextContextMenuHandlers,
+} from './text-context-menu-routing.ts'
+
+export {
+  classifyContextMenuLinkUrl,
+  routeContextMenuLink,
+  type ContextMenuLinkRoute,
+  type TextContextMenuHandlers,
+}
 
 /**
  * Show a native text context menu (Cut/Copy/Paste/Select All, plus link and
@@ -25,10 +40,17 @@ import { electronClipboard } from './electron-clipboard.ts'
  * selection, `Paste` only when an editable element is focused with clipboard
  * content available, etc.
  */
-export function installTextContextMenu(): void {
+export function installTextContextMenu(handlers: TextContextMenuHandlers = {}): void {
+  const resolvedHandlers: TextContextMenuHandlers = {
+    confirmExternalProtocol: showExternalProtocolDialog,
+    openExternal: (url) => shell.openExternal(url),
+    getOwnerWindow: (wc) => BrowserWindow.fromWebContents(wc),
+    ...handlers,
+  }
+
   app.on('web-contents-created', (_event, wc) => {
     wc.on('context-menu', (_evt, params) => {
-      const template = buildTemplate(wc, params)
+      const template = buildTemplate(wc, params, resolvedHandlers)
       if (template.length === 0) return
       const menu = Menu.buildFromTemplate(template)
       const ownerWindow = BrowserWindow.fromWebContents(wc)
@@ -43,10 +65,11 @@ export function installTextContextMenu(): void {
 function buildTemplate(
   wc: WebContents,
   params: ContextMenuParams,
+  handlers: TextContextMenuHandlers,
 ): MenuItemConstructorOptions[] {
   const items: MenuItemConstructorOptions[] = []
 
-  appendLinkItems(items, params)
+  appendLinkItems(items, wc, params, handlers)
 
   // Preserve app-wide editor and selected-text menus first. Fullscreen chat image
   // previews clear accidental selection before the context menu opens, so the
@@ -64,18 +87,26 @@ function buildTemplate(
 
 function appendLinkItems(
   items: MenuItemConstructorOptions[],
+  wc: WebContents,
   params: ContextMenuParams,
+  handlers: TextContextMenuHandlers,
 ): void {
   const linkURL = params.linkURL ?? ''
   if (linkURL.length === 0) return
 
-  items.push(
-    {
+  const route = classifyContextMenuLinkUrl(linkURL)
+  if (route.action !== 'reject') {
+    items.push({
       label: 'Open Link in New Tab',
       click: () => {
-        void shell.openExternal(linkURL)
+        void routeContextMenuLink(linkURL, wc, handlers).catch((error) => {
+          console.warn('[browser-shell:context-menu] failed to route link', error)
+        })
       },
-    },
+    })
+  }
+
+  items.push(
     {
       label: 'Copy Link',
       click: () => {
