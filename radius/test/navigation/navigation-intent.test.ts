@@ -130,6 +130,28 @@ test('host:port input is a hostname, not a scheme', () => {
   assert.equal(withPath.direct, true)
 })
 
+test('an IPv4 address is a destination, not a search, and goes to http', () => {
+  for (const input of [
+    '127.0.0.1',
+    '192.168.1.1',
+    '192.168.1.10',
+    '127.0.0.1:8080',
+    '10.0.0.1/admin',
+    '10.0.0.1:3000/path?q=1#top',
+  ]) {
+    const intent = classifyNavigationInput(input)
+    assert.equal(intent.reason, 'hostname', input)
+    assert.equal(intent.url, `http://${input}`)
+    assert.equal(intent.direct, true)
+  }
+})
+
+test('numbers that are not an IPv4 address are still searched', () => {
+  for (const input of ['1.5', '1.2.3', '1.2.3.4.5', '256.1.1.1', '192.168.1.1 router login']) {
+    assert.equal(classifyNavigationInput(input).reason, 'search', input)
+  }
+})
+
 test('real schemes are not mistaken for host:port input', () => {
   for (const input of [
     'mailto:a@b.com',
