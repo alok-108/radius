@@ -6,7 +6,7 @@ import test from 'node:test'
 
 import type { AddRemoteMachineResult, RemoteMachine, SshHost } from '@sandbox-technologies/radius-cli/machines'
 
-import { createFolderForNewProject, todayStamp } from '../../src/main/lib/chat/chat-folder-name.ts'
+import { createFolderForNewProject } from '../../src/main/lib/chat/chat-folder-name.ts'
 import {
   ADD_PROJECT_POLL_MS,
   runAddProjectDialog,
@@ -162,18 +162,18 @@ test('a project with a name and no folder is made in a new folder; with neither 
   assert.equal(hidden(), 1)
 })
 
-test('the folder of a project that was only named is where a chat outside any project gets its own', () => {
+test('the folder of a project that was only named is named after the project, with no date', () => {
   const root = mkdtempSync(join(tmpdir(), 'radius-new-project-'))
   try {
     const first = createFolderForNewProject('My Notes!', root)
-    assert.equal(first, join(root, `${todayStamp()}-my-notes`))
+    assert.equal(first, join(root, 'my-notes'))
     assert.ok(statSync(first).isDirectory())
-    // The same name again today is another project: it gets a folder of its own.
-    assert.equal(basename(createFolderForNewProject('my notes', root)), `${todayStamp()}-my-notes-2`)
-    assert.equal(basename(createFolderForNewProject('My Notes', root)), `${todayStamp()}-my-notes-3`)
+    // The same name again is another project: it gets a folder of its own.
+    assert.equal(basename(createFolderForNewProject('my notes', root)), 'my-notes-2')
+    assert.equal(basename(createFolderForNewProject('My Notes', root)), 'my-notes-3')
     // A name with nothing a folder name is made of still gets a folder.
-    assert.equal(basename(createFolderForNewProject('日本語', root)), `${todayStamp()}-project`)
-    assert.ok(existsSync(join(root, `${todayStamp()}-project`)))
+    assert.equal(basename(createFolderForNewProject('日本語', root)), 'project')
+    assert.ok(existsSync(join(root, 'project')))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
