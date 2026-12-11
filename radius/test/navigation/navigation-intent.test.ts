@@ -138,6 +138,9 @@ test('an IPv4 address is a destination, not a search, and goes to http', () => {
     '127.0.0.1:8080',
     '10.0.0.1/admin',
     '10.0.0.1:3000/path?q=1#top',
+    '0.0.0.0',
+    '255.255.255.255',
+    '10.0.0.1:65535',
   ]) {
     const intent = classifyNavigationInput(input)
     assert.equal(intent.reason, 'hostname', input)
@@ -147,7 +150,7 @@ test('an IPv4 address is a destination, not a search, and goes to http', () => {
 })
 
 test('numbers that are not an IPv4 address are still searched', () => {
-  for (const input of ['1.5', '1.2.3', '1.2.3.4.5', '256.1.1.1', '192.168.099.1', '010.0.0.1', '192.168.1.1 router login']) {
+  for (const input of ['1.5', '1.2.3', '1.2.3.4.5', '256.1.1.1', '192.168.099.1', '010.0.0.1', '10.0.0.1:99999', '192.168.1.1 router login']) {
     assert.equal(classifyNavigationInput(input).reason, 'search', input)
   }
 })

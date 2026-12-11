@@ -237,11 +237,21 @@ function isHostWithPort(input: string): boolean {
 }
 
 function hasIpv4Host(input: string): boolean {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d{1,5})?(?=[/?#]|$)/.exec(input)
+  if (/\s/.test(input)) return false
+  const match = /^((?:\d{1,3}\.){3}\d{1,3})(?::\d{1,5})?(?=[/?#]|$)/.exec(input)
+  if (!match) return false
+  const host = match[1]
   // A part with a leading zero is read as octal by the URL parser (`099` is
   // invalid, `010` is 8), so only plain decimal parts count as an address.
-  return !/\s/.test(input) && match !== null &&
-    match.slice(1).every((octet) => /^(?:0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255)
+  if (!host.split('.').every((octet) => /^(?:0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255)) {
+    return false
+  }
+  // The URL must open as typed: a port above 65535 makes it invalid.
+  try {
+    return new URL(`http://${input}`).hostname === host
+  } catch {
+    return false
+  }
 }
 
 function hasDottedHost(input: string): boolean {
