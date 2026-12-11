@@ -147,7 +147,7 @@ test('an IPv4 address is a destination, not a search, and goes to http', () => {
 })
 
 test('numbers that are not an IPv4 address are still searched', () => {
-  for (const input of ['1.5', '1.2.3', '1.2.3.4.5', '256.1.1.1', '192.168.1.1 router login']) {
+  for (const input of ['1.5', '1.2.3', '1.2.3.4.5', '256.1.1.1', '192.168.099.1', '010.0.0.1', '192.168.1.1 router login']) {
     assert.equal(classifyNavigationInput(input).reason, 'search', input)
   }
 })
