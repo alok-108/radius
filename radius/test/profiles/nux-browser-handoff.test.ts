@@ -334,7 +334,8 @@ for (const mode of ['onboarding', 'reauth'] as const) for (const outcome of ['co
       startupNativeNuxBrowserWindow: null,
       nativeNuxAnalytics: { start: () => {}, finish: () => {}, stepFailed: () => {} },
       nativeNuxBrowserImportDiscovery: { reset: () => {}, prewarm: () => {} },
-      nativeNuxPendingHarnessConnection: null, nativeNuxPendingEmailVerification: null,
+      nativeNuxPendingHarnessConnection: null, nativeNuxPendingEmailVerification: null, nativeNuxExternalOAuthRequestId: undefined,
+      startWorkOSAuthCallbackRouting: () => { events.push('start-auth-routing') },
       disposeNativeNuxPasswordSetup: () => {},
       nativeNuxInitialColor: () => '#112233', nativeNuxInitialLook: () => defaultSpaceLook(), nativeNuxAgentHarnesses: () => [], nativeNuxAssets: () => ({}),
       nativeNuxWorkspace: () => ({ selectedSpaceID: '', spaces: [] }),
@@ -356,7 +357,7 @@ for (const mode of ['onboarding', 'reauth'] as const) for (const outcome of ['co
       assert.equal(browserPromptsSuppressed(window), false, 'failed attachment cannot leave the browser blocked')
       return
     }
-    assert.deepEqual(events, ['attach-before-load', 'load-browser', 'show-nux'])
+    assert.deepEqual(events, ['attach-before-load', 'load-browser', 'show-nux', 'start-auth-routing'])
     assert.equal(browserPromptsSuppressed(window), true)
     state.startupNativeNuxCloseRequestedAsCompletion = true
     assert.equal(browserPromptsSuppressed(window), true, 'completion click must not unblock during the fade')
@@ -384,6 +385,7 @@ for (const outcome of ['complete', 'unavailable', 'throw', 'replaced'] as const)
     const setup = { snapshot: () => ({}) }
     const state = {
       exports: {} as { replay: (section: string) => void },
+      nativeNuxExternalOAuthRequestId: undefined as string | undefined,
       console: { warn() {} }, suppressBrowserPrompts,
       nativeNuxSkip: { reset() {} },
       nativeNuxImportLifecycle: {

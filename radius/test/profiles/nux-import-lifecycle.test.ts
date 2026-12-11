@@ -197,7 +197,7 @@ test('close, replay, startup teardown and replay window close invalidate ownersh
   assert.match(handoff, /if \(!bridge\.completeNuxInBrowserWindow\(\)\) \{[\s\S]*?throw new Error[^\n]*\n\s*\}\s*disposeNativeNuxPasswordSetup\(\)\s*nativeNuxImportLifecycle.invalidate\(\)/,
     'Same-window completion invalidates import/password ownership only after native completion is accepted')
   assert.match(main, /function replayNuxFromDevMenu[^{]+\{\s*const isCurrentImportSession = nativeNuxImportLifecycle.startSession\(\)/)
-  assert.match(main, /onClose: \(\) => \{\s*releaseBrowserPrompts\(\)\s*if \(isCurrentImportSession\(\)\) \{\s*nativeNuxImportLifecycle.invalidate\(\)\s*disposeNativeNuxPasswordSetup\(\)/)
+  assert.match(main, /onClose: \(\) => \{\s*releaseBrowserPrompts\(\)\s*if \(isCurrentImportSession\(\)\) \{\s*nativeNuxExternalOAuthRequestId = undefined\s*nativeNuxImportLifecycle.invalidate\(\)\s*disposeNativeNuxPasswordSetup\(\)/)
   const startup = main.slice(main.indexOf('async function playStartupNativeNux('), main.indexOf('async function restoreStartupNuxOrInitialBrowserWindows('))
   const finish = startup.slice(startup.indexOf('const finish ='), startup.indexOf('const data: NativeNuxWindowData'))
   assert.match(finish, /if \(settled\) return\s*settled = true/)
