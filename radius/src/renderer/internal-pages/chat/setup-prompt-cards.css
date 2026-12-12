@@ -1,11 +1,30 @@
+.setup-prompt-group {
+  grid-row: 3;
+  align-self: start;
+  width: min(100%, calc(var(--container-3xl, 48rem) - var(--spacing, .25rem) * 4));
+  max-height: 100%;
+  overflow-y: auto;
+  padding: clamp(8px, 1.5vh, 12px) 4px 4px;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.setup-prompt-dismiss {
+  display: block;
+  margin: 0 0 4px auto;
+  padding: 4px 6px;
+  font-size: 12px;
+  color: var(--theme-fg-secondary);
+  cursor: pointer;
+}
+
+.setup-prompt-dismiss:hover {
+  color: var(--theme-fg-primary);
+}
+
 .setup-prompt-cards {
   display: flex;
   gap: 8px;
-  width: min(100%, calc(var(--container-3xl, 48rem) - var(--spacing, .25rem) * 4));
-}
-
-.internal-chat-start-greeting:has(.setup-prompt-cards) {
-  gap: clamp(12px, 3vh, 24px);
 }
 
 .setup-prompt-card {

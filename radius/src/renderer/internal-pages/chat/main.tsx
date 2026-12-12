@@ -4695,7 +4695,7 @@ function ChatInternalPage({
           disabled={isWorktreeCreating}
         >{projectTriggerLabel}</button>?</> : 'What can I help you with?'}</h1>
         {!hasAttachedProject && !isStartTransitioning &&
-          <SetupPromptCards skills={newtabGlobalSnapshot.skills} onChoose={fillSetupPrompt} />}
+          <SetupPromptCards skills={newtabGlobalSnapshot.skills} onChoose={fillSetupPrompt} onDismiss={focusChatInput} />}
       </div>
     </div>
   ) : null

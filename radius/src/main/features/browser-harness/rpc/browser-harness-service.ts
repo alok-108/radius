@@ -4,7 +4,7 @@ import type { RadiusAgentHostBrowserHarnessContext } from '@shared/agent-runtime
 import { READ_ONLY_BROWSER_HARNESS_METHODS } from '../operations/browser-harness-constants.ts'
 import { browserHarnessOperations } from '../operations/index.ts'
 import { resolveBrowserRunActionTraceMode, resolveFailureSnapshotDirForMode } from '../operations/run.ts'
-import { browserSessions } from '../session/index.ts'
+import { assertBrowserTabControlHeld, browserSessions } from '../session/index.ts'
 import { getBrowserPageSession } from '../page-session/index.ts'
 import { captureFailureSnapshot } from '../user-runtime/failure-snapshot.ts'
 import { assertBrowserHarnessControlLeaseActive } from './browser-harness-control-lease.ts'
@@ -63,7 +63,10 @@ class BrowserHarnessService {
             action: method === 'browser_navigate' ? 'navigate' : 'read',
           }, title)
           return await this.dispatch(payload, context, input)
-        }, () => assertBrowserHarnessControlLeaseActive(context?.controlLease, method || 'browser_harness'),
+        }, (targetId) => {
+          assertBrowserHarnessControlLeaseActive(context?.controlLease, method || 'browser_harness')
+          if (targetId !== undefined) assertBrowserTabControlHeld(targetId, context?.controlLease)
+        },
         shouldAnimateBrowserHarnessCursorInput)
       } catch (error) {
         await this.snapshotRpcFailure(method, context, error)
@@ -198,7 +201,7 @@ class BrowserHarnessService {
     context: RadiusAgentHostBrowserHarnessContext | undefined,
   ): Promise<Record<string, unknown>> {
     const session = browserSessions.for(context)
-    const { page } = await session.ensureActivePageWithInfo(context, { allowCreate: false })
+    const { page } = await session.ensureActivePageWithInfo(context, { readOnly: true })
     const url = page.wc.getURL()
     const electronSession = page.wc.session as typeof page.wc.session & {
       getContentBlockingPrefs?: () => unknown

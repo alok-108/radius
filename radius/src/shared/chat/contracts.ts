@@ -628,6 +628,8 @@ export type BrowserShellPickFilesResponse =
   | { success: false; paths: [] }
 
 export interface BrowserShellChatEndPayload {
+  /** Set by main after capturing the terminal failure, never an SDK message. */
+  reportedRunId?: string
   ok: boolean
   reason?: 'completed' | 'aborted' | 'error' | 'unsupported-runtime'
   message?: string

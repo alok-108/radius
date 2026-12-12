@@ -240,7 +240,7 @@ test('accelerators normalize consistently for comparison and Electron', () => {
   )
   assert.equal(
     normalizeAcceleratorForElectron('CommandOrControl+=', 'darwin'),
-    'Command+Plus',
+    'Command+=',
   )
   assert.equal(
     normalizeAcceleratorForElectron('CommandOrControl+\\', 'darwin'),

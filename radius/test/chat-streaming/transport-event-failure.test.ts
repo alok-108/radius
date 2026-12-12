@@ -14,7 +14,7 @@ const compiled = ts.transpileModule(readFileSync(new URL(
 }).outputText
 
 type Event = { eventId: string; seq: number; kind: string; payload: Record<string, unknown> }
-type End = { ok: boolean; reason?: string; message?: string }
+type End = { reportedRunId?: string; ok: boolean; reason?: string; message?: string }
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -216,4 +216,13 @@ test('a failed completion listener cannot strand the transport consumer', async 
   assert.equal(f.snapshot().settled, true)
   assert.equal(f.snapshot().failure?.message, 'Reducer failed')
   assert(f.warnings.includes('chat-transport:event-processing-cleanup-failed'))
+})
+
+test('the failed stream keeps the main report ID without changing the visible error', async () => {
+  const f = await fixture()
+  f.end({ ok: false, reason: 'error', message: 'Turn failed', reportedRunId: 'run-id' })
+  await setImmediate()
+  const error = f.snapshot().failure
+  assert.equal(error?.message, 'Turn failed')
+  assert.equal(Reflect.get(error!, 'reportedRunId'), 'run-id')
 })
