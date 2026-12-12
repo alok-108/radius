@@ -6,8 +6,8 @@ const setupPrompts = [
     id: 'workspace',
     skillId: 'radius-workspace-setup',
     label: 'Set up my workspace',
-    description: 'Bring your editor and browser into Radius and organize your projects into Spaces.',
-    prompt: 'Help me set up my Radius workspace. Start by asking which editor or agent development environment and browser I use. Help me bring over what I choose and organize my projects and repositories into Spaces.',
+    description: 'Organize your projects into Spaces using the layout from your development environment.',
+    prompt: 'Look at how I organize projects in Codex or the development environment I use. Set up my Radius Spaces and project groups to match.',
   },
   {
     id: 'brief',
