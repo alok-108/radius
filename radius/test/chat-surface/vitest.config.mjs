@@ -64,6 +64,7 @@ export default {
     'radius/test/chat-surface/first-chat-submit-editor.test.tsx',
     'packages/chat-ui/src/tools/__tests__/QuestionPrompt.test.tsx',
     'packages/chat-ui/src/tools/__tests__/PermissionApproval.test.tsx',
+    'packages/chat-ui/src/tools/__tests__/tool-card-toggles.test.tsx',
     'packages/chat-ui/src/shells/__tests__/ChatScrollableTranscript.actions.test.tsx',
     'packages/chat-ui/src/shells/__tests__/ChatScrollableTranscript.compaction.test.tsx',
     'packages/chat-ui/src/shells/__tests__/ChatScrollableTranscript.footer.test.tsx',

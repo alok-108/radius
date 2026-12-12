@@ -169,6 +169,8 @@ test('built Radius restores an orphaned chat, reloads it, reopens History and su
     const ordered = [firstAnswer, ...followUps, finalAnswer].map(value => text.indexOf(value))
     assert.deepEqual([...ordered].sort((a, b) => a - b), ordered, `${label}: follow-ups must precede the final answer`)
     for (const value of [firstAnswer, finalAnswer, ...followUps]) assert.equal(text.split(value).length - 1, 1, `${label}: duplicate ${value}`)
+    await wait(() => page.evaluate(`[...document.querySelectorAll('button[aria-label="Select model"]')]
+      .some(button => button.getClientRects().length && button.textContent.includes('5.4'))`), `${label} saved model`)
     const draft = `Restoration input check ${label}`
     await wait(() => page.evaluate(`(() => {
       const editor=[...document.querySelectorAll('[contenteditable="true"]')].find(node=>node.getClientRects().length);
@@ -236,7 +238,16 @@ test('built Radius restores an orphaned chat, reloads it, reopens History and su
       window.webContents.send('browser-shell:chat-conversation:open-from-history', ${JSON.stringify(original)}); return true;
     })()`)
     await verify('history-reopen')
-    await host.evaluate("localStorage.removeItem('browser-shell.chat.host.v2')")
+    // Simulate a second window writing an older renderer snapshot after this
+    // window saved the newer composer selection to SQLite.
+    assert.equal(await host.evaluate(`(() => {
+      const key = 'browser-shell.chat.host.v2'
+      const cache = JSON.parse(localStorage.getItem(key))
+      const runtime = cache.runtimeByConversationId[${JSON.stringify(chatId)}]
+      runtime.model = 'codex-bridge/gpt-5.5'
+      localStorage.setItem(key, JSON.stringify(cache))
+      return runtime.model
+    })()`), 'codex-bridge/gpt-5.5')
     await quit()
     await launch()
     await verify('process-restart')

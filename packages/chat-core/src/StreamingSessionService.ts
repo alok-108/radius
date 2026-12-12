@@ -1191,7 +1191,10 @@ class StreamingSessionServiceImpl<
       const errorType = details.type ?? 'Error'
       const sessionError = error instanceof Error ? error : new Error(errorMessage)
       if (!(error instanceof Error)) sessionError.name = errorType
+      const reported = error instanceof Error && 'reportedRunId' in error && typeof error.reportedRunId === 'string'
+        ? { reportedRunId: error.reportedRunId } : {}
       this.telemetry.onStreamingFailed?.({
+        ...reported,
         sessionId,
         errorType,
         errorMessage,
@@ -1203,6 +1206,7 @@ class StreamingSessionServiceImpl<
           : undefined,
       })
       void this.telemetry.errorRun?.({
+        ...reported,
         sessionKey: this.getKey(scopeId, sessionId),
         message: errorMessage,
         errorType,

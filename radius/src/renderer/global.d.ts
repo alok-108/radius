@@ -8,6 +8,7 @@ import type { NewtabPresentationSeed } from '@shared/internal-pages/newtab-prese
 import type { PiCodexIntelligenceLevel } from '@shared/pi/codex-runtime-settings'
 import type { DialogPlaygroundRequest, DialogPlaygroundResult } from '@shared/dialogs/playground'
 import type { ChatVisualizationApi } from '@shared/chat/visualization-contracts'
+import type { ChatInspectorApi } from '@shared/chat/inspector'
 
 declare module '*?worker&url' {
   const workerUrl: string
@@ -2814,6 +2815,7 @@ declare global {
       chatTurnResumeAdvice: (request: BrowserShellChatResumeAdviceRequest) => Promise<BrowserShellChatResumeAdviceResponse>
       chatResumeWarningDismiss: (request: BrowserShellChatResumeWarningDismissRequest) => Promise<BrowserShellChatResumeWarningDismissResponse>
       chatSubagentsGet: (request: BrowserShellChatSubagentsGetRequest) => Promise<SubagentsResponse>
+      chatInspector: ChatInspectorApi
       chatSubagentMessageSend: SendSubagentMessage
       chatBackgroundTasksGet: (request: BrowserShellChatBackgroundTasksGetRequest) => Promise<BrowserShellChatBackgroundTasksGetResponse>
       chatBackgroundTaskStop: (request: BrowserShellChatBackgroundTaskStopRequest) => Promise<BrowserShellChatBackgroundTaskStopResponse>

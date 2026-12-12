@@ -722,6 +722,8 @@ export const UserMessage: React.FC<UserMessageProps> = (props) => {
                           'bg-(--chat-toolbar-icon-active-bg) text-(--chat-toolbar-icon-active-fg)',
                       )}
                       disabled={!isEditing}
+                      aria-label="Select element"
+                      title="Select element"
                       onClick={(event) => {
                         event.preventDefault()
                         event.stopPropagation()
@@ -737,6 +739,8 @@ export const UserMessage: React.FC<UserMessageProps> = (props) => {
                       size="icon"
                       className={toolbarButtonClassName}
                       disabled={!isEditing || !consoleLogs}
+                      aria-label="Attach console logs"
+                      title="Attach console logs"
                       onClick={(event) => {
                         event.preventDefault()
                         event.stopPropagation()
@@ -756,6 +760,8 @@ export const UserMessage: React.FC<UserMessageProps> = (props) => {
                           'bg-(--chat-toolbar-icon-active-bg) text-(--chat-toolbar-icon-active-fg)',
                       )}
                       disabled={!isEditing}
+                      aria-label="Take screenshot"
+                      title="Take screenshot"
                       onClick={(event) => {
                         event.preventDefault()
                         event.stopPropagation()
@@ -769,6 +775,8 @@ export const UserMessage: React.FC<UserMessageProps> = (props) => {
                     size="icon"
                     className={sendButtonClassName}
                     disabled={sendDisabled}
+                    aria-label="Resubmit message"
+                    title="Resubmit message"
                     onClick={(event) => {
                       event.preventDefault()
                       event.stopPropagation()

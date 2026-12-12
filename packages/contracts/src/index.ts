@@ -487,6 +487,7 @@ export interface ChatTelemetry {
     messageContent: string
   }): void
   onStreamingFailed?(payload: {
+    reportedRunId?: string
     sessionId: string
     errorType: string
     errorMessage: string
@@ -538,6 +539,7 @@ export interface ChatTelemetry {
     provider?: string
   }): Promise<void> | void
   errorRun?(payload: {
+    reportedRunId?: string
     sessionKey: string
     message: string
     errorType?: string

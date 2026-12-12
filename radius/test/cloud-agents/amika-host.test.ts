@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 
-import { amikaHostEnvironment, amikaHostKeysChanged, amikaHostname, amikaHostOwner, ensureAmikaHost, setAmikaHostOwner, stopAmikaHost, type AmikaHostDeps } from '@main/lib/remote-macs/amika-host.ts'
+import { amikaHostEnvironment, amikaHostname, amikaHostOwner, ensureAmikaHost, setAmikaHostOwner, stopAmikaHost, type AmikaHostDeps } from '@main/lib/remote-macs/amika-host.ts'
 
 const TOKEN = 'amk_pt_v1_test_token_0123456789abcdef'
 
-function rig(options: { running?: boolean; hosts?: unknown[]; rigs?: unknown[]; setupCode?: number; upCode?: number; keys?: unknown[] } = {}) {
+function rig(options: { running?: boolean; hosts?: unknown[]; rigs?: unknown[]; setupCode?: number; upCode?: number } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'radius-amika-host-'))
   const home = path.join(root, 'host')
   const amikad = path.join(root, 'amikad')
@@ -17,7 +17,6 @@ function rig(options: { running?: boolean; hosts?: unknown[]; rigs?: unknown[]; 
   const requests: { method: string; path: string; body?: unknown; auth: string | null }[] = []
   const logs: string[] = []
   let running = options.running ?? false
-  let keys: unknown[] = options.keys ?? []
   const deps: AmikaHostDeps = {
     platform: 'darwin',
     token: () => TOKEN,
@@ -26,7 +25,7 @@ function rig(options: { running?: boolean; hosts?: unknown[]; rigs?: unknown[]; 
     amikad: { path: amikad, version: '0.5.0' },
     apiBaseUrl: 'https://amika.test/api',
     log: (message) => logs.push(message),
-    wait: async () => {},
+    account: 'acct_a',
     run: async (args, opts) => {
       commands.push({ args, ...opts })
       if (args[0] === 'status') return { code: running ? 0 : 3, output: '' }
@@ -52,13 +51,12 @@ function rig(options: { running?: boolean; hosts?: unknown[]; rigs?: unknown[]; 
       }
       requests.push(request)
       const body = request.path.endsWith('/hosts') ? options.hosts ?? [{ id: 'host_1', hostname: 'studio' }]
-        : request.path.endsWith('/ssh-public-keys') ? keys
         : request.method === 'POST' ? { id: 'rig_new' }
         : options.rigs ?? []
       return new Response(JSON.stringify(body), { status: request.method === 'POST' ? 202 : 200 })
     }) as typeof fetch,
   }
-  return { commands, deps, home, logs, requests, root, setKeys: (next: unknown[]) => { keys = next } }
+  return { commands, deps, home, logs, requests, root }
 }
 
 describe('making this Mac reachable through Amika', () => {
@@ -69,12 +67,12 @@ describe('making this Mac reachable through Amika', () => {
       assert.deepEqual(t.commands.map((command) => command.args[0]), ['status', 'setup', 'up'])
       const [, setup, up] = t.commands
       assert.deepEqual(setup.args, ['setup', '--non-interactive', '--hostname', 'studio', '--enable', 'bare_metal', '--disable', 'smol'])
-      // The token is piped or passed in the environment: never an argument.
-      assert.equal(setup.stdin, `${TOKEN}\n`)
+      // An environment key keeps setup from storing the short-lived token.
+      assert.equal(setup.stdin, undefined)
       assert.equal(up.env.AMIKA_HOSTD_API_KEY, TOKEN)
       assert.ok(t.commands.every((command) => !command.args.join(' ').includes(TOKEN)))
       // Its files live under Radius's folder, with secrets in files rather than the keychain.
-      assert.deepEqual(setup.env, amikaHostEnvironment(t.home))
+      assert.deepEqual(setup.env, { ...amikaHostEnvironment(t.home), AMIKA_HOSTD_API_KEY: TOKEN })
       assert.equal(setup.env.AMIKA_HOSTD_SECRET_STORE, 'file')
       // The bundled amikad is where the daemon looks before downloading one.
       assert.ok(existsSync(path.join(t.home, 'data/amikad/0.5.0/amikad')))
@@ -89,48 +87,59 @@ describe('making this Mac reachable through Amika', () => {
     }
   })
 
-  it('leaves a Mac that is already reachable alone, and restarts its rig only when another Mac registers a key', async () => {
-    const laptop = { id: 'k1', name: 'laptop', public_key: 'ssh-ed25519 AAAAlaptop laptop' }
-    const t = rig({ running: true, rigs: [{ id: 'rig_1', name: 'studio', host_id: 'host_1' }], keys: [laptop] })
+  it('never polls keys or restarts an existing rig, including on upgrade', async () => {
+    const t = rig({ running: true, rigs: [{ id: 'rig_1', host_id: 'host_1' }] })
     try {
-      const posts = () => t.requests.filter((request) => request.method === 'POST').map((request) => request.path)
-      // First sight of an existing rig: it may predate the keys, so it is restarted once.
-      assert.equal(await ensureAmikaHost(t.deps), 'ready')
-      assert.deepEqual(posts(), ['/api/rigs/rig_1/stop', '/api/rigs/rig_1/start'])
-      assert.deepEqual(t.commands.map((command) => command.args[0]), ['status'])
-
-      // Nothing changed: nothing is touched, and a renamed comment is not a change.
-      t.setKeys([{ ...laptop, public_key: 'ssh-ed25519 AAAAlaptop renamed' }])
-      assert.equal(await ensureAmikaHost(t.deps), 'ready')
-      assert.equal(posts().length, 2)
-
-      // A second Mac registers its key: the rig restarts so it is accepted.
-      t.setKeys([laptop, { id: 'k2', name: 'air', public_key: 'ssh-ed25519 AAAAair air' }])
-      assert.equal(await ensureAmikaHost(t.deps), 'ready')
-      assert.deepEqual(posts().slice(2), ['/api/rigs/rig_1/stop', '/api/rigs/rig_1/start'])
+      for (let attempt = 0; attempt < 2; attempt++) {
+        assert.equal(await ensureAmikaHost(t.deps), 'ready')
+      }
+      assert.deepEqual(t.requests.map((request) => request.path), ['/api/hosts', '/api/rigs', '/api/hosts', '/api/rigs'])
+      assert.ok(t.requests.every((request) => request.method === 'GET'))
+      assert.deepEqual(t.commands.map((command) => command.args[0]), ['status', 'status'])
     } finally {
       rmSync(t.root, { force: true, recursive: true })
     }
   })
 
-  it('tells cheaply whether another Mac registered a key the rig has not taken in', async () => {
-    const laptop = { id: 'k1', name: 'laptop', public_key: 'ssh-ed25519 AAAAlaptop laptop' }
-    const t = rig({ running: true, rigs: [{ id: 'rig_1', host_id: 'host_1' }], keys: [laptop] })
+  it('recovers only a complete same-account enrollment with no API calls or stored token', async () => {
+    const t = rig()
     try {
-      // Not set up as a host yet: the full check does that, so there is nothing to compare.
-      assert.equal(await amikaHostKeysChanged(t.deps, TOKEN), false)
+      const config = path.join(t.home, 'config', 'amika-hostd')
+      mkdirSync(config, { recursive: true })
+      const deps = { ...t.deps, token: () => null }
+      setAmikaHostOwner(t.home, 'acct_a')
+      for (const file of ['api-key', 'config.toml', 'tunnel-enrolment.json']) writeFileSync(path.join(config, file), 'old')
+      assert.equal(await ensureAmikaHost(deps), 'no_token')
+      writeFileSync(path.join(config, 'attachment-credential'), 'test')
+      assert.equal(await ensureAmikaHost({ ...deps, account: 'acct_b' }), 'failed')
+      assert.equal(t.commands.length, 0)
+      assert.equal(await ensureAmikaHost(deps), 'ready')
+      assert.equal(existsSync(path.join(config, 'api-key')), false)
+      assert.deepEqual(t.commands.map(({ args }) => args[0]), ['status', 'up'])
+      assert.deepEqual(t.commands[1].env, amikaHostEnvironment(t.home))
       assert.equal(t.requests.length, 0)
-      assert.equal(await ensureAmikaHost(t.deps), 'ready')
-      t.requests.length = 0
-      assert.equal(await amikaHostKeysChanged(t.deps, TOKEN), false)
-      t.setKeys([laptop, { id: 'k2', name: 'air', public_key: 'ssh-ed25519 AAAAair air' }])
-      assert.equal(await amikaHostKeysChanged(t.deps, TOKEN), true)
-      // One read of the key list per check, as the signed-in person; never a stop or start.
-      assert.deepEqual(t.requests.map((request) => `${request.method} ${request.path}`), [
-        'GET /api/secrets/ssh-public-keys',
-        'GET /api/secrets/ssh-public-keys',
-      ])
-      assert.ok(t.requests.every((request) => request.auth === `Bearer ${TOKEN}`))
+    } finally {
+      rmSync(t.root, { force: true, recursive: true })
+    }
+  })
+
+  it('tries the stored credential first and can repair enrollment with a current token', async () => {
+    const t = rig()
+    try {
+      const config = path.join(t.home, 'config', 'amika-hostd')
+      mkdirSync(config, { recursive: true })
+      setAmikaHostOwner(t.home, 'acct_a')
+      for (const file of ['config.toml', 'tunnel-enrolment.json', 'attachment-credential']) writeFileSync(path.join(config, file), 'test')
+      const keys: Array<string | undefined> = []
+      const run: AmikaHostDeps['run'] = async (args, options) => {
+        if (args[0] === 'up') {
+          keys.push(options.env.AMIKA_HOSTD_API_KEY)
+          if (keys.length === 1) return { code: 1, output: 'expired enrollment' }
+        }
+        return t.deps.run(args, options)
+      }
+      assert.equal(await ensureAmikaHost({ ...t.deps, run }), 'ready')
+      assert.deepEqual(keys, [undefined, TOKEN])
     } finally {
       rmSync(t.root, { force: true, recursive: true })
     }
@@ -147,10 +156,31 @@ describe('making this Mac reachable through Amika', () => {
       assert.equal(await ensureAmikaHost(failing.deps), 'failed')
       assert.equal(failing.requests.length, 0)
       assert.equal(failing.logs.length, 1)
+      assert.match(failing.logs[0], /up failed .*exit 1.*up said/)
       assert.ok(!failing.logs[0].includes(TOKEN))
     } finally {
       rmSync(signedOut.root, { force: true, recursive: true })
       rmSync(failing.root, { force: true, recursive: true })
+    }
+  })
+
+  it('reports a failed status without leaking credentials during tokenless recovery', async () => {
+    const t = rig()
+    try {
+      const config = path.join(t.home, 'config', 'amika-hostd')
+      mkdirSync(config, { recursive: true })
+      setAmikaHostOwner(t.home, 'acct_a')
+      for (const file of ['config.toml', 'tunnel-enrolment.json', 'attachment-credential']) writeFileSync(path.join(config, file), 'test')
+      const result = await ensureAmikaHost({
+        ...t.deps,
+        token: () => null,
+        run: async () => ({ code: 2, output: `bad config in ${t.home}\n${TOKEN}\nattachment-credential: private` }),
+      })
+      assert.equal(result, 'failed')
+      assert.deepEqual(t.logs, ['status failed (exit 2): bad config in [host]\n[redacted]\nattachment-credential: [redacted]'])
+      assert.equal(t.requests.length, 0)
+    } finally {
+      rmSync(t.root, { force: true, recursive: true })
     }
   })
 

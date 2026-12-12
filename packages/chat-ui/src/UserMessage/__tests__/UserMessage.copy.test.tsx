@@ -86,6 +86,46 @@ describe('UserMessage copy button', () => {
     expect(acknowledged).toEqual([1])
   })
 
+  it('names the icon-only buttons in the edit toolbar', async () => {
+    const createRange = document.createRange.bind(document)
+    vi.spyOn(document, 'createRange').mockImplementation(() => {
+      const range = createRange()
+      range.getClientRects = () => [] as unknown as DOMRectList
+      range.getBoundingClientRect = () => new DOMRect()
+      return range
+    })
+    const onRequestElementSelector = vi.fn()
+    const onRequestScreenshotSelector = vi.fn()
+    await act(async () => {
+      root.render(
+        <ChatMessageEditingContext.Provider value={{
+          editingKey: null, editingIndex: null, setEditingState() {},
+          requestedEdit: { key: 'user-toolbar', nonce: 1 },
+          acknowledgeEditRequest() {},
+        }}>
+          <UserMessage text="Fix the header" messageKey="user-toolbar" messageIndex={0}
+            enableEditing providerOptions={[]} modelOptions={[]} turnIndex={0}
+            onRequestElementSelector={onRequestElementSelector}
+            onRequestScreenshotSelector={onRequestScreenshotSelector}
+            consoleLogs={{ entries: ['log'] }} />
+        </ChatMessageEditingContext.Provider>,
+      )
+    })
+
+    const button = (name: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)
+    for (const name of ['Select element', 'Attach console logs', 'Take screenshot', 'Resubmit message']) {
+      expect(button(name), name).not.toBeNull()
+      expect(button(name)?.title).toBe(name)
+    }
+
+    await act(async () => {
+      button('Select element')?.click()
+      button('Take screenshot')?.click()
+    })
+    expect(onRequestElementSelector).toHaveBeenCalledTimes(1)
+    expect(onRequestScreenshotSelector).toHaveBeenCalledTimes(1)
+  })
+
   it('copies the host-provided full turn text instead of only the user bubble text', async () => {
     await act(async () => {
       root.render(

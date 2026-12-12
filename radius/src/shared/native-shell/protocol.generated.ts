@@ -17,6 +17,7 @@ export const NATIVE_BROWSER_SHELL_TAB_COMMANDS = [
   'new-tab-right',
   'duplicate',
   'rename-tab',
+  'open-chat-inspector',
   'pin',
   'unpin',
   'mute',

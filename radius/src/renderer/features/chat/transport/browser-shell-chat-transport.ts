@@ -606,7 +606,9 @@ export const browserShellChatTransport: ChatTransport<ChatRequest<ChatMessage>> 
           queue.push({ type: 'finish' })
           queue.finish()
         } else {
-          queue.fail(new Error(payload.message ?? `Chat run ${payload.reason ?? 'failed'}`))
+          const error = new Error(payload.message ?? `Chat run ${payload.reason ?? 'failed'}`)
+          if (payload.reportedRunId) Object.assign(error, { reportedRunId: payload.reportedRunId })
+          queue.fail(error)
         }
       }).catch(failEventProcessing)
     }

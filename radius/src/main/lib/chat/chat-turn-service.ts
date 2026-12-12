@@ -2285,15 +2285,15 @@ export class ChatTurnService {
     active.steerReadiness?.resolve()
     active.tabContext?.end(payload.ok)
     // Report before asynchronous snapshot/history work, even with no renderer attached.
-    reportHarnessFailureToSentry(payload, {
+    const reportedRunId = reportHarnessFailureToSentry(payload, {
       requestId: active.requestId,
       turnId: active.turnId,
       runId: active.runId,
       conversationId: active.conversationId,
       provider: active.request.context.runtime.provider,
       model: active.request.context.runtime.model,
-    })
-    void this.finalizeTurn(active, payload)
+    }, active.source === 'claude-code' ? { sdk: active.stall.sdk, durationMs: Date.now() - active.startedAt } : undefined)
+    void this.finalizeTurn(active, reportedRunId ? { ...payload, reportedRunId } : payload)
   }
 
   private async appendWorktreeSnapshotChanges(active: ActiveTurn): Promise<void> {
@@ -2435,7 +2435,7 @@ export class ChatTurnService {
       exitCode: status === 'completed' ? 0 : status === 'cancelled' ? 130 : 1,
       reason: endPayload.reason,
     }, status === 'completed' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed')
-    this.journal.completeTurn(active.turnId, status, endPayload.message, completedAt)
+    this.journal.completeTurn(active.turnId, status, endPayload.message, completedAt, endPayload.reportedRunId)
     const events = this.journal.getEventsAfter(active.turnId, 0)
     void persistChatTurnCompletedHistory(active.request, events, endPayload).catch((error) => {
       console.warn('[chat-turn-service] failed to persist completed chat history:', error instanceof Error ? error.message : String(error))
@@ -3174,11 +3174,11 @@ export class ChatTurnService {
     })
   }
 
-  private releaseAgentControlledTabsAtTurnEnd(active: ActiveTurn): void {
+  private async releaseAgentControlledTabsAtTurnEnd(active: ActiveTurn): Promise<void> {
     const context = browserHarnessContextForTurn(active.request, active.controlLease)
     const session = browserSessions.peek(context)
     if (!session) return
-    void session.releaseAgentControlledTabsAtTurnEnd(context).catch((error) => {
+    await session.releaseAgentControlledTabsAtTurnEnd(context).catch((error) => {
       warnChatSendDebug('chat-turn-service:release-claimed-tabs-failed', {
         requestId: active.requestId,
         turnId: active.turnId,
@@ -3201,8 +3201,9 @@ export class ChatTurnService {
       pendingPermissionCount: active.pendingPermissions.size,
     })
     const context = browserHarnessContextForTurn(active.request, active.controlLease)
-    void agentTabsController.releaseOwner(context).catch(() => undefined)
-    this.releaseAgentControlledTabsAtTurnEnd(active)
+    void this.releaseAgentControlledTabsAtTurnEnd(active)
+      .finally(() => agentTabsController.releaseOwner(context))
+      .catch(() => undefined)
     void active.worktreeBaselinePromise
       .then((snapshot) => disposeTurnWorktreeSnapshot(snapshot))
       .catch(() => undefined)

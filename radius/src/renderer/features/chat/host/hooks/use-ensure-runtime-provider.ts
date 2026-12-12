@@ -30,10 +30,11 @@ export function useEnsureRuntimeProvider(
   const runtime = host.getRuntimeSelection(conversationId)
   const provider = runtime?.provider ?? null
   const model = runtime?.model ?? null
-  const declaredModel = useSettingsPreferencesSnapshot().declaredChatDefaults?.model
+  const { declaredChatDefaults, hydrated } = useSettingsPreferencesSnapshot()
+  const declaredModel = declaredChatDefaults?.model
 
   React.useEffect(() => {
-    if (!provider) return
+    if (!hydrated || !provider) return
     if (!isEnabledRuntimeProvider(provider)) {
       debugHarnessSelection('ensure-runtime-provider:preserve-unavailable', {
         conversationId,
@@ -55,5 +56,5 @@ export function useEnsureRuntimeProvider(
       nextModel,
     })
     host.setRuntimeSelection(conversationId, { provider, model: nextModel })
-  }, [conversationId, declaredModel, host, model, provider])
+  }, [conversationId, declaredModel, host, hydrated, model, provider])
 }

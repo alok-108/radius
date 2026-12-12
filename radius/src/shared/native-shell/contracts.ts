@@ -63,6 +63,8 @@ export {
   NATIVE_BROWSER_SHELL_VIEWPORT_DIAGNOSTICS_CHANNEL,
 }
 export interface NativeBrowserShellTab {
+  chatInspectorAvailable?: boolean
+  chatIndicators?: import('@shared/chat/inspector').ChatTabIndicators | null
   tabId: number
   title: string
   url: string

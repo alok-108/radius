@@ -5,7 +5,11 @@ import { recordChatCreationSeedCheck } from './creation-monitoring'
 import { chatCreationSeed } from './creation-bootstrap'
 import { creationBranchLabel, chatCreationScopeKey } from '@shared/chat/chat-creation-seed'
 import type { ReadSubagents, SendSubagentMessage } from '@inspector/chat-core'
+import type { ChatInspectorApi } from '@shared/chat/inspector'
+import { requestChatInspectorOpen, type ChatInspectorOpenTarget } from '@renderer/features/chat/inspector/inspector-navigation'
 import { SubagentChatSurface } from './subagent-chat-surface'
+import { SetupPromptCards } from './setup-prompt-cards'
+import { buildSkillMentionContent } from '@renderer/features/chat/input/browser-shell-skill-command'
 import { useComposerKeybindings } from '@renderer/features/chat/runtime/use-composer-keybindings'
 import { useChatModelFavorites } from '@renderer/features/chat/runtime/use-chat-model-favorites'
 import { useAsyncQuestionFlow } from '@renderer/features/chat/components/use-async-question-flow'
@@ -257,7 +261,6 @@ import {
 } from '../newtab/components/archive-worktree-confirmation-modal'
 import { ProjectGitBranchMenuPortal } from '../newtab/components/project-git-branch-menu-portal'
 import { logNewtabSplitDebug, summarizeDebugElement } from '../newtab/debug-log'
-import { RadiusLogoMark } from '../shared/RadiusLogoMark'
 import { useInternalPageMenuState } from '../shared/use-internal-page-menu-state'
 import { useProjectBranchWorkflow } from '../shared/use-project-branch-workflow'
 import { useNewtabSnapshot } from '../newtab/use-newtab-snapshot'
@@ -285,7 +288,6 @@ import { chatPageContextBootstrap } from './page-context-bootstrap'
 import { saveSideChatSelectionDraft } from './side-chat-selection'
 import {
   dismissPrelaunchBootShell,
-  isPrelaunchBootShellDismissed,
   isPrelaunchComposerComposing,
   oncePrelaunchCompositionSettled,
   readPrelaunchComposerSnapshot,
@@ -627,6 +629,8 @@ type RadiusCoreChatApi = {
     request: BrowserShellAgentHarnessConnectRequest,
   ): Promise<BrowserShellAgentHarnessConnectResponse>
   getSubagents?: ReadSubagents
+  inspector?: ChatInspectorApi
+  onInspectorOpen?: (listener: (payload: { conversationId: string; target?: ChatInspectorOpenTarget }) => void) => () => void
   sendSubagentMessage?: SendSubagentMessage
   getBackgroundTasks?(
     request: BrowserShellChatBackgroundTasksGetRequest,
@@ -644,6 +648,11 @@ const readInternalPageSubagents: ReadSubagents = async request => {
   if (!api?.getSubagents) return { ok: false, agents: [], error: 'Subagent history is unavailable.' }
   return api.getSubagents(request)
 }
+const readInternalPageInspector: ChatInspectorApi = request => {
+  const api = getRadiusCoreChatApi()
+  if (!api?.inspector) return Promise.reject(new Error('Chat inspector is unavailable.'))
+  return api.inspector(request)
+}
 
 const sendInternalPageSubagentMessage: SendSubagentMessage = async request => {
   const api = getRadiusCoreChatApi()
@@ -655,13 +664,20 @@ type BrowserShellTabMentionEditorHandle = BrowserShellChatEditorHandle & {
   state?: Parameters<typeof browserTabMentionPluginKey.getState>[0]
 }
 
+type SetupPromptParagraph = {
+  type: 'paragraph'
+  content: [ReturnType<typeof buildSkillMentionContent>, { type: 'text'; text: string }]
+}
+
 type BrowserShellRichEditorHandle = BrowserShellChatEditorHandle & {
   commands?: {
     setContent?: (content: string, options?: { emitUpdate?: boolean }) => boolean
+    insertContentAt?: (position: number | { from: number; to: number }, content: SetupPromptParagraph) => boolean
     focus?: (position?: 'start' | 'end' | number) => boolean
     setTextSelection?: (position: number | { from: number; to: number }) => boolean
     blur?: () => boolean
   }
+  isEmpty?: boolean
   view?: {
     dom?: HTMLElement
     focus?: () => void
@@ -740,7 +756,7 @@ function buildTabAttachments(mentionContexts: readonly MentionContextDescriptor[
 }
 
 /**
- * The start transition normally ends when the logo exit animation
+ * The start transition normally ends when the greeting exit animation
  * lands (animationend); this timer is only the safety net for a transition
  * where that animation never runs.
  */
@@ -863,6 +879,9 @@ function ChatInternalPage({
   chatId: string | null
   surfaceId: string | null
 }) {
+  React.useEffect(() => getRadiusCoreChatApi()?.onInspectorOpen?.(payload => {
+    requestChatInspectorOpen(payload.conversationId, payload.target)
+  }), [chatId])
   // The boot script subscribes before React loads; paint the snapshot it
   // already holds instead of one skeleton frame before the effect replays it.
   const [snapshot, setSnapshot] = React.useState<ChatPageSnapshot | null>(() => chatBootstrapSnapshot.read(chatId))
@@ -2646,7 +2665,7 @@ function ChatInternalPage({
     // The greeting owns start-screen cleanup. The first message has a separate,
     // one-shot rise/fade that survives this flag being removed or host acceptance.
     let frameId: number | null = null
-    const resolveFromLogoAnimation = (retry: boolean) => {
+    const resolveFromGreetingAnimation = (retry: boolean) => {
       if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
         finish()
         return
@@ -2665,7 +2684,7 @@ function ChatInternalPage({
             return
           }
           // A replaced greeting can cancel the animation; check its replacement once.
-          frameId = window.requestAnimationFrame(() => resolveFromLogoAnimation(true))
+          frameId = window.requestAnimationFrame(() => resolveFromGreetingAnimation(true))
         })
         return
       }
@@ -2673,13 +2692,13 @@ function ChatInternalPage({
         finish()
         return
       }
-      frameId = window.requestAnimationFrame(() => resolveFromLogoAnimation(true))
+      frameId = window.requestAnimationFrame(() => resolveFromGreetingAnimation(true))
     }
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') finish()
     }
     document.addEventListener('visibilitychange', handleVisibilityChange)
-    frameId = window.requestAnimationFrame(() => resolveFromLogoAnimation(false))
+    frameId = window.requestAnimationFrame(() => resolveFromGreetingAnimation(false))
     const fallbackTimerId = window.setTimeout(finish, START_TRANSITION_FALLBACK_MS)
     startTransitionCleanupRef.current = () => {
       cancelled = true
@@ -4255,19 +4274,8 @@ function ChatInternalPage({
       : pendingPermissionSurface.pendingPermissionItem?.permissionRequest
         ? <PermissionApprovalCard key={pendingPermissionSurface.pendingPermissionItem.permissionRequest.permissionId} item={pendingPermissionSurface.pendingPermissionItem} />
         : asyncQuestion.content,
-    activityContent: planProgressState.activePlan || backgroundTaskEntries.length > 0
-      ? (
-          <PlanProgressActivity plan={planProgressState.activePlan}>
-            {backgroundTaskEntries.length > 0 ? (
-              <div className="px-2 pb-1">
-                <BackgroundTasksStrip
-                  tasks={backgroundTaskEntries}
-                  onStopTask={handleStopBackgroundTask}
-                />
-              </div>
-            ) : null}
-          </PlanProgressActivity>
-        )
+    activityContent: planProgressState.activePlan
+      ? <PlanProgressActivity plan={planProgressState.activePlan} />
       : null,
     input: draft,
     setInput: updateDraft,
@@ -4309,7 +4317,6 @@ function ChatInternalPage({
   }), [
     attachmentFeature,
     attachments.hasPendingAttachments,
-    backgroundTaskEntries,
     branchDropdownProjectGit,
     composerProjectPath,
     composerBranchName,
@@ -4324,7 +4331,6 @@ function ChatInternalPage({
     isStartingChat,
     surfaceTurns.isStreaming,
     snapshot?.session?.activeTurnId,
-    handleStopBackgroundTask,
     modelsFeature,
     modesFeature,
     newtabGlobalSnapshot.enterDuringTurn,
@@ -4650,29 +4656,36 @@ function ChatInternalPage({
   )
 
 
+  const lastSetupPromptDocument = React.useRef<string | null>(null)
+  const fillSetupPrompt = (prompt: string, skillId: string) => {
+    const editor = editorRef.current as BrowserShellRichEditorHandle | null
+    if (!editor?.state) return
+
+    const replace = editor.isEmpty || lastSetupPromptDocument.current === JSON.stringify(editor.getJSON())
+    const end = editor.state.doc.content.size
+    const filled = editor.commands?.insertContentAt?.(replace ? { from: 0, to: end } : end, {
+      type: 'paragraph',
+      content: [
+        buildSkillMentionContent({ id: skillId }),
+        { type: 'text', text: ` ${prompt}` },
+      ],
+    })
+
+    if (!filled) return
+    lastSetupPromptDocument.current = replace ? JSON.stringify(editor.getJSON()) : null
+    focusChatInput()
+  }
+
   const shouldRenderStartOverlay = isStartSurface || isStartTransitioning
-  // Boot-shell hydration path: the app mounts behind the boot shell's still
-  // frame, so the start screen must render settled — no logo float-in — or
-  // the entrance animation replays over an already-settled page. The ref
-  // clears once this hydration start overlay unmounts, so a genuine in-app
-  // return to the start surface animates as before.
-  const suppressStartEntranceRef = React.useRef(!isPrelaunchBootShellDismissed())
-  React.useEffect(() => {
-    if (!shouldRenderStartOverlay) suppressStartEntranceRef.current = false
-  }, [shouldRenderStartOverlay])
-  const startScreenSettled = suppressStartEntranceRef.current && !isStartTransitioning
   const startScreenContent = shouldRenderStartOverlay ? (
     <div
       className={
         isStartTransitioning
           ? 'internal-chat-start-screen internal-chat-start-screen--exiting'
-          : startScreenSettled
-            ? 'internal-chat-start-screen internal-chat-start-screen--settled'
-            : 'internal-chat-start-screen'
+          : 'internal-chat-start-screen'
       }
     >
       <div className="internal-chat-start-greeting">
-        {!hasAttachedProject && <RadiusLogoMark className="internal-chat-start-logo" />}
         <h1>{hasAttachedProject ? <>What should we build in <button
           ref={greetingProjectTriggerRef}
           type="button"
@@ -4681,6 +4694,8 @@ function ChatInternalPage({
           aria-haspopup="menu"
           disabled={isWorktreeCreating}
         >{projectTriggerLabel}</button>?</> : 'What can I help you with?'}</h1>
+        {!hasAttachedProject && !isStartTransitioning &&
+          <SetupPromptCards skills={newtabGlobalSnapshot.skills} onChoose={fillSetupPrompt} onDismiss={focusChatInput} />}
       </div>
     </div>
   ) : null
@@ -4836,6 +4851,9 @@ function ChatInternalPage({
         fadeOutContent: false,
         inputContent: composerInputContent,
         subagents: { runs: transcriptAgentRuns, read: readInternalPageSubagents },
+        inspector: { api: readInternalPageInspector, chatTitle: snapshot?.conversation?.label ?? snapshot?.route.label,
+          inSplitPane: hostVisibilityState?.inSplitPane === true, plan: planProgressState.activePlan, sources: citationSources,
+          backgroundTasks: backgroundTaskEntries.length ? <BackgroundTasksStrip tasks={backgroundTaskEntries} onStopTask={handleStopBackgroundTask} presentation="inline" /> : null },
         toolHost: {
           conversationId: resolvedChatId ?? undefined,
           onVisualizationFollowUp: async prompt => {

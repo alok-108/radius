@@ -97,6 +97,15 @@ function fixture(enableSnapshots = false, starting = false) {
     getSurfaceBinding: () => null,
     dispatchNewtabReady() {}, postAppearanceStateToInternalPage() {}, debugProjectGitBranchSync() {},
     selectConversationForSurface: () => selected, resolveSelectedChatContext: () => context,
+    rendererChatConversationService: {
+      // This fixture owns a selected, live runtime, not a restored model awaiting
+      // persistence reconciliation. Queue refreshes must not recover it.
+      shouldRestoreRuntime: (conversationId: string) => {
+        assert.equal(conversationId, selected.conversation.id)
+        return !context.runtime.model
+      },
+      recoverConversationForTab: () => assert.fail('The selected live conversation must not be recovered'),
+    },
     getPendingSeedForBrowserTab: () => undefined, bindLiveSession() {}, refreshProjectGitSurfaceState() {},
     syncConversationFaviconStatus: () => 'streaming',
     buildProjectSnapshot: () => ({ projectPath: null }), bindProjectGitLiveStatus() {},
