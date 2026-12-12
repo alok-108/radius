@@ -7,6 +7,7 @@ import {
   decideAssign,
   decideStale,
   decideUnassign,
+  enforceCoreAssignments,
   parseCommand,
   releaseStatusTarget,
   resolveClaimRace,
@@ -49,6 +50,52 @@ test('decideAssign respects blocked labels except for maintainers', () => {
   const issue = openIssue({ labels: ['Needs-Discussion'] })
   assert.equal(decideAssign({ issue, commenter: 'alice', isMaintainer: false, activeClaims: [] }).action, 'reply')
   assert.equal(decideAssign({ issue, commenter: 'alice', isMaintainer: true, activeClaims: [] }).action, 'assign')
+})
+
+test('maintainer-only restricts claims to the two code owners even for other writers', () => {
+  const issue = openIssue({ labels: ['bug', 'Maintainer-Only'] })
+  const claim = (commenter, isMaintainer) => decideAssign({ issue, commenter, isMaintainer, activeClaims: [] })
+  for (const login of ['mklikushin', 'QUENTINROMEROLAURO']) {
+    assert.equal(claim(login, true).action, 'assign')
+  }
+  for (const isMaintainer of [false, true]) {
+    const rejected = claim('alice', isMaintainer)
+    assert.equal(rejected.action, 'reply')
+    assert.match(rejected.message, /maintainer-only/)
+  }
+  issue.assignees = ['mklikushin']
+  assert.equal(claim('QuentinRomeroLauro', true).action, 'reply')
+  assert.equal(decideUnassign({ issue, commenter: 'mklikushin' }).action, 'unassign')
+})
+
+test('a maintainer-only label added during a claim is checked again after assignment', () => {
+  const result = resolveClaimRace({
+    commenter: 'alice', labels: ['maintainer-only'], assignees: ['alice'],
+    assignedEvents: [], activeClaimCount: 1, isMaintainer: true,
+  })
+  assert.equal(result.keep, false)
+  assert.match(result.message, /maintainer-only/)
+})
+
+test('direct assignment enforcement only removes non-core assignees while the label is present', async () => {
+  const writes = []
+  const issue = { labels: [{ name: 'Maintainer-Only' }], assignees: [
+    { login: 'Mklikushin' }, { login: 'alice' }, { login: 'QuentinRomeroLauro' },
+  ] }
+  const gh = {
+    repo: 'org/repo',
+    request: async (method, path, body) => {
+      if (method === 'GET') return { status: 200, data: issue }
+      writes.push({ method, path, body })
+    },
+  }
+  await enforceCoreAssignments(gh, 7)
+  issue.labels = ['help wanted']
+  await enforceCoreAssignments(gh, 8)
+  issue.labels = ['maintainer-only']
+  issue.assignees = [{ login: 'QuentinRomeroLauro' }]
+  await enforceCoreAssignments(gh, 9)
+  assert.deepEqual(writes, [{ method: 'DELETE', path: '/repos/org/repo/issues/7/assignees', body: { assignees: ['alice'] } }])
 })
 
 test('decideAssign caps active claims for contributors only', () => {

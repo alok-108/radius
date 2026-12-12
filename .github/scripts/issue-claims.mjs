@@ -16,6 +16,7 @@ export const CONFIG = {
   maxActiveClaims: 2,
   staleAfterDays: 14,
   graceAfterWarningDays: 3,
+  coreTeam: ['mklikushin', 'QuentinRomeroLauro'],
   blockedLabels: ['needs-discussion', 'wontfix', 'invalid', 'duplicate'],
   botLogin: 'github-actions[bot]',
 }
@@ -39,6 +40,16 @@ function sameLogin(a, b) {
   return String(a).toLowerCase() === String(b).toLowerCase()
 }
 
+// This label is stricter than the ordinary write-access override.
+function reservedForCoreTeam(labels, login) {
+  return labels.some((label) => label.toLowerCase() === 'maintainer-only') &&
+    !CONFIG.coreTeam.some((member) => sameLogin(member, login))
+}
+
+function reservedReply(login) {
+  return `@${login} this issue is \`maintainer-only\` and reserved for the Radius core team. Please choose a different issue.`
+}
+
 /**
  * @param {object} input
  * @param {{state: string, labels: string[], assignees: string[]}} input.issue
@@ -49,6 +60,9 @@ function sameLogin(a, b) {
 export function decideAssign({ issue, commenter, isMaintainer, activeClaims, config = CONFIG }) {
   if (issue.state !== 'open') {
     return { action: 'reply', message: `@${commenter} this issue is closed, so it can't be claimed.` }
+  }
+  if (reservedForCoreTeam(issue.labels, commenter)) {
+    return { action: 'reply', message: reservedReply(commenter) }
   }
   if (issue.assignees.some((a) => sameLogin(a, commenter))) {
     return { action: 'reply', message: `@${commenter} this issue is already assigned to you.` }
@@ -145,13 +159,17 @@ export function decideStale({ assignee, timeline, now, config = CONFIG }) {
  *
  * @param {object} input
  * @param {string} input.commenter
+ * @param {string[]} input.labels labels after assignment
  * @param {string[]} input.assignees current assignees of the issue, after our assignment
  * @param {object[]} input.assignedEvents `assigned` timeline events of the issue
  * @param {number} input.activeClaimCount open issues assigned to the commenter, including this one
  * @param {boolean} input.isMaintainer
  * @returns {{keep: boolean, message?: string}}
  */
-export function resolveClaimRace({ commenter, assignees, assignedEvents, activeClaimCount, isMaintainer, config = CONFIG }) {
+export function resolveClaimRace({ commenter, labels = [], assignees, assignedEvents, activeClaimCount, isMaintainer, config = CONFIG }) {
+  if (reservedForCoreTeam(labels, commenter)) {
+    return { keep: false, message: reservedReply(commenter) }
+  }
   const others = assignees.filter((a) => !sameLogin(a, commenter))
   if (others.length > 0) {
     // Rank by each assignee's *current* assignment (their latest `assigned` event), so an older,
@@ -218,7 +236,7 @@ export function warningMessage(assignee, config = CONFIG) {
 }
 
 export function releaseMessage(assignee) {
-  return `@${assignee} this claim was released because there was no linked pull request or reply after the reminder. You're welcome to \`/assign\` again if you pick it back up. The issue is now open for anyone to claim.`
+  return `@${assignee} this claim was released because there was no linked pull request or reply after the reminder. You're welcome to \`/assign\` again if you pick it back up.`
 }
 
 // ---------------------------------------------------------------------------
@@ -324,9 +342,29 @@ async function comment(gh, number, body) {
   await gh.request('POST', `/repos/${gh.repo}/issues/${number}/comments`, { body })
 }
 
+function labelNames(issue) {
+  return issue.labels.map((label) => typeof label === 'string' ? label : label.name)
+}
+
+// Direct GitHub assignments bypass /assign. Re-read before acting on an event
+// so removing the label before this job runs leaves community assignments alone.
+export async function enforceCoreAssignments(gh, number) {
+  const path = `/repos/${gh.repo}/issues/${number}`
+  const { status, data: issue } = await gh.request('GET', path)
+  if (status === 404 || issue.pull_request) return
+  const labels = labelNames(issue)
+  const assignees = issue.assignees.map((a) => a.login).filter((login) => reservedForCoreTeam(labels, login))
+  if (assignees.length) {
+    await gh.request('DELETE', `${path}/assignees`, { assignees })
+  }
+}
+
 async function runCommand() {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'))
   const ghIssue = event.issue
+  if (process.env.GITHUB_EVENT_NAME === 'issues' && ghIssue && !ghIssue.pull_request) {
+    return enforceCoreAssignments(client(), ghIssue.number)
+  }
   const commenter = event.comment?.user?.login
   if (!ghIssue || ghIssue.pull_request || !commenter || event.comment.user.type === 'Bot') return
 
@@ -339,7 +377,7 @@ async function runCommand() {
   const { data: fresh } = await gh.request('GET', `/repos/${gh.repo}/issues/${number}`)
   const issue = {
     state: fresh.state,
-    labels: fresh.labels.map((l) => (typeof l === 'string' ? l : l.name)),
+    labels: labelNames(fresh),
     assignees: fresh.assignees.map((a) => a.login),
   }
 
@@ -379,6 +417,7 @@ async function runCommand() {
     }
     const race = resolveClaimRace({
       commenter,
+      labels: labelNames(after),
       assignees,
       assignedEvents,
       activeClaimCount: (await listClaims()).length,

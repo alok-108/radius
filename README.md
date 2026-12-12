@@ -136,7 +136,7 @@ Source builds have telemetry and update checks off by default. To disable both i
 
 Bug fixes and focused improvements are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request.
 
-To pick up an issue, comment `/assign` on it and the bot will assign it to you. See [Claiming an Issue](./CONTRIBUTING.md#claiming-an-issue) for the details.
+Issues labeled **`maintainer-only`** are reserved for the core team, @mklikushin and @QuentinRomeroLauro. For an open community issue, follow [Claiming an Issue](./CONTRIBUTING.md#claiming-an-issue) and comment `/assign`.
 
 - **Docs:** [radiusbrowser.com/docs](https://radiusbrowser.com/docs)
 - **Community:** [Discord](https://discord.gg/tJ5JAryCWK) · [X (@radius_browser)](https://x.com/radius_browser) · [GitHub Discussions](https://github.com/sandbox-technologies/radius/discussions)

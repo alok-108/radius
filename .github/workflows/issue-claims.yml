@@ -10,6 +10,8 @@ on:
     paths:
       - '.github/scripts/issue-claims*.mjs'
       - '.github/workflows/issue-claims.yml'
+  issues:
+    types: [opened, assigned, labeled]
   issue_comment:
     types: [created]
   schedule:
@@ -45,12 +47,15 @@ jobs:
         run: node --test .github/scripts/issue-claims.test.mjs
 
   command:
-    name: Handle claim command
+    name: Handle claims and enforce core team assignments
     if: >-
-      github.event_name == 'issue_comment' &&
+      (github.event_name == 'issues' &&
+       contains(github.event.issue.labels.*.name, 'maintainer-only') &&
+       github.event.issue.assignees[0] != null) ||
+      (github.event_name == 'issue_comment' &&
       !github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' &&
-      (contains(github.event.comment.body, '/assign') || contains(github.event.comment.body, '/unassign'))
+      (contains(github.event.comment.body, '/assign') || contains(github.event.comment.body, '/unassign')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
