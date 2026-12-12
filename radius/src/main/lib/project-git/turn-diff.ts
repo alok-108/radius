@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 // imports only link reliably via subpath + CJS default-interop unwrapping
 // under the node:test tsx loader.
 import * as canonicalRadiusEventsModule from '@inspector/chat-core/agent/canonical-radius-events'
+import { unwrapModuleNamespace } from '../module-interop.ts'
 import {
   summarizeFileChange,
   type ChatTurnFileChangeRecord,
@@ -25,11 +26,6 @@ export interface TurnDiffDataSource {
 }
 
 type CanonicalRadiusEventsModule = typeof import('@inspector/chat-core/agent/canonical-radius-events')
-
-function unwrapModuleNamespace<T extends object>(module: T): T {
-  const defaultExport = Reflect.get(module, 'default')
-  return defaultExport && typeof defaultExport === 'object' ? defaultExport as T : module
-}
 
 const { createPatchFromDisplayDiff } =
   unwrapModuleNamespace(canonicalRadiusEventsModule) as CanonicalRadiusEventsModule
