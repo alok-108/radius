@@ -6,13 +6,15 @@ Thanks for contributing to Radius Browser!
 
 If you're looking for a place to start, browse open issues by label:
 
-- **[`good first issue`](https://github.com/sandbox-technologies/radius/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)** — scoped, self-contained tasks suited for a first PR.
-- **[`help wanted`](https://github.com/sandbox-technologies/radius/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)** — well-defined bugs and improvements ready to pick up.
-- **[`bug`](https://github.com/sandbox-technologies/radius/issues?q=is%3Aissue+is%3Aopen+label%3Abug)** — confirmed bugs with reproduction steps.
+- **[`good first issue`](https://github.com/sandbox-technologies/radius/issues?q=is%3Aissue+is%3Aopen+-label%3Amaintainer-only+label%3A%22good+first+issue%22)** — scoped, self-contained tasks suited for a first PR.
+- **[`help wanted`](https://github.com/sandbox-technologies/radius/issues?q=is%3Aissue+is%3Aopen+-label%3Amaintainer-only+label%3A%22help+wanted%22)** — well-defined bugs and improvements ready to pick up.
+- **[`bug`](https://github.com/sandbox-technologies/radius/issues?q=is%3Aissue+is%3Aopen+-label%3Amaintainer-only+label%3Abug)** — confirmed bugs with reproduction steps.
 
 ### Claiming an Issue
 
-Comment `/assign` on an issue to claim it. A bot assigns it to you right away so nobody else starts the same work.
+**`maintainer-only` issues are reserved for the core team.** Only @mklikushin and @QuentinRomeroLauro can claim or implement these issues, even when they have no assignee. This includes labeled work on the native browser, preload bridge and other shared infrastructure. Reproduction steps and observations are welcome on the issue. Please choose a different issue for a pull request.
+
+For community work, comment `/assign` on an eligible issue and wait for the bot to confirm your assignment.
 
 - **One person per issue.** If an issue is already assigned, pick another one or ask on the thread.
 - **Up to 2 open claims at a time.** Finish or release one before claiming another.
@@ -22,7 +24,7 @@ Comment `/assign` on an issue to claim it. A bot assigns it to you right away so
 
 ## Pull Requests
 
-- **Bug fixes are always welcome.** Crashes, regressions, macOS layout issues, broken shortcuts, browser-importer fixes, and performance improvements with a clear repro are the fastest to merge.
+- **Bug fixes are welcome on community issues.** Crashes, regressions, macOS layout issues, broken shortcuts, browser-importer fixes, and performance improvements with a clear repro are the fastest to merge.
 - **Discuss new features first.** Open a thread in **GitHub Discussions** before starting a large feature, UI redesign, or new agent harness.
 - **Keep changes focused.** One clear fix or improvement per pull request makes review much faster.
 

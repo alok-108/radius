@@ -513,6 +513,8 @@ export const useUserMessageState = (props: UserMessageProps): UserMessageState =
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Esc cancels an input method's composition; it must not discard the edit.
+      if (event.isComposing) return
       if (event.key === 'Escape') {
         setIsEditing(false)
         editorRef.current?.commands.blur()
