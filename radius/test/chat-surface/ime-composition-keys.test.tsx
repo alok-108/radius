@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ProjectGitCreateBranchModal } from '../../src/renderer/features/project-git/components/project-git-create-branch-modal'
+import { useNewtabMenuState } from '../../src/renderer/internal-pages/newtab/use-newtab-menu-state'
 import { ProjectDropdown } from '../../src/renderer/internal-pages/newtab/components/project-dropdown'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
@@ -88,11 +89,14 @@ describe('input method composition keys', () => {
       const onDismiss = vi.fn()
       function Harness() {
         const triggerRef = React.useRef<HTMLButtonElement | null>(null)
+        const { activeMenu, cardRef, portalOwnerId, toggleMenu, closeMenu } = useNewtabMenuState()
         return (
-          <>
-            <button ref={triggerRef} type="button">Project</button>
+          <div ref={cardRef}>
+            <button ref={triggerRef} type="button" onClick={() => toggleMenu('project')}>Project</button>
             <ProjectDropdown
-              isOpen
+              isOpen={activeMenu === 'project'}
+              menuId="project"
+              portalOwnerId={portalOwnerId}
               triggerRef={triggerRef}
               recentProjects={[{ path: '/tmp/radius', name: 'radius', lastOpened: 1 }]}
               archivedProjects={[]}
@@ -104,12 +108,16 @@ describe('input method composition keys', () => {
               onSelectRecentProject={onSelectRecentProject}
               onPickProject={() => {}}
               onClearAttachedProject={() => {}}
-              onDismiss={onDismiss}
+              onDismiss={() => {
+                onDismiss()
+                closeMenu()
+              }}
             />
-          </>
+          </div>
         )
       }
       act(() => root.render(<Harness />))
+      act(() => container.querySelector('button')!.click())
       const input = document.querySelector<HTMLInputElement>('input')
       expect(input).not.toBeNull()
       return { input: input!, onSelectRecentProject, onDismiss }
@@ -118,6 +126,7 @@ describe('input method composition keys', () => {
     it('lets Return commit the composition instead of picking a project', () => {
       const { input, onSelectRecentProject } = renderDropdown()
       pressKey(input, 'ArrowDown', false)
+      pressKey(input, 'ArrowDown', true)
       pressKey(input, 'Enter', true)
       expect(onSelectRecentProject).not.toHaveBeenCalled()
       pressKey(input, 'Enter', false)
@@ -128,8 +137,10 @@ describe('input method composition keys', () => {
       const { input, onDismiss } = renderDropdown()
       pressKey(input, 'Escape', true)
       expect(onDismiss).not.toHaveBeenCalled()
+      expect(input.isConnected).toBe(true)
       pressKey(input, 'Escape', false)
       expect(onDismiss).toHaveBeenCalled()
+      expect(input.isConnected).toBe(false)
     })
   })
 })
