@@ -24,7 +24,7 @@ export const SUITES = [
   'sync', 'rampart:unit', 'dev-launch', 'content-blocking', 'content-fetch', 'bookmarks', 'passwords', 'pip', 'profiles',
   'replay', 'observability', 'process-env', 'settings', 'keybindings', 'updates', 'project-git',
   'file-viewer', 'worktrees', 'browser-harness', 'automation', 'browser-surfaces', 'native-shell',
-  'tab-layout', 'chat-streaming', 'chat-pages', 'chat-delivery', 'chat-blobs', 'chat-inspector', 'last-turn-diffs',
+  'tab-layout', 'chat-streaming', 'chat-pages', 'chat-delivery', 'chat-input', 'chat-blobs', 'chat-inspector', 'last-turn-diffs',
   'windows', 'terminal-lifecycle', 'extensions', 'antigravity', 'amika', 'release-packaging',
   'terminal-engine', 'spaces', 'application-icons', 'import-fixtures',
 ]
