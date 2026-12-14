@@ -1,4 +1,3 @@
-import { isChatAppFavicon } from '@shared/tabs/chat-app-favicon'
 import { parseChatPageUrl } from '@shared/chat/chat-url'
 import type { BrowserTab } from '@renderer/features/tabs/runtime/browser-tab-model'
 import { getBrowserTabChromeTitle } from '@renderer/features/tabs/lib/browser-tab-title'
@@ -185,7 +184,6 @@ export function selectNativeBrowserShellState(
       audible: tab.audible,
       muted: tab.muted,
       ...(tab.faviconStatus ? { faviconStatus: tab.faviconStatus } : {}),
-      ...(isChatAppFavicon(tab.favicons[0]) ? { hasChatAppFavicon: true } : {}),
       ...(parseChatPageUrl(tab.url) ? { chatInspectorAvailable: true } : {}),
       ...(tab.chatIndicators ? { chatIndicators: tab.chatIndicators } : {}),
       favicons: (() => {

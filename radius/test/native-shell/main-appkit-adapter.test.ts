@@ -17,6 +17,27 @@ import type { TabContextMenuShowResponse } from '../../src/shared/tabs/tab-conte
 import { getChatAppFavicon } from '../../src/shared/tabs/chat-app-favicon'
 
 const presentation = { shellId: 'main', profileName: 'Test', accentColor: '#4285f4', dark: false, privateWindow: false }
+
+test('fresh renderer envelopes retain equal owned rows without aliasing caller input', () => {
+  const f = setup()
+  f.adapter.present({ ...structuredClone(f.states.at(-1)!), shellId: 'renderer', revision: 100 })
+  f.adapter.refresh(true)
+  const first = f.adapter.presentedTabs
+  const envelope = { ...structuredClone(f.states.at(-1)!), shellId: 'renderer', revision: 101 }
+  delete envelope.tabs[0].faviconStatus
+  const publications = f.states.length
+  f.adapter.present(envelope)
+  assert.equal(f.states.length, publications, 'Equal wire values must not cause another bridge write')
+  f.adapter.refresh(true)
+  const retained = f.adapter.presentedTabs
+  assert.equal(retained.length, first.length)
+  for (let i = 0; i < first.length; i++) assert.equal(retained[i], first[i])
+  envelope.tabs[0].favicons.push('data:image/png;base64,foreign')
+  f.adapter.refresh(true)
+  assert.ok(!f.adapter.presentedTabs[0].favicons.includes('data:image/png;base64,foreign'))
+  f.adapter.dispose(); f.session.dispose()
+})
+
 test('main projection provides product icons and native cached website pixels without a renderer', () => {
   const f = setup()
   f.change({ ids: [11, 22, 33], states: [
@@ -66,7 +87,6 @@ test('AppKit paints the seeded agent favicon on the first frame of a new chat', 
   } } } }] })
   const native = projectAppKitWindow(f.session.getSnapshot().model, presentation, 1)
   assert.deepEqual(native.tabs[0].favicons, [getChatAppFavicon('claude', false)])
-  assert.equal(native.tabs[0].hasChatAppFavicon, true)
   f.adapter.dispose(); f.session.dispose()
 })
 
@@ -82,7 +102,6 @@ test('AppKit preserves the active conversation’s app artwork through working, 
     const supplemental = { ...native, tabs: [{ ...tab, faviconStatus, favicons: [icon] }] }
     const state = projectAppKitWindow(model, presentation, 2, supplemental)
     assert.deepEqual(state.tabs[0].favicons, [icon])
-    assert.equal(state.tabs[0].hasChatAppFavicon, true)
     assert.equal(state.tabs[0].faviconStatus, faviconStatus)
     const previous = { ...supplemental.tabs[0], url: 'radius://chat/?id=previous' }
     const stale = projectAppKitWindow(model, presentation, 3, { ...native, tabs: [previous] })

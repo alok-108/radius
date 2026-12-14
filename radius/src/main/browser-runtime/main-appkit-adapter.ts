@@ -1,4 +1,5 @@
-import { projectAppKitWindow, projectNativeGroups, type WindowPresentation } from '@shared/browser-runtime/appkit-projection'
+import { equalBrowserWireValue } from './window-session'
+import { AppKitProjectionCache, freezeAppKitProjection, projectAppKitWindow, projectNativeGroups, type WindowPresentation } from '@shared/browser-runtime/appkit-projection'
 import type { BrowserWindowCommand, BrowserWindowCloseBatchResult } from '@shared/browser-runtime/window-session'
 import type { NativeBrowserShellCommandResult, NativeBrowserShellIntent, NativeBrowserShellState } from '@shared/native-shell/contracts'
 import type { BrowserWindowSession } from './window-session'
@@ -24,7 +25,8 @@ export class MainAppKitAdapter {
   private off: (() => void) | null = null
   private shown = false
   private revision = 0
-  private publishedContent: string | undefined
+  private publishedContent: NativeBrowserShellState | undefined
+  private readonly projection = new AppKitProjectionCache()
   private supplemental: NativeBrowserShellState | null = null
   private state: NativeBrowserShellState | null = null
   private sidebar: { sidebarWidth?: number; sidebarCollapsed?: boolean } = {}
@@ -47,7 +49,20 @@ export class MainAppKitAdapter {
     if (!this.off) return false
     if (this.supplemental?.shellId === state.shellId && state.revision < this.supplemental.revision) return false
     if (this.supplemental?.shellId !== state.shellId) this.detach()
-    this.supplemental = state
+    // The renderer owns the incoming envelope. Own an immutable copy before
+    // retaining row identities across later native selection observations.
+    // Its next full envelope usually repeats the same background-row extras;
+    // retain equal owned rows so that echo does not invalidate every row cache.
+    const previousTabs = new Map(this.supplemental?.tabs.map(tab => [tab.tabId, tab]) ?? [])
+    const retained = state.tabs.map(tab => {
+      const previous = previousTabs.get(tab.tabId)
+      return previous && equalBrowserWireValue(previous, tab) ? previous : null
+    })
+    const owned = structuredClone({ ...state, tabs: state.tabs.filter((_, index) => retained[index] === null) })
+    let index = 0
+    const changed = owned.tabs
+    owned.tabs = retained.map(tab => tab ?? changed[index++])
+    this.supplemental = freezeAppKitProjection(owned)
     return this.publish()
   }
 
@@ -77,6 +92,7 @@ export class MainAppKitAdapter {
     this.seen.clear()
     this.splitResize.reset()
     this.moveFences.clear()
+    this.projection.clear()
   }
 
   get presentedTabs(): ReadonlyArray<NativeBrowserShellState['tabs'][number]> {
@@ -87,13 +103,13 @@ export class MainAppKitAdapter {
 
   private publish(force = false): boolean {
     const model = this.session.getSnapshot().model
-    const next = projectAppKitWindow(model, this.presentation(), this.revision + 1, this.supplemental)
+    const next = projectAppKitWindow(model, this.presentation(), this.revision + 1, this.supplemental, this.projection)
     Object.assign(next, this.sidebar)
     // Ignore counters synthesized by projectAppKitWindow for each publication.
-    const content = JSON.stringify({ ...next, revision: 0,
+    const content = freezeAppKitProjection({ ...next, revision: 0,
       singlePaneLayout: { ...next.singlePaneLayout, layoutRevision: 0 },
       splitPaneToolbars: next.splitPaneToolbars.map(toolbar => ({ ...toolbar, presentationRevision: 0, layoutRevision: 0 })) })
-    if (!force && this.shown && content === this.publishedContent) return true
+    if (!force && this.shown && equalBrowserWireValue(content, this.publishedContent)) return true
     const accepted = this.shown ? this.port.update(next) : this.port.show(next, this.dispatch)
     if (accepted) {
       this.revision = next.revision

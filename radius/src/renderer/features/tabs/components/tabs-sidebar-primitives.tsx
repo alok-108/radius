@@ -1,4 +1,3 @@
-import { isChatAppFavicon } from '@shared/tabs/chat-app-favicon'
 import type { DragEvent as ReactDragEvent } from 'react'
 import { TabAudioIndicator } from '@renderer/features/tabs/components/tab-audio-indicator'
 import { TabTerminalCommandIndicator } from '@renderer/features/tabs/components/tab-terminal-command-indicator'
@@ -38,7 +37,6 @@ export function SidebarFavicon({ src = '', variant = 'normal' }: SidebarFaviconP
   return (
     <span
       className={className}
-      data-chat-app-favicon={(variant !== 'group-chip' && isChatAppFavicon(src)) || undefined}
       data-has-image={faviconSrc ? 'true' : 'false'}
       data-radius-internal-favicon={isRadiusFavicon ? 'true' : undefined}
     >
