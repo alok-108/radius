@@ -681,3 +681,47 @@ test('figma_copy_svg is announced only when the active tab is figma.com', async 
     await rm(tempDir, { recursive: true, force: true })
   }
 })
+
+test('Pi runtime extension enforces plan-mode bash gating on chained and mutating commands', async () => {
+  const tempDir = await mkdtemp(join(repoRoot, 'radius/.tmp-plan-bash-gate-'))
+  const previousOptionsFile = process.env.INSPECTOR_PI_RUNTIME_OPTIONS_FILE
+  try {
+    const extensionPath = await ensureBuiltExtension()
+    const optionsPath = join(tempDir, 'runtime-options.json')
+    await writeFile(optionsPath, JSON.stringify({ chatMode: 'plan' }), 'utf8')
+    process.env.INSPECTOR_PI_RUNTIME_OPTIONS_FILE = optionsPath
+
+    const require = createRequire(extensionPath)
+    const factory = require(extensionPath) as (pi: {
+      registerTool: () => void
+      setActiveTools: () => void
+      on: (eventName: string, handler: (event: unknown) => Promise<unknown>) => void
+    }) => void
+    const toolCallHandlers: Array<(event: unknown) => Promise<unknown>> = []
+    factory({
+      registerTool() {},
+      setActiveTools() {},
+      on(eventName: string, handler: (event: unknown) => Promise<unknown>) {
+        if (eventName === 'tool_call') toolCallHandlers.push(handler)
+      },
+    })
+    assert.ok(toolCallHandlers.length > 0, 'expected a tool_call handler to be registered')
+
+    const evaluateBash = async (command: string) => {
+      for (const handler of toolCallHandlers) {
+        const result = await handler({ toolName: 'bash', input: { command } })
+        if (result) return result as { block?: boolean; reason?: string }
+      }
+      return undefined
+    }
+
+    assert.equal(await evaluateBash('git status && git diff --stat | head -n 20'), undefined)
+    assert.equal(await evaluateBash('grep "a > b" README.md'), undefined)
+    assert.equal((await evaluateBash('ls && python3 -c "open(\'x\',\'w\')"'))?.block, true)
+    assert.equal((await evaluateBash('find . -delete'))?.block, true)
+    assert.equal((await evaluateBash('curl -X POST https://example.com'))?.block, true)
+  } finally {
+    restoreEnv('INSPECTOR_PI_RUNTIME_OPTIONS_FILE', previousOptionsFile)
+    await rm(tempDir, { recursive: true, force: true })
+  }
+})

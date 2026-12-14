@@ -1,6 +1,6 @@
-// Plan mode bash gate: a bash command is allowed only when it matches a `SAFE_PATTERNS`
-// entry AND none of the `DESTRUCTIVE_PATTERNS`. The deny-list is intentionally permissive
-// so that future tools added to plan mode start out denied until they're vetted.
+// Plan mode bash gate: a bash command is allowed only when every chained/piped
+// segment matches a `SAFE_PATTERNS` entry AND none of the `DESTRUCTIVE_PATTERNS`
+// or mutating command flags, without unquoted redirections or command substitutions.
 
 const DESTRUCTIVE_PATTERNS: RegExp[] = [
   /\brm\b/i,
@@ -17,15 +17,18 @@ const DESTRUCTIVE_PATTERNS: RegExp[] = [
   /\btruncate\b/i,
   /\bdd\b/i,
   /\bshred\b/i,
-  /(^|[^<])>(?!>)/,
-  />>/,
   /\bnpm\s+(install|uninstall|update|ci|link|publish)/i,
   /\byarn\s+(add|remove|install|publish)/i,
   /\bpnpm\s+(add|remove|install|publish)/i,
   /\bpip\s+(install|uninstall)/i,
   /\bapt(-get)?\s+(install|remove|purge|update|upgrade)/i,
   /\bbrew\s+(install|uninstall|upgrade)/i,
-  /\bgit\s+(add|commit|push|pull|merge|rebase|reset|checkout|branch\s+-[dD]|stash|cherry-pick|revert|tag|init|clone)/i,
+  /\bgit\s+(add|commit|push|pull|merge|rebase|reset|checkout|branch\s+(?:-[dDmMcC]|--(?:delete|move|copy|edit-description|set-upstream-to|unset-upstream))|remote\s+(?:add|remove|rm|rename|set-url|prune|set-head|set-branches)|stash|cherry-pick|revert|tag|init|clone)/i,
+  /\bfind\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b/i,
+  /\bcurl\b.*(?:^|\s)(?:-X\s*(?!GET\b|HEAD\b)|--request(?:=|\s+)(?!GET\b|HEAD\b)|-[dFT]|--data|--form|--upload-file|--json|-o(?:\s|\S|$)|--output(?:\s|=|$)|-O(?:\s|$))/i,
+  /\bsed\b.*(?:^|\s)(?:-[a-z]*i[a-z]*|--in-place(?:=\S*)?)(?=\s|$)/i,
+  /\bsort\b.*(?:^|\s)(?:-[a-z]*o\S*|--output(?:=\S*)?)(?=\s|$)/i,
+  /\bawk\b.*(?:\bsystem\s*\(|>>?\s*\\?["'])/i,
   /\bsudo\b/i,
   /\bsu\b/i,
   /\bkill\b/i,
@@ -62,7 +65,7 @@ const SAFE_PATTERNS: RegExp[] = [
   /^\s*which\b/,
   /^\s*whereis\b/,
   /^\s*type\b/,
-  /^\s*env\b/,
+  /^\s*env\s*$/,
   /^\s*printenv\b/,
   /^\s*uname\b/,
   /^\s*whoami\b/,
@@ -91,8 +94,113 @@ const SAFE_PATTERNS: RegExp[] = [
   /^\s*eza\b/,
 ]
 
+function isSeparatorBoundary(ch: string | undefined): boolean {
+  return ch === undefined || /\s|[;|&]/.test(ch)
+}
+
+/**
+ * Splits a shell command into top-level pipeline/chained segments while
+ * rejecting unclosed quotes, command/process substitutions, backgrounding,
+ * and file redirections. Safe FD duplications such as `2>&1` are preserved.
+ */
+function splitSafeShellSegments(command: string): string[] | null {
+  const segments: string[] = []
+  let start = 0
+  let quote: "'" | '"' | null = null
+  let escaped = false
+
+  const pushSegment = (end: number): boolean => {
+    const segment = command.slice(start, end).trim()
+    if (!segment) return false
+    segments.push(segment)
+    return true
+  }
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    const next = command[i + 1]
+
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      continue
+    }
+
+    if (escaped) {
+      escaped = false
+      continue
+    }
+
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null
+      } else if (ch === '`' || (ch === '$' && next === '(')) {
+        return null
+      }
+      continue
+    }
+
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+
+    if (ch === '`' || (ch === '$' && next === '(') || (ch === '<' && next === '(')) {
+      return null
+    }
+
+    if (ch === '>') {
+      // Allow `>&2` / `2>&1` FD duplication, but reject `>(...)`, `>`, `>>`, `>|`, `>&file`.
+      if (next === '&') {
+        const rest = command.slice(i + 2)
+        const fdMatch = /^\d+/.exec(rest)
+        if (fdMatch && isSeparatorBoundary(rest[fdMatch[0].length])) {
+          i += 1 + fdMatch[0].length
+          continue
+        }
+      }
+      return null
+    }
+
+    if (ch === '&') {
+      if (next === '&') {
+        if (!pushSegment(i)) return null
+        i += 1
+        start = i + 1
+        continue
+      }
+      // Standalone `&` (background) or `&>` redirection.
+      return null
+    }
+
+    if (ch === '|') {
+      if (!pushSegment(i)) return null
+      if (next === '|') i += 1
+      start = i + 1
+      continue
+    }
+
+    if (ch === ';' || ch === '\n') {
+      if (!pushSegment(i)) return null
+      start = i + 1
+    }
+  }
+
+  if (quote !== null || escaped) return null
+  if (!pushSegment(command.length)) return null
+  return segments
+}
+
 export function isSafePlanCommand(command: string): boolean {
-  const isDestructive = DESTRUCTIVE_PATTERNS.some((pattern) => pattern.test(command))
-  const isSafe = SAFE_PATTERNS.some((pattern) => pattern.test(command))
-  return !isDestructive && isSafe
+  const segments = splitSafeShellSegments(command)
+  if (!segments) return false
+  return segments.every((segment) => {
+    const isDestructive = DESTRUCTIVE_PATTERNS.some((pattern) => pattern.test(segment))
+    const isSafe = SAFE_PATTERNS.some((pattern) => pattern.test(segment))
+    return !isDestructive && isSafe
+  })
 }
