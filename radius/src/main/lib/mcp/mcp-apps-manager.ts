@@ -117,12 +117,16 @@ export class McpAppsManager {
     return `${workspacePath ? resolve(workspacePath) : ''}\0${serverId}`
   }
 
-  private async ensureClient(serverId: string, workspacePath?: string): Promise<McpAppsClientLike> {
+  private async ensureClient(
+    serverId: string,
+    workspacePath?: string,
+    timeoutMs?: number,
+  ): Promise<McpAppsClientLike> {
     const exactKey = this.cacheKey(serverId, workspacePath)
     const fallbackKey = this.cacheKey(serverId, undefined)
     const existing = this.clients.get(exactKey) ?? this.clients.get(fallbackKey)
     if (existing) {
-      if (!existing.isConnected) await existing.connect()
+      if (!existing.isConnected) await existing.connect(timeoutMs)
       return existing
     }
     const config = this.listConfiguredServers(workspacePath).find(entry => entry.id === serverId)
@@ -130,9 +134,31 @@ export class McpAppsManager {
       throw new Error(`MCP server "${serverId}" is not configured in Radius.`)
     }
     const client = this.clientFactory(config)
-    await client.connect()
+    try {
+      await client.connect(timeoutMs)
+    } catch (error) {
+      try {
+        client.close()
+      } catch {
+        // Ignore teardown errors when initial connection fails.
+      }
+      throw error
+    }
     this.clients.set(exactKey, client)
     return client
+  }
+
+  async listTools(input: {
+    serverId: string
+    caller?: 'model' | 'app'
+    workspacePath?: string
+    timeoutMs?: number
+  }): Promise<DiscoveredMcpTool[]> {
+    const client = await this.ensureClient(input.serverId, input.workspacePath, input.timeoutMs)
+    return client.listTools({
+      ...(input.caller ? { caller: input.caller } : {}),
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    })
   }
 
   async fetchUiResource(input: {
@@ -142,6 +168,20 @@ export class McpAppsManager {
   }): Promise<FetchedMcpUiResource> {
     const client = await this.ensureClient(input.serverId, input.workspacePath)
     return client.readUiResource(input.resourceUri)
+  }
+
+  async callModelTool(input: {
+    serverId: string
+    name: string
+    arguments?: Record<string, unknown>
+    workspacePath?: string
+    timeoutMs?: number
+  }): Promise<McpAppToolCallResult> {
+    const client = await this.ensureClient(input.serverId, input.workspacePath, input.timeoutMs)
+    return client.callTool(input.name, input.arguments ?? {}, {
+      caller: 'model',
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    })
   }
 
   async callAppTool(input: {

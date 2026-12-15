@@ -39,6 +39,7 @@ export interface DiscoveredMcpTool {
   name: string
   description?: string
   inputSchema?: Record<string, unknown>
+  annotations?: Record<string, unknown>
   uiMeta: McpUiToolMeta | null
 }
 
@@ -154,7 +155,12 @@ export class McpAppsStdioClient {
       discovered.push({
         name: raw.name,
         ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
-        ...(raw.inputSchema && typeof raw.inputSchema === 'object' ? { inputSchema: raw.inputSchema as Record<string, unknown> } : {}),
+        ...(raw.inputSchema && typeof raw.inputSchema === 'object' && !Array.isArray(raw.inputSchema)
+          ? { inputSchema: raw.inputSchema as Record<string, unknown> }
+          : {}),
+        ...(raw.annotations && typeof raw.annotations === 'object' && !Array.isArray(raw.annotations)
+          ? { annotations: raw.annotations as Record<string, unknown> }
+          : {}),
         uiMeta,
       })
     }
