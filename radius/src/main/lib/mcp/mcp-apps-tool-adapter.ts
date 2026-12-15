@@ -39,6 +39,7 @@ export interface DiscoverMcpAppToolsOptions {
   manager?: McpAppsManagerAdapterTarget
   workspacePath?: string
   timeoutMs?: number
+  callTimeoutMs?: number
   reservedNames?: Iterable<string>
   serverIds?: readonly string[]
 }
@@ -101,7 +102,7 @@ function normalizeInputSchema(schema: Record<string, unknown> | undefined): Json
   if (normalized.type === undefined) {
     normalized.type = 'object'
   }
-  if (normalized.type === 'object' && (!normalized.properties || typeof normalized.properties !== 'object')) {
+  if (normalized.type === 'object' && (!normalized.properties || typeof normalized.properties !== 'object' || Array.isArray(normalized.properties))) {
     normalized.properties = {}
   }
   return normalized
@@ -125,7 +126,7 @@ function isTimeoutError(message: string): boolean {
 }
 
 function isUnavailableServerError(message: string): boolean {
-  return /is not configured|failed to start|exited|not connected|client closed|client is closed|ENOENT|ECONNREFUSED/i.test(message)
+  return /is not configured|failed to start|exited|not connected|client closed|client is closed|ENOENT|EACCES|EPERM|ECONNREFUSED/i.test(message)
 }
 
 function convertMcpContent(raw: unknown): ToolResultContent | null {
@@ -303,10 +304,10 @@ export async function discoverMcpAppTools(
   options: DiscoverMcpAppToolsOptions = {},
 ): Promise<McpToolDiscoveryResult> {
   const manager = options.manager ?? mcpAppsManager
-  const configuredServers = manager.listConfiguredServers(options.workspacePath)
   const serverIds = options.serverIds
     ? Array.from(new Set(options.serverIds))
-    : configuredServers.map((server) => server.id)
+    : manager.listConfiguredServers(options.workspacePath).map((server) => server.id)
+  const callTimeoutMs = options.callTimeoutMs ?? options.timeoutMs
 
   const settled = await Promise.allSettled(
     serverIds.map(async (serverId) => ({
@@ -360,7 +361,7 @@ export async function discoverMcpAppTools(
       used.add(assignedName)
       tools.push(buildToolDefinition(assignedName, serverId, discovered, manager, {
         workspacePath: options.workspacePath,
-        timeoutMs: options.timeoutMs,
+        timeoutMs: callTimeoutMs,
       }))
     }
   }

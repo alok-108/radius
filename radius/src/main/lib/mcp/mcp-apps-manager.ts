@@ -159,6 +159,11 @@ export class McpAppsManager {
           this.closeClientQuietly(existing)
           throw new Error(`MCP server "${serverId}" client closed.`)
         }
+        const current = this.clients.get(existingKey)
+        if (current && current !== existing) {
+          this.closeClientQuietly(existing)
+          return current
+        }
         return existing
       })().finally(() => {
         if (this.pendingClients.get(existingKey) === reconnectPromise) {

@@ -517,8 +517,6 @@ test('McpAppsManager deduplicates concurrent connects and closes clients on fail
           }
         },
       }
-      // Expose drop simulation for the reconnect branch via a custom property on listTools?
-      // Better: track the first created client so the test can drop its connection.
       createdClients.push({ client, drop: () => { connected = false } })
       return client
     },
@@ -561,4 +559,54 @@ test('McpAppsManager deduplicates concurrent connects and closes clients on fail
     manager.closeAll()
     await cleanupDir(dir)
   }
+})
+
+test('discoverMcpAppTools honors explicit serverIds, normalizes malformed schemas/args, and blocks destructive+readOnly contradictions', async () => {
+  const seenTimeouts: Array<number | undefined> = []
+  let listConfiguredCalled = 0
+
+  const fakeManager = {
+    listConfiguredServers() {
+      listConfiguredCalled += 1
+      return []
+    },
+    async listTools(input: { serverId: string; timeoutMs?: number }) {
+      seenTimeouts.push(input.timeoutMs)
+      return [
+        {
+          name: 'contradictory',
+          inputSchema: { type: 'object', properties: [] as unknown as Record<string, unknown> },
+          annotations: { readOnlyHint: true, destructiveHint: true },
+          uiMeta: null,
+        },
+      ]
+    },
+    async callModelTool(input: { name: string; arguments?: Record<string, unknown>; timeoutMs?: number }) {
+      seenTimeouts.push(input.timeoutMs)
+      return { content: [{ type: 'text', text: `${input.name}:${JSON.stringify(input.arguments)}` }] }
+    },
+  }
+
+  const { tools } = await discoverMcpAppTools({
+    manager: fakeManager,
+    serverIds: ['mem', 'mem'],
+    timeoutMs: 250,
+    callTimeoutMs: 1_500,
+  })
+
+  assert.equal(listConfiguredCalled, 0)
+  assert.equal(tools.length, 1)
+  assert.deepEqual(tools[0].parameters, { type: 'object', properties: {} })
+  assert.deepEqual(tools[0].prepareArguments(null), {})
+  assert.deepEqual(tools[0].prepareArguments(['ignored']), {})
+
+  // destructiveHint: true must stay blocked even when readOnlyHint: true and allowReadOnlyHint: true.
+  assert.equal(
+    evaluateMcpToolPlanModeAccess(tools[0], { chatMode: 'plan', allowReadOnlyHint: true }).allowed,
+    false,
+  )
+
+  const res = await tools[0].execute('c1', ['not-an-object'] as unknown as Record<string, unknown>)
+  assert.equal(res.content[0].text, 'contradictory:{}')
+  assert.deepEqual(seenTimeouts, [250, 1_500])
 })
