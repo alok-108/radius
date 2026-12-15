@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 
@@ -201,9 +201,11 @@ type PiSessionMode = 'persistent' | 'ephemeral'
 // Written once per agent-host lifetime; every Pi child --requires it so a
 // native trap in the provider crashes (and reports) instead of livelocking.
 let piFatalSignalGuardPath: Promise<string | null> | null = null
+let piFatalSignalGuardRoot: string | null = null
 
 function ensurePiFatalSignalGuard(sessionsRoot: string): Promise<string | null> {
-  if (!piFatalSignalGuardPath) {
+  if (!piFatalSignalGuardPath || piFatalSignalGuardRoot !== sessionsRoot) {
+    piFatalSignalGuardRoot = sessionsRoot
     piFatalSignalGuardPath = (async () => {
       try {
         const guardPath = path.join(sessionsRoot, PI_FATAL_SIGNAL_GUARD_FILENAME)
@@ -213,6 +215,9 @@ function ensurePiFatalSignalGuard(sessionsRoot: string): Promise<string | null> 
       } catch {
         // The guard is protective instrumentation — never block a chat turn
         // on being able to write it.
+        if (piFatalSignalGuardRoot === sessionsRoot) {
+          piFatalSignalGuardPath = null
+        }
         return null
       }
     })()
@@ -262,13 +267,20 @@ function rejectPendingResponses(session: PiSession, error: Error): void {
   }
 }
 
+function isPiChildAlive(child: ChildProcessWithoutNullStreams): boolean {
+  return !child.killed && child.exitCode === null && child.signalCode === null
+}
+
 function resetPiSession(session: PiSession): void {
-  piSessions.delete(session.key)
+  if (piSessions.get(session.key) === session) {
+    piSessions.delete(session.key)
+  }
   rejectPendingResponses(session, new Error('Inference provider session reset.'))
   if (session.currentRun) clearPiRunFinalization(session.currentRun)
   session.currentRun = undefined
   try {
-    if (!session.child.killed) {
+    session.child.stdin.destroy()
+    if (isPiChildAlive(session.child)) {
       session.child.kill('SIGTERM')
     }
   } catch {
@@ -729,8 +741,14 @@ function attachPiProcessHandlers(session: PiSession): void {
     }
   })
 
+  session.child.stdin.once('error', () => {
+    // Handled via exit/error listeners without triggering an unhandled EPIPE error.
+  })
+
   session.child.once('error', (error) => {
-    piSessions.delete(session.key)
+    if (piSessions.get(session.key) === session) {
+      piSessions.delete(session.key)
+    }
     rejectPendingResponses(session, error)
     if (session.currentRun) {
       clearPiRunFinalization(session.currentRun)
@@ -739,7 +757,9 @@ function attachPiProcessHandlers(session: PiSession): void {
   })
 
   session.child.once('exit', (code, signal) => {
-    piSessions.delete(session.key)
+    if (piSessions.get(session.key) === session) {
+      piSessions.delete(session.key)
+    }
     reportAbnormalPiExit(session, code, signal)
     const exitDescription = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`
     rejectPendingResponses(session, new Error(`Inference provider exited with ${exitDescription}`))
@@ -820,7 +840,7 @@ async function getOrCreatePiSession(
       continue
     }
     const existing = piSessions.get(key)
-    if (existing && !existing.child.killed) {
+    if (existing && isPiChildAlive(existing.child)) {
       if (existing.skillPathsKey === skillPathsKey) return existing
       resetPiSession(existing)
     }
@@ -1125,7 +1145,7 @@ async function generatePiTitle(
     await ensurePiSelectedModel(activeSession, message.selectedModel)
     await ensurePiThinkingLevel(activeSession, message.runtimeSettings.intelligenceLevel)
 
-    run = {
+    const titleRun: PiRun = {
       commandId: '',
       requestId: message.requestId,
       conversationId: message.chatId,
@@ -1140,29 +1160,26 @@ async function generatePiTitle(
         attempts: 0,
         pausedMs: 0,
       },
+      fileWriteStartsByCallId: new Map(),
       resolve: () => undefined,
       reject: () => undefined,
     }
+    run = titleRun
 
     await new Promise<void>((resolve, reject) => {
       const commandId = `title-${++activeSession.nextCommand}`
-      const activeRun = run
-      if (!activeRun) {
-        reject(new Error('Title generation run was not initialized.'))
-        return
-      }
       const timeout = setTimeout(() => {
-        activeRun.aborted = true
+        titleRun.aborted = true
         reject(new Error('Timed out generating chat title.'))
       }, PI_TITLE_GENERATION_TIMEOUT_MS)
       const settle = (callback: () => void) => {
         clearTimeout(timeout)
         callback()
       }
-      activeRun.commandId = commandId
-      activeRun.resolve = () => settle(resolve)
-      activeRun.reject = (error) => settle(() => reject(error))
-      activeSession.currentRun = activeRun
+      titleRun.commandId = commandId
+      titleRun.resolve = () => settle(resolve)
+      titleRun.reject = (error) => settle(() => reject(error))
+      activeSession.currentRun = titleRun
       sendToPiSession(activeSession, {
         id: commandId,
         type: 'prompt',
@@ -1170,11 +1187,11 @@ async function generatePiTitle(
       })
     })
 
-    if (run.providerRetry) {
-      throw new Error(run.providerRetry.message)
+    if (titleRun.providerRetry) {
+      throw new Error(titleRun.providerRetry.message)
     }
-    if (run.completionReason && run.completionReason !== 'completed') {
-      throw new Error(run.completionMessage || `Title generation ${run.completionReason}.`)
+    if (titleRun.completionReason && titleRun.completionReason !== 'completed') {
+      throw new Error(titleRun.completionMessage || `Title generation ${titleRun.completionReason}.`)
     }
 
     const response = await sendPiRpcCommand(activeSession, {
@@ -1213,7 +1230,7 @@ function abortPiTurn(requestId: string): void {
     // If stdin is gone, terminate below.
   }
   setTimeout(() => {
-    if (session.currentRun === run && !session.child.killed) {
+    if (session.currentRun === run && isPiChildAlive(session.child)) {
       session.child.kill('SIGTERM')
     }
   }, PI_ABORT_KILL_GRACE_MS).unref()
@@ -1261,9 +1278,13 @@ function steerPiTurn(
 function resetIdlePiSessions(): void {
   for (const [key, session] of piSessions) {
     if (session.currentRun) continue
-    piSessions.delete(key)
+    if (piSessions.get(key) === session) {
+      piSessions.delete(key)
+    }
+    rejectPendingResponses(session, new Error('Inference provider idle session reset.'))
     try {
-      if (!session.child.killed) {
+      session.child.stdin.destroy()
+      if (isPiChildAlive(session.child)) {
         session.child.kill('SIGTERM')
       }
     } catch {

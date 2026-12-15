@@ -76,7 +76,12 @@ type PendingPiSteer = {
 const HOST_READY_TIMEOUT_MS = 5_000
 const PI_STEER_ACK_TIMEOUT_MS = 5_000
 
-class RadiusAgentHostManager {
+export interface RadiusAgentHostManagerOptions {
+  readyTimeoutMs?: number
+}
+
+export class RadiusAgentHostManager {
+  private readonly readyTimeoutMs: number
   private child: ChildProcessWithoutNullStreams | null = null
   private stdoutBuffer = ''
   private readyPromise: Promise<void> | null = null
@@ -88,7 +93,8 @@ class RadiusAgentHostManager {
   private readonly pendingPiTitles = new Map<string, PendingPiTitle>()
   private readonly pendingPiSteers = new Map<string, PendingPiSteer>()
 
-  constructor() {
+  constructor(options: RadiusAgentHostManagerOptions = {}) {
+    this.readyTimeoutMs = options.readyTimeoutMs ?? HOST_READY_TIMEOUT_MS
     onSkillsChanged(() => {
       this.piConfigPromise = null
       this.resetIdlePiSessions()
@@ -217,6 +223,9 @@ class RadiusAgentHostManager {
   }
 
   private ensureStarted(): Promise<void> {
+    if (this.child && (this.child.exitCode !== null || this.child.signalCode !== null)) {
+      this.child = null
+    }
     if (this.child && !this.child.killed && this.readyPromise === null) {
       return Promise.resolve()
     }
@@ -241,19 +250,35 @@ class RadiusAgentHostManager {
       this.resolveReady = resolve
       this.rejectReady = reject
       this.readyTimeout = setTimeout(() => {
+        // Kill the hung child before clearing this.child so late exit/output
+        // cannot poison a replacement host and ensureStarted() spawns fresh.
+        if (this.child === child) {
+          this.child = null
+          this.terminateChild(child)
+        }
         this.rejectHostReady(new Error('Timed out waiting for Radius agent host to start.'))
-      }, HOST_READY_TIMEOUT_MS)
+      }, this.readyTimeoutMs)
     })
 
     child.stdout.on('data', (chunk) => {
+      if (this.child !== child) return
       this.handleStdout(chunk.toString('utf8'))
     })
     child.stderr.on('data', (chunk) => {
       const text = chunk.toString('utf8').trim()
       if (text) console.warn('[radius-agent-host] stderr:', text)
     })
+    child.stdin.once('error', (error) => {
+      if (this.child !== child) return
+      const normalized = error instanceof Error ? error : new Error(String(error))
+      this.terminateChild(child)
+      this.handleHostTerminated(normalized, child)
+    })
     child.once('error', (error) => {
-      this.handleHostTerminated(error instanceof Error ? error : new Error(String(error)))
+      if (this.child !== child) return
+      const normalized = error instanceof Error ? error : new Error(String(error))
+      this.terminateChild(child)
+      this.handleHostTerminated(normalized, child)
     })
     child.once('exit', (code, signal) => {
       const exitDescription = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`
@@ -265,7 +290,7 @@ class RadiusAgentHostManager {
           extra: { code, signal },
         })
       }
-      this.handleHostTerminated(new Error(`Radius agent host exited with ${exitDescription}`))
+      this.handleHostTerminated(new Error(`Radius agent host exited with ${exitDescription}`), child)
     })
 
     return this.readyPromise
@@ -286,15 +311,37 @@ class RadiusAgentHostManager {
     return candidates[0]
   }
 
+  private terminateChild(child: ChildProcessWithoutNullStreams | null): void {
+    if (!child) return
+    try {
+      child.stdin.destroy()
+    } catch {
+      // Best-effort cleanup of a failed or timed-out host process.
+    }
+    try {
+      if (!child.killed && child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM')
+      }
+    } catch {
+      // Best-effort termination; ignore already-exited processes.
+    }
+  }
+
   private send(message: RadiusAgentHostClientMessage): void {
-    if (!this.child || this.child.killed) {
+    if (
+      !this.child ||
+      this.child.killed ||
+      this.child.exitCode !== null ||
+      this.child.signalCode !== null ||
+      !this.child.stdin.writable
+    ) {
       throw new Error('Radius agent host is not running.')
     }
     writeJsonLineToWritable(this.child.stdin, message)
   }
 
   private sendIfStarted(message: RadiusAgentHostClientMessage): void {
-    if (!this.child || this.child.killed) return
+    if (!this.child || this.child.killed || this.child.exitCode !== null || this.child.signalCode !== null) return
     try {
       this.send(message)
     } catch {
@@ -423,7 +470,11 @@ class RadiusAgentHostManager {
     this.rejectReady = null
   }
 
-  private handleHostTerminated(error: Error): void {
+  private handleHostTerminated(
+    error: Error,
+    expectedChild?: ChildProcessWithoutNullStreams,
+  ): void {
+    if (expectedChild && this.child !== expectedChild) return
     this.rejectHostReady(error)
     this.child = null
     for (const [requestId, pending] of this.pendingPiTurns) {
