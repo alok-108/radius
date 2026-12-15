@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 
 import { RadiusCliError } from '../src/client.js'
-import { createMcpServer, MCP_MANUAL_TOOL, type RadiusBrowserLink } from '../src/mcp-server.js'
+import { createMcpServer, MCP_MANUAL_TOOL, runMcpServer, type RadiusBrowserLink } from '../src/mcp-server.js'
 
 type Sent = { verb: string; subject?: string; options: Record<string, unknown> }
 
@@ -152,4 +153,82 @@ test('close drops the connection at once, even with a call still running', async
   assert.equal(link.isClosed, true)
   finish({ content: [] })
   await pending
+})
+
+test('notifyToolsChanged is ignored after close and array arguments normalize to an empty object', async () => {
+  const link = fakeLink((sent) => {
+    if (sent.verb === 'session-open') return { sessionId: 's1' }
+    if (sent.verb === 'tools') throw new RadiusCliError('RADIUS_NOT_RUNNING', 'Radius is not running')
+    return { content: [{ type: 'text', text: JSON.stringify(sent.options.arguments) }] }
+  })
+  const { server, written } = harness(async () => link)
+  await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_tabs', arguments: ['bad'] as unknown as Record<string, unknown> } })
+  assert.equal((written[0].result as { content: Array<{ text: string }> }).content[0].text, '{}')
+
+  await server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+  server.close()
+  server.notifyToolsChanged()
+  assert.equal(written.some((msg) => msg.method === 'notifications/tools/list_changed'), false)
+})
+
+test('close while connect is pending closes the late connection and surfaces a shutdown tool error', async () => {
+  let resolveConnect: (link: RadiusBrowserLink) => void = () => undefined
+  const lateLink = fakeLink(() => ({}))
+  const { server, written } = harness(() => new Promise((resolve) => { resolveConnect = resolve }))
+
+  const pending = server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_tabs' } })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  server.close()
+  resolveConnect(lateLink)
+  await pending
+
+  assert.equal(lateLink.isClosed, true)
+  const result = written[0].result as { isError?: boolean; content: Array<{ text: string }> }
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /not running/i)
+})
+
+test('runMcpServer poller handles canReachRadius rejections without crashing and stops cleanly on EOF', async () => {
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const lines: Array<Record<string, unknown>> = []
+  let buffer = ''
+  stdout.setEncoding('utf8')
+  stdout.on('data', (chunk: string) => {
+    buffer += chunk
+    for (;;) {
+      const nl = buffer.indexOf('\n')
+      if (nl < 0) break
+      const line = buffer.slice(0, nl).trim()
+      buffer = buffer.slice(nl + 1)
+      if (line) lines.push(JSON.parse(line) as Record<string, unknown>)
+    }
+  })
+
+  let pollAttempts = 0
+  const runPromise = runMcpServer({
+    version: '9.9.9',
+    stdin,
+    stdout,
+    pollIntervalMs: 15,
+    connect: async () => {
+      throw new RadiusCliError('RADIUS_NOT_RUNNING', 'Radius is not running')
+    },
+    canReachRadius: async () => {
+      pollAttempts += 1
+      if (pollAttempts === 1) {
+        throw new Error('transient socket error')
+      }
+      return pollAttempts >= 2
+    },
+  })
+
+  stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`)
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  stdin.end()
+  await runPromise
+
+  assert.equal(pollAttempts, 2)
+  assert.deepEqual(lines[0], { jsonrpc: '2.0', id: 1, result: { tools: [] } })
+  assert.deepEqual(lines[1], { jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
 })

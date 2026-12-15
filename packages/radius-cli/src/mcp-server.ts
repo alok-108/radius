@@ -102,6 +102,10 @@ export function createMcpServer(options: McpServerOptions) {
       }
       const entry = link
       const opened = await entry.pending
+      if (closed) {
+        opened.close()
+        throw new RadiusCliError('RADIUS_NOT_RUNNING', 'The MCP server is shutting down')
+      }
       if (!opened.isClosed || attempt > 0) return opened
       // The app went away: a new connection is a new app process, and its sessions are new too.
       if (link === entry) link = null
@@ -202,8 +206,9 @@ export function createMcpServer(options: McpServerOptions) {
         return
       case 'tools/call': {
         const name = typeof message.params?.name === 'string' ? message.params.name : ''
-        const args = message.params?.arguments && typeof message.params.arguments === 'object'
-          ? message.params.arguments as Record<string, unknown>
+        const rawArgs = message.params?.arguments
+        const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+          ? rawArgs as Record<string, unknown>
           : {}
         if (hasId) respond(id, await callTool(name, args))
         return
@@ -219,7 +224,7 @@ export function createMcpServer(options: McpServerOptions) {
     handle,
     /** Tell the client to list tools again (Radius became reachable after an empty list). */
     notifyToolsChanged(): void {
-      if (!toolsListedEmpty) return
+      if (!toolsListedEmpty || closed) return
       toolsListedEmpty = false
       options.write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
     },
@@ -238,26 +243,46 @@ export async function runMcpServer(input: {
   connect: () => Promise<RadiusBrowserLink>
   canReachRadius: () => Promise<boolean>
   version: string
+  stdin?: NodeJS.ReadableStream
+  stdout?: NodeJS.WritableStream
+  pollIntervalMs?: number
 }): Promise<void> {
+  const stdin = input.stdin ?? process.stdin
+  const stdout = input.stdout ?? process.stdout
+  const pollIntervalMs = input.pollIntervalMs ?? RECONNECT_POLL_MS
   let poller: ReturnType<typeof setInterval> | null = null
+  let polling = false
+  let stopped = false
+
+  const writeLine = (payload: Record<string, unknown>) => {
+    if (stopped) return
+    stdout.write(`${JSON.stringify(payload)}\n`)
+  }
+
   const server = createMcpServer({
     connect: input.connect,
     version: input.version,
-    write: (message) => { process.stdout.write(`${JSON.stringify(message)}\n`) },
+    write: writeLine,
     onToolsUnavailable: () => {
-      if (poller) return
+      if (poller || stopped) return
       poller = setInterval(() => {
+        if (polling || stopped) return
+        polling = true
         void input.canReachRadius().then((reachable) => {
-          if (!reachable || !poller) return
+          if (!reachable || !poller || stopped) return
           clearInterval(poller)
           poller = null
           server.notifyToolsChanged()
+        }, () => {
+          // Transient reachability errors are expected while Radius starts up.
+        }).finally(() => {
+          polling = false
         })
-      }, RECONNECT_POLL_MS)
+      }, pollIntervalMs)
       poller.unref?.()
     },
   })
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  const lines = createInterface({ input: stdin, crlfDelay: Infinity })
   const inFlight = new Set<Promise<void>>()
   for await (const line of lines) {
     const trimmed = line.trim()
@@ -266,20 +291,24 @@ export async function runMcpServer(input: {
     try {
       message = JSON.parse(trimmed) as JsonRpcMessage
     } catch {
-      process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`)
+      writeLine({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
       continue
     }
     // Calls run concurrently, as MCP clients expect; answers carry their ids.
     const task = server.handle(message).catch((error) => {
       if (message.id !== undefined && message.id !== null) {
-        process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: errorText(error) } })}\n`)
+        writeLine({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: errorText(error) } })
       }
     }).finally(() => { inFlight.delete(task) })
     inFlight.add(task)
   }
   // The client is gone. Close the connection first so Radius stops its browser
   // work and releases the tabs, then let pending calls settle.
-  if (poller) clearInterval(poller)
+  stopped = true
+  if (poller) {
+    clearInterval(poller)
+    poller = null
+  }
   server.close()
   await Promise.all(inFlight)
 }

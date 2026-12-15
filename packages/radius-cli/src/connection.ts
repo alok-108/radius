@@ -38,18 +38,34 @@ export class AutomationConnection {
   static open(instance: RadiusAutomationInstanceDescriptor, timeoutMs = 10_000): Promise<AutomationConnection> {
     return new Promise((resolve, reject) => {
       const socket = createConnection(instance.endpoint)
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        socket.off('error', onError)
+        socket.off('connect', onConnect)
+      }
+      const onError = (error: Error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        socket.destroy()
+        reject(new RadiusCliError('RADIUS_NOT_RUNNING', error.message))
+      }
+      const onConnect = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(new AutomationConnection(socket, instance))
+      }
       const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup()
         socket.destroy()
         reject(new RadiusCliError('COMMAND_TIMEOUT', `Could not reach Radius within ${timeoutMs}ms`))
       }, timeoutMs)
-      socket.once('error', (error) => {
-        clearTimeout(timer)
-        reject(new RadiusCliError('RADIUS_NOT_RUNNING', error.message))
-      })
-      socket.once('connect', () => {
-        clearTimeout(timer)
-        resolve(new AutomationConnection(socket, instance))
-      })
+      socket.on('error', onError)
+      socket.on('connect', onConnect)
     })
   }
 
@@ -63,7 +79,9 @@ export class AutomationConnection {
   }
 
   request(method: RadiusAutomationRequest['method'], params: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
-    if (this.closed) return Promise.reject(new RadiusCliError('RADIUS_NOT_RUNNING', 'The connection to Radius closed'))
+    if (this.closed || this.socket.destroyed) {
+      return Promise.reject(new RadiusCliError('RADIUS_NOT_RUNNING', 'The connection to Radius closed'))
+    }
     const id = `mcp-${process.pid}-${this.nextId++}`
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -72,7 +90,15 @@ export class AutomationConnection {
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
       const request: RadiusAutomationRequest = { id, method, params, token: this.instance.token }
-      this.socket.write(`${JSON.stringify(request)}\n`)
+      try {
+        this.socket.write(`${JSON.stringify(request)}\n`)
+      } catch (error) {
+        this.pending.delete(id)
+        clearTimeout(timer)
+        reject(error instanceof RadiusCliError
+          ? error
+          : new RadiusCliError('RADIUS_NOT_RUNNING', error instanceof Error ? error.message : String(error)))
+      }
     })
   }
 
