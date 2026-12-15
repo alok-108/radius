@@ -385,13 +385,21 @@ test('plan-mode policy gates MCP tools by default and supports explicit allowlis
       ['mcp__alpha__ping', 'mcp__alpha__mutate_item'],
     )
 
-    // Plan mode blocks all MCP tools by default.
+    // Plan mode blocks all MCP tools by default (both tool definitions and tool-name checks).
     assert.deepEqual(filterMcpToolsForPlanMode(tools, { chatMode: 'plan' }), [])
     const blocked = evaluateMcpToolPlanModeAccess(tools[0], { chatMode: 'plan' })
     assert.equal(blocked.allowed, false)
     if (!blocked.allowed) {
       assert.match(blocked.reason, /read-only plan mode/)
     }
+    assert.equal(evaluateMcpToolPlanModeAccess('mcp__alpha__ping', { chatMode: 'plan' }).allowed, false)
+    assert.equal(
+      evaluateMcpToolPlanModeAccess('mcp__alpha__ping', {
+        chatMode: 'plan',
+        allowedTools: ['mcp__alpha__ping'],
+      }).allowed,
+      true,
+    )
 
     // Explicit allowlist permits named tools.
     assert.deepEqual(

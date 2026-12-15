@@ -375,29 +375,32 @@ export async function discoverMcpAppTools(
  * or trust MCP `annotations.readOnlyHint` when `allowReadOnlyHint` is true.
  */
 export function evaluateMcpToolPlanModeAccess(
-  tool: Pick<McpAppToolDefinition, 'name' | 'mcp'>,
+  tool: { name: string; mcp?: Partial<McpToolIdentity> } | string,
   options: McpPlanModePolicyOptions = {},
 ): McpPlanModePolicyDecision {
+  const toolName = typeof tool === 'string' ? tool : tool.name
+  const annotations = typeof tool === 'string' ? undefined : tool.mcp?.annotations
+
   if (options.chatMode !== 'plan') {
     return { allowed: true }
   }
 
   const allowedSet = options.allowedTools ? new Set(options.allowedTools) : null
-  if (allowedSet?.has(tool.name)) {
+  if (allowedSet?.has(toolName)) {
     return { allowed: true }
   }
 
   if (
     options.allowReadOnlyHint === true &&
-    tool.mcp.annotations?.readOnlyHint === true &&
-    tool.mcp.annotations?.destructiveHint !== true
+    annotations?.readOnlyHint === true &&
+    annotations?.destructiveHint !== true
   ) {
     return { allowed: true }
   }
 
   return {
     allowed: false,
-    reason: `Plan mode: MCP server tool "${tool.name}" is disabled in read-only plan mode. Switch to agent mode to run it.`,
+    reason: `Plan mode: MCP server tool "${toolName}" is disabled in read-only plan mode. Switch to agent mode to run it.`,
   }
 }
 
