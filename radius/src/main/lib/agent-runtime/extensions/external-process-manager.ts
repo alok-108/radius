@@ -58,6 +58,7 @@ type PendingTurn = {
 type ExternalAgentHarnessProcessManagerOptions = {
   descriptor: AgentHarnessExtensionDescriptor
   onProcessError?: (message: string) => void
+  initializeTimeoutMs?: number
 }
 
 type NodeRuntimeCommand = {
@@ -247,24 +248,48 @@ function resolveExternalProcessCommand(
 export class ExternalAgentHarnessProcessManager {
   private readonly descriptor: AgentHarnessExtensionDescriptor
   private readonly onProcessError?: (message: string) => void
+  private readonly initializeTimeoutMs: number
   private child: ChildProcessWithoutNullStreams | null = null
   private stdoutBuffer = ''
   private nextRpcId = 1
   private nextSettingsOperationId = 1
   private initializePromise: Promise<void> | null = null
   private restartAfter = 0
+  private generation = 0
   private readonly pendingRpc = new Map<string | number, PendingRpcRequest>()
   private readonly pendingTurns = new Map<string, PendingTurn>()
 
   constructor(options: ExternalAgentHarnessProcessManagerOptions) {
     this.descriptor = options.descriptor
     this.onProcessError = options.onProcessError
+    this.initializeTimeoutMs = options.initializeTimeoutMs ?? READY_TIMEOUT_MS
+  }
+
+  private isChildAlive(child: ChildProcessWithoutNullStreams | null): child is ChildProcessWithoutNullStreams {
+    return Boolean(child && !child.killed && child.exitCode === null && child.signalCode === null)
+  }
+
+  private terminateChild(child: ChildProcessWithoutNullStreams | null): void {
+    if (!child) return
+    try {
+      child.stdin.destroy()
+    } catch {
+      // Ignore stdin teardown errors for an exiting child.
+    }
+    if (this.isChildAlive(child)) {
+      try {
+        child.kill()
+      } catch {
+        // Ignore kill failures if the child exited concurrently.
+      }
+    }
   }
 
   async initialize(): Promise<void> {
-    if (this.child && !this.child.killed && !this.initializePromise) return
+    if (this.isChildAlive(this.child) && !this.initializePromise) return
     if (this.initializePromise) return this.initializePromise
-    this.initializePromise = this.startAndInitialize().finally(() => {
+    const startGeneration = this.generation
+    this.initializePromise = this.startAndInitialize(startGeneration).finally(() => {
       this.initializePromise = null
     })
     return this.initializePromise
@@ -337,7 +362,7 @@ export class ExternalAgentHarnessProcessManager {
   }
 
   async abortTurn(params: AgentHarnessProcessRequestParamsByMethod['turn/abort']): Promise<void> {
-    if (!this.child || this.child.killed) return
+    if (!this.isChildAlive(this.child)) return
     await this.request('turn/abort', params).catch(() => {})
   }
 
@@ -360,28 +385,45 @@ export class ExternalAgentHarnessProcessManager {
   }
 
   async shutdown(): Promise<void> {
-    if (!this.child || this.child.killed) return
-    await this.request('shutdown', undefined).catch(() => {})
+    this.generation += 1
+    const activeInit = this.initializePromise
+    const child = this.child
+    if (!this.isChildAlive(child)) {
+      this.kill()
+      if (activeInit) await activeInit.catch(() => {})
+      return
+    }
+    if (!activeInit) {
+      await this.request('shutdown', undefined).catch(() => {})
+    }
     this.kill()
+    if (activeInit) await activeInit.catch(() => {})
   }
 
   kill(): void {
+    this.generation += 1
     const child = this.child
     this.child = null
-    if (!child) return
-    child.stdin.destroy()
-    if (!child.killed) child.kill()
+    this.terminateChild(child)
+    const error = new Error(`External agent harness ${this.descriptor.manifest.id} was stopped.`)
+    this.rejectPending(error, error.message)
   }
 
-  private async startAndInitialize(): Promise<void> {
+  private async startAndInitialize(startGeneration: number): Promise<void> {
     const activation = this.descriptor.manifest.activation
     if (activation?.type !== 'external-process') {
       throw new Error(`Harness ${this.descriptor.manifest.id} does not declare external-process activation.`)
+    }
+    const assertActiveGeneration = () => {
+      if (this.generation !== startGeneration) {
+        throw new Error(`External agent harness ${this.descriptor.manifest.id} was shut down before initialization completed.`)
+      }
     }
     const now = Date.now()
     if (now < this.restartAfter) {
       await new Promise((resolve) => setTimeout(resolve, this.restartAfter - now))
     }
+    assertActiveGeneration()
     const mark = firstTurnPhaseTimer('external-harness', { extensionId: this.descriptor.manifest.id })
     const platform = platformActivation(this.descriptor)
     const rawCommand = platform.command ?? activation.command
@@ -403,6 +445,7 @@ export class ExternalAgentHarnessProcessManager {
         hostEnv.userDataPath = app.getPath('userData')
       }
     }
+    assertActiveGeneration()
     const command = resolveExternalProcessCommand(this.descriptor, activation, runtime, hostEnv)
     mark('command-resolved')
     debugHarnessRuntime('external-harness:spawn', {
@@ -420,12 +463,16 @@ export class ExternalAgentHarnessProcessManager {
       stdio: 'pipe',
       windowsHide: true,
     })
+    if (this.generation !== startGeneration) {
+      this.terminateChild(child)
+      assertActiveGeneration()
+    }
     this.child = child
     this.stdoutBuffer = ''
     mark('spawned', { childPid: child.pid ?? null })
 
     child.stdout.on('data', (chunk) => {
-      this.handleStdout(chunk.toString('utf8'))
+      if (this.child === child) this.handleStdout(chunk.toString('utf8'))
     })
     // Buffer complete UTF-8 lines before redaction, dropping oversized lines
     // without ever logging their potentially sensitive prefixes or suffixes.
@@ -460,7 +507,7 @@ export class ExternalAgentHarnessProcessManager {
       console.warn(`[agent-harness:${this.descriptor.manifest.id}] stderr:`, `Discarded stderr line exceeding ${MAX_HARNESS_STDERR_LINE_BYTES} bytes.`)
     })
     child.once('error', (error) => {
-      this.handleTerminated(error instanceof Error ? error : new Error(String(error)))
+      this.handleTerminated(error instanceof Error ? error : new Error(String(error)), child)
     })
     child.once('exit', (code, signal) => {
       const exitDescription = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`
@@ -476,12 +523,12 @@ export class ExternalAgentHarnessProcessManager {
           })
           .catch(() => {})
       }
-      this.handleTerminated(new Error(`External agent harness ${this.descriptor.manifest.id} exited with ${exitDescription}.`))
+      this.handleTerminated(new Error(`External agent harness ${this.descriptor.manifest.id} exited with ${exitDescription}.`), child)
     })
 
     const timeout = setTimeout(() => {
-      this.handleTerminated(new Error(`Timed out waiting for harness ${this.descriptor.manifest.id} to initialize.`))
-    }, READY_TIMEOUT_MS)
+      this.handleTerminated(new Error(`Timed out waiting for harness ${this.descriptor.manifest.id} to initialize.`), child)
+    }, this.initializeTimeoutMs)
     try {
       await this.request<AgentHarnessProcessInitializeResult>('initialize', {
         extensionId: this.descriptor.manifest.id,
@@ -491,6 +538,7 @@ export class ExternalAgentHarnessProcessManager {
           version: '1',
         },
       })
+      assertActiveGeneration()
       mark('initialized')
     } finally {
       clearTimeout(timeout)
@@ -502,7 +550,7 @@ export class ExternalAgentHarnessProcessManager {
     params: AgentHarnessProcessRequestParamsByMethod[Method],
   ): Promise<Result> {
     const child = this.child
-    if (!child || child.killed || !child.stdin.writable) {
+    if (!this.isChildAlive(child) || !child.stdin.writable) {
       return Promise.reject(new Error(`External agent harness ${this.descriptor.manifest.id} is not running.`))
     }
     const id = this.nextRpcId++
@@ -634,11 +682,7 @@ export class ExternalAgentHarnessProcessManager {
     }
   }
 
-  private handleTerminated(error: Error): void {
-    const message = redactHarnessLogText(error.message)
-    this.onProcessError?.(message)
-    this.restartAfter = Date.now() + RESTART_BACKOFF_MS
-    this.child = null
+  private rejectPending(error: Error, message: string): void {
     for (const [id, pending] of this.pendingRpc) {
       this.pendingRpc.delete(id)
       pending.reject(error)
@@ -652,5 +696,16 @@ export class ExternalAgentHarnessProcessManager {
       })
       pending.reject(error)
     }
+  }
+
+  private handleTerminated(error: Error, expectedChild?: ChildProcessWithoutNullStreams): void {
+    if (expectedChild && this.child !== expectedChild) return
+    const message = redactHarnessLogText(error.message)
+    this.onProcessError?.(message)
+    this.restartAfter = Date.now() + RESTART_BACKOFF_MS
+    const activeChild = this.child
+    this.child = null
+    this.terminateChild(activeChild)
+    this.rejectPending(error, message)
   }
 }
