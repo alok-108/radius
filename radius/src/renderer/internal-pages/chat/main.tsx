@@ -95,7 +95,7 @@ installRadiusCoreSurfaceBrowserShellShim()
 document.documentElement.dataset.page = 'chat'
 
 function ChatInternalPage({ chatId, surfaceId }: { chatId: string | null; surfaceId: string | null }) {
-  const focus = useChatFocus()
+  const focus = useChatFocus({ chatId, surfaceId })
   const bridge = useChatPageBridge({ chatId, surfaceId, focus })
   const composerState = useChatComposerState({ chatId, surfaceId })
   const selection = useChatRuntimeSelection({ bridge })

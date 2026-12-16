@@ -78,6 +78,7 @@ export function useChatComposer({
   const {
     editorRef, omnibarFocusLeaseRef, focusChatInputRef, focusChatInput,
     isTerminalOpen, pendingChatInputFocusRef, cancelTerminalFocus, cardRef,
+    bindComposerSelection, selectionBindingRef,
   } = focus
   const {
     info, pageDraft, context, newtabGlobalSnapshot, isStartingChat, snapshot, resolvedChatId,
@@ -132,6 +133,7 @@ export function useChatComposer({
       const ownsInput = snapshot?.focused === true && pageFocus.canFocus()
         && !omnibarFocusLeaseRef.current.isActive()
       if (bufferedText) {
+        selectionBindingRef.current?.cancelRestore()
         // What the user typed into the (visually empty) boot input wins over
         // any restored draft — that empty input is what they were looking at.
         const html = editorHtmlFromText(bufferedText)
@@ -153,7 +155,7 @@ export function useChatComposer({
         // Take focus synchronously before the shell (and its focused
         // textarea) unmounts. A background page finishing hydration must
         // never queue focus that can steal input back from the selected tab.
-        if (ownsInput) focusPageEditor(editor, 'end')
+        if (ownsInput) focusPageEditor(editor, selectionBindingRef.current?.prepareFocus() ? undefined : 'end')
       }
       if (ownsInput) focusChatInputRef.current()
       if (snapshot?.submitRequested && bufferedText.trim()) {
@@ -173,7 +175,7 @@ export function useChatComposer({
       return
     }
     window.queueMicrotask(finish)
-  }, [editorRef, focusChatInputRef, omnibarFocusLeaseRef])
+  }, [editorRef, focusChatInputRef, omnibarFocusLeaseRef, selectionBindingRef])
 
   React.useEffect(() => {
     if (!prelaunchSubmit) return
@@ -187,12 +189,14 @@ export function useChatComposer({
   const handleEditorReady = React.useCallback((ref: React.MutableRefObject<unknown>) => {
     const editor = ref.current as BrowserShellChatEditorHandle | null
     editorRef.current = editor
+    const unbindSelection = bindComposerSelection(editor)
     unbindPageFocusRef.current?.()
     const unbind = pageFocus.bind(focusChatInput)
     unbindPageFocusRef.current = unbind
     completePrelaunchComposerHandoff()
     if (!isTerminalOpen) pageFocus.flush()
     return () => {
+      unbindSelection()
       if (unbindPageFocusRef.current === unbind) {
         unbind()
         unbindPageFocusRef.current = null
@@ -204,6 +208,7 @@ export function useChatComposer({
     }
   }, [
     completePrelaunchComposerHandoff,
+    bindComposerSelection,
     editorRef,
     focusChatInput,
     isTerminalOpen,

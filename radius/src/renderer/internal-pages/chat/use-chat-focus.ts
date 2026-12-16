@@ -11,12 +11,13 @@ import { useInternalPageMenuState } from '../shared/use-internal-page-menu-state
 import { createClientMessageId } from './chat-send-payload'
 import type { BrowserShellRichEditorHandle } from './chat-editor-content'
 import { useLatestValue } from './use-latest-value'
+import { bindChatComposerSelection, chatComposerSelectionKey, isSelectionEditor, type ChatComposerSelectionBinding } from './chat-composer-selection'
 
 export const INTERNAL_CHAT_TERMINAL_HEIGHT_PX = 240
 
 export type ChatFocus = ReturnType<typeof useChatFocus>
 
-export function useChatFocus() {
+export function useChatFocus({ chatId, surfaceId }: { chatId: string | null; surfaceId: string | null }) {
   const [isTerminalOpen, setTerminalVisible] = React.useState(false)
   const isTerminalOpenRef = React.useRef(false)
   // Two shortcut events can arrive before React commits the first toggle.
@@ -28,6 +29,27 @@ export function useChatFocus() {
   const [terminalHeightPx, setTerminalHeightPx] = React.useState(INTERNAL_CHAT_TERMINAL_HEIGHT_PX)
 
   const editorRef = React.useRef<BrowserShellChatEditorHandle | null>(null)
+  const selectionBindingRef = React.useRef<ChatComposerSelectionBinding | null>(null)
+  const selectionKey = chatComposerSelectionKey(chatId, surfaceId)
+  const bindComposerSelection = React.useCallback((editor: BrowserShellChatEditorHandle | null) => {
+    selectionBindingRef.current?.dispose()
+    selectionBindingRef.current = null
+    if (!isSelectionEditor(editor) || !selectionKey) return () => {}
+    let storage: Storage
+    try { storage = window.localStorage } catch { return () => {} }
+    const binding = bindChatComposerSelection(editor, selectionKey, storage)
+    selectionBindingRef.current = binding
+    return () => {
+      binding.dispose()
+      if (selectionBindingRef.current === binding) selectionBindingRef.current = null
+    }
+  }, [selectionKey])
+  React.useEffect(() => {
+    // The editor may survive an in-page route change. Never keep the previous
+    // conversation's persistence key or pending restoration attached to it.
+    if (editorRef.current) return bindComposerSelection(editorRef.current)
+    return undefined
+  }, [bindComposerSelection])
   const terminalDockRef = React.useRef<ProjectTerminalDockHandle | null>(null)
   const terminalFocusedRef = React.useRef(false)
   const {
@@ -61,7 +83,7 @@ export function useChatFocus() {
 
     pendingChatInputFocusRef.current = !focusPageEditor(
       editor ?? { view: { dom: editorDom ?? undefined } },
-      'end',
+      selectionBindingRef.current?.prepareFocus() ? undefined : 'end',
     )
     return !pendingChatInputFocusRef.current
   }, [cancelTerminalFocus])
@@ -119,6 +141,7 @@ export function useChatFocus() {
   return {
     isTerminalOpen, setIsTerminalOpen, isTerminalResizing, setIsTerminalResizing, terminalHeightPx,
     setTerminalHeightPx, editorRef, terminalDockRef, terminalFocusedRef,
+    bindComposerSelection, selectionBindingRef,
     cancelTerminalFocus, terminalFocusRequestId, fallbackNewtabTerminalId, inputShellRef,
     omnibarFocusLeaseRef, pendingChatInputFocusRef, projectTriggerRef, greetingProjectTriggerRef,
     branchTriggerRef, activeMenu, cardRef, portalOwnerId, toggleMenu, closeMenu, focusChatInput,

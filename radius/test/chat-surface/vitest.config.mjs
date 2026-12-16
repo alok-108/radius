@@ -34,6 +34,7 @@ export default {
     setupFiles: ['@withturnstile/select/vitest-setup', 'radius/test/chat-surface/vitest-setup.mjs'],
     server: { deps: { inline: [/@base-ui\//, /@floating-ui\//] } },
     include: [
+    'radius/test/chat-surface/chat-composer-selection.test.ts',
     'radius/test/chat-surface/model-favorites.test.tsx',
     'radius/test/chat-surface/composer-keybindings.test.tsx',
     'radius/test/chat-surface/composer-keybindings-recovery.test.tsx',
@@ -82,6 +83,7 @@ export default {
     'packages/chat-ui/src/tools/__tests__/todos-status.test.tsx',
     'packages/chat-ui/src/shells/__tests__/ChatScrollableTranscript.actions.test.tsx',
     'packages/chat-ui/src/shells/__tests__/ChatScrollableTranscript.compaction.test.tsx',
+    'packages/chat-ui/src/shells/__tests__/ChatScrollableTranscript.restoration.test.tsx',
     'packages/chat-ui/src/shells/__tests__/ChatScrollableTranscript.footer.test.tsx',
     'packages/chat-ui/src/visualization/__tests__/VisualizationPreview.capabilities.test.tsx',
     'packages/chat-ui/src/shells/__tests__/ChatScrollableTranscript.background-steer.test.tsx',

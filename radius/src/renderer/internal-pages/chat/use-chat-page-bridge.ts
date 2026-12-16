@@ -416,6 +416,7 @@ export function useChatPageBridge({ chatId, surfaceId, focus }: {
   }, [defaultBrowserPromptState, info, post])
 
   return {
+    surfaceId,
     snapshot, setSnapshot, pageContextBootstrap, startSubmitError, setStartSubmitError,
     acceptedStartChatId, setAcceptedStartChatId, firstChatSubmit, isStartingChat, showMissingChat,
     setShowMissingChat, pendingUserMessages, setPendingUserMessages, profileColorHex,

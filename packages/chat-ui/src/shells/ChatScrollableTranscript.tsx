@@ -47,6 +47,8 @@ import {
   MemoizedTurnGroupContent,
 } from './ChatTranscriptTurn'
 import { isDocumentHidden } from '../helpers/isDocumentHidden'
+import type { ChatReadingPosition } from './chatReadingPosition'
+export { normalizeChatReadingPosition, type ChatReadingPosition } from './chatReadingPosition'
 
 export { agentItemMeasurementIdentity } from './chatTranscriptLayout'
 export { collectChatFileChanges, type ChatFileChangeSummaryActionContext, type ChatFileChangeSummaryFile } from './ChatFileChangesSummary'
@@ -83,6 +85,9 @@ export interface ChatVirtualTurnRangeIntent {
 }
 
 export interface ChatScrollableTranscriptProps<TUser extends ChatTranscriptUserEntry = ChatTranscriptUserEntry> {
+  /** Initial cold-restore position and a small, host-owned persistence sink.
+   * Change the component key when changing the owning surface/conversation. */
+  readingPosition?: { initial: ChatReadingPosition | null; onChange: (position: ChatReadingPosition) => void }
   userMessageEntries: TUser[]
   agentRunEntries: AgentRunEntry[]
   modelChangeEvents?: readonly ChatTranscriptModelChangeEvent[]
@@ -368,6 +373,7 @@ function captureTranscriptScrollAnchor(
 // ----------------------------------------------------------------------------
 
 export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry = ChatTranscriptUserEntry>({
+  readingPosition,
   userMessageEntries,
   agentRunEntries,
   modelChangeEvents = EMPTY_MODEL_CHANGE_EVENTS,
@@ -433,7 +439,11 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
     top: number
   } | null>(null)
   const disclosureAnchorTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
-  const shouldAutoScrollRef = React.useRef(true)
+  const coldReadingPositionRef = React.useRef(readingPosition?.initial ?? null)
+  const publishReadingPositionRef = React.useRef(readingPosition?.onChange)
+  const readingPositionDirtyRef = React.useRef(false)
+  publishReadingPositionRef.current = readingPosition?.onChange
+  const shouldAutoScrollRef = React.useRef(readingPosition?.initial?.kind !== 'turn')
   /** User-driven downward scroll distance since follow mode last broke. */
   const downwardTravelSinceDetachRef = React.useRef(0)
   /**
@@ -471,6 +481,7 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
     scrollTranscriptToBottom(container)
     recordScrollPosition(container)
     transcriptScrollAnchorRef.current = { kind: 'bottom' }
+    publishReadingPositionRef.current?.({ kind: 'bottom' })
   }, [recordScrollPosition])
   const stopFollowing = React.useCallback(() => {
     shouldAutoScrollRef.current = false
@@ -479,6 +490,7 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
   }, [])
   const previousLayoutContinuityStateRef = React.useRef<TranscriptLayoutContinuityState | null>(null)
   const cancelTranscriptScrollRestore = React.useCallback(() => {
+    coldReadingPositionRef.current = null
     if (restoreSettleRafRef.current !== null) {
       cancelAnimationFrame(restoreSettleRafRef.current)
       restoreSettleRafRef.current = null
@@ -873,11 +885,20 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
     virtualRowMeasuredHeightByUserKeyRef, virtualRowMeasurementSnapshotByUserKeyRef,
   )
   const virtualTotalHeight = virtualRowOffsets.at(renderedTurnGroups.length)
+  // Build this index only when row membership changes, not for each streamed
+  // token, measurement or scroll. Cold restore must mount the saved row before
+  // trying to align its DOM; the normal prefix-sum anchoring still owns layout.
+  const needsColdRowIndex = readingPosition?.initial?.kind === 'turn'
+  const virtualRowIndexByKey = React.useMemo(() => new Map(needsColdRowIndex ? virtualRowKeys.map((key, index) => [key, index]) : []), [needsColdRowIndex, virtualRowKeys])
+  const coldReadingPosition = coldReadingPositionRef.current
+  const coldReadingIndex = coldReadingPosition?.kind === 'turn' ? virtualRowIndexByKey.get(coldReadingPosition.key) : undefined
+  const coldReadingTop = coldReadingIndex !== undefined && coldReadingPosition?.kind === 'turn'
+    ? Math.max(0, virtualRowOffsets.at(coldReadingIndex) - coldReadingPosition.offsetTop) : null
   const shouldRenderVirtualTail = scrollToBottomOnMount
     && shouldAutoScrollRef.current
   const virtualRangeScrollTop = shouldRenderVirtualTail
     ? Math.max(0, virtualTotalHeight - Math.max(1, virtualViewport.height))
-    : Math.max(0, virtualViewport.scrollTop)
+    : coldReadingTop ?? Math.max(0, virtualViewport.scrollTop)
   const virtualVisibleRange = virtualizeTurnGroupsEnabled
     ? findChatVirtualVisibleRange(
       virtualRowOffsets,
@@ -1076,7 +1097,16 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
     const container = scrollContainerRef.current
     if (!container) return
     const previous = previousVirtualLayoutRef.current
-    if (restoreDisclosureAnchor(container)) {
+    const cold = coldReadingPositionRef.current
+    if (cold?.kind === 'turn' && coldReadingTop !== null) {
+      // The cold anchor remains authoritative as estimated rows hydrate. A
+      // real wheel, pointer or scroll gesture cancels it through the existing
+      // user-intent path, so late measurements never pull the reader back.
+      container.scrollTop = coldReadingTop
+      restoreTranscriptScrollAnchor(container, cold)
+      recordScrollPosition(container)
+      syncVirtualViewport(container)
+    } else if (restoreDisclosureAnchor(container)) {
       // The explicit disclosure anchor owns this transition, including any
       // range/measurement commit that lands between animation frames.
     } else if (shouldRenderVirtualTail) {
@@ -1102,6 +1132,16 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
       }
     }
     previousVirtualLayoutRef.current = { offsets: virtualRowOffsets, rowKeys: virtualRowKeys }
+    // Capture after the new virtual range commits, not from the old mounted
+    // rows during a large scrollbar jump. The saved key must be the row the
+    // reader actually sees, not a distant overscan row plus a huge offset.
+    if (readingPositionDirtyRef.current && !coldReadingPositionRef.current && publishReadingPositionRef.current) {
+      const anchor = readTranscriptScrollAnchor(container)
+      if (anchor) {
+        readingPositionDirtyRef.current = false
+        publishReadingPositionRef.current(anchor)
+      }
+    }
   }, [
     pinToBottom,
     recordScrollPosition,
@@ -1112,6 +1152,8 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
     virtualRowOffsets,
     virtualTotalHeight,
     restoreDisclosureAnchor,
+    coldReadingTop,
+    virtualViewport.scrollTop,
   ])
 
   const suspendedAgentPlaceholderMinHeight =
@@ -1201,7 +1243,8 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
     const expected = lastProgrammaticScrollTopRef.current
     lastProgrammaticScrollTopRef.current = null
     if (expected !== null && Math.abs(top - expected) <= 0.5) return
-    if (isRestoringRef.current) cancelTranscriptScrollRestore()
+    readingPositionDirtyRef.current = true
+    if (isRestoringRef.current || coldReadingPositionRef.current) cancelTranscriptScrollRestore()
     disclosureAnchorRef.current = null
 
     if (virtualizeTurnGroupsEnabledRef.current) {
@@ -1239,6 +1282,13 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
         downwardTravelSinceDetachRef.current = 0
         rejoinGlideRef.current = isStreamingRef.current && distance > 0.5
       }
+    }
+
+    // In virtual mode this visits only mounted rows (the viewport/overscan),
+    // never the full conversation. Hosts persist only this tiny metadata.
+    if (!virtualizeTurnGroupsEnabledRef.current && publishReadingPositionRef.current) {
+      const anchor = readTranscriptScrollAnchor(container)
+      if (anchor) publishReadingPositionRef.current(anchor)
     }
 
   }, [
@@ -1370,6 +1420,11 @@ export function ChatScrollableTranscript<TUser extends ChatTranscriptUserEntry =
     // arithmetic. Running the legacy DOM-anchor settle loop as well would make
     // two independent systems write scrollTop for the same layout change.
     if (virtualizeTurnGroupsEnabled) return
+    const cold = coldReadingPositionRef.current
+    if (cold?.kind === 'turn' && restoreTranscriptScrollAnchor(container, cold)) {
+      recordScrollPosition(container)
+      return
+    }
 
     if (shouldRestoreTranscriptLayoutContinuity(previousContinuityState, nextContinuityState)) {
       // Entering background suspend (no render window): the per-scroll anchor scan

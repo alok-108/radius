@@ -39,6 +39,8 @@ export {
 export { ChatPageShell } from './shells/ChatPageShell'
 export {
   ChatScrollableTranscript,
+  normalizeChatReadingPosition,
+  type ChatReadingPosition,
   collectChatFileChanges,
   type ChatFileChangeSummaryActionContext,
   type ChatFileChangeSummaryFile,
