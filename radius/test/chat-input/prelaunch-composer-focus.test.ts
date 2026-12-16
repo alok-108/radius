@@ -12,13 +12,15 @@ assert.ok(start >= 0 && end > start)
 const handoffSource = chatSource.slice(start, chatSource.indexOf('])', end) + 2)
   .replaceAll(' as BrowserShellRichEditorHandle | null', '')
 
-function prepareHandoff(snapshot: PrelaunchComposerSnapshot | null, controller: PageFocusController, composing = false, leaseActive = false) {
+function prepareHandoff(snapshot: PrelaunchComposerSnapshot | null, controller: PageFocusController, composing = false, leaseActive = false, savedSelection = false) {
   let focusCalls = 0
   let nativeFocusCalls = 0
   let contents = ''
   let dismissed = false
   let settleComposition: (() => void) | null = null
   const microtasks: Array<() => void> = []
+  let selectionCancelled = false
+  const focusPositions: unknown[] = []
   vm.runInNewContext(handoffSource + '\ncompletePrelaunchComposerHandoff()', {
     React: { useCallback: (callback: () => void) => callback },
     prelaunchHandoffStartedRef: { current: false },
@@ -29,7 +31,9 @@ function prepareHandoff(snapshot: PrelaunchComposerSnapshot | null, controller: 
     }, state: { doc: { content: { size: 10 } } } } },
     focusChatInputRef: { current: () => { focusCalls += 1 } },
     omnibarFocusLeaseRef: { current: { isActive: () => leaseActive } },
-    focusPageEditor: () => { nativeFocusCalls += 1 },
+    selectionBindingRef: { current: { prepareFocus: () => savedSelection && !selectionCancelled,
+      cancelRestore: () => { selectionCancelled = true } } },
+    focusPageEditor: (_editor: unknown, position: unknown) => { nativeFocusCalls += 1; focusPositions.push(position) },
     pageFocus: controller,
     editorHtmlFromText: (text: string) => text,
     dismissPrelaunchBootShell: () => { dismissed = true },
@@ -43,8 +47,25 @@ function prepareHandoff(snapshot: PrelaunchComposerSnapshot | null, controller: 
     settle() { settleComposition?.() },
     result: () => ({ focusCalls, contents, dismissed }),
     nativeFocusCalls: () => nativeFocusCalls,
+    focusPositions, selectionCancelled: () => selectionCancelled,
   }
 }
+
+test('an owned empty boot composer preserves a restored selection instead of selecting the end', () => {
+  const handoff = prepareHandoff({ text: '', selectionStart: 0, selectionEnd: 0, submitRequested: false, focused: true },
+    new PageFocusController(() => true), false, false, true)
+  handoff.flush()
+  assert.deepEqual(handoff.focusPositions, [undefined])
+  assert.equal(handoff.selectionCancelled(), false)
+})
+
+test('new boot text cancels stale restored selection even when the old draft has identical text', () => {
+  const handoff = prepareHandoff({ text: 'draft', selectionStart: 5, selectionEnd: 5, submitRequested: false, focused: true },
+    new PageFocusController(() => true), false, false, true)
+  handoff.flush()
+  assert.equal(handoff.selectionCancelled(), true)
+  assert.deepEqual(handoff.focusPositions, ['end'])
+})
 
 test('actual hydration handoff never focuses an empty, unowned boot input', () => {
   const controller = new PageFocusController(() => true)

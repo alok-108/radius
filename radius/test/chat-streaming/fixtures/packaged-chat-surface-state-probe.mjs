@@ -181,7 +181,11 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
         const editor=document.querySelector('[contenteditable="true"]');
         const key='browser-shell.chat.page-state.v1:'+encodeURIComponent(${JSON.stringify(target.surfaceId+'\u0000'+target.conversationId)});
         let stored;try{stored=JSON.parse(localStorage.getItem(key)||'null')}catch{}
+        const viewKey=encodeURIComponent(JSON.stringify([${JSON.stringify(target.surfaceId)},${JSON.stringify(target.conversationId)}]));
+        const readView=name=>{try{return JSON.parse(localStorage.getItem('browser-shell.chat.'+name+'.v1:'+viewKey)||'null')}catch{return null}};
         return {url:location.href,readyState:document.readyState,origin:performance.timeOrigin,
+          documentFocused:document.hasFocus(),editorFocused:document.activeElement===editor,
+          savedSelection:readView('selection'),savedReadingPosition:readView('reading'),
           editorPresent:Boolean(editor),draftLength:editor?.textContent?.length??null,
           draftMatches:editor?.textContent===${JSON.stringify(target.draft)},
           storedStatePresent:Boolean(stored),storedDraftLength:stored?.composer?.draft?.length??null,
