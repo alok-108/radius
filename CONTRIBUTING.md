@@ -54,7 +54,7 @@ Follow the [development quickstart](./DEVELOPMENT.md#prerequisites). Run `pnpm r
 
 ## Before Opening a PR
 
-1. Run the [tests for the area you changed](./DEVELOPMENT.md#choosing-tests). Include a regression test for a bug when practical. Chat UI has a separate Vitest suite.
+1. Run the [tests for the area you changed](./DEVELOPMENT.md#choosing-tests). Include a regression test for a bug when practical. [TESTING.md](./TESTING.md) describes what a good test looks like here. Chat UI has a separate Vitest suite.
 2. From the repository root, run `pnpm --dir radius lint:eslint` and `pnpm --dir radius build:app`. For native changes, also run `pnpm --dir radius lint:native`.
 3. For a behavior change, exercise it in Radius on macOS. Describe the starting state, what you did, what happened and one nearby behavior you checked. For a bug, include the original reproduction steps.
 

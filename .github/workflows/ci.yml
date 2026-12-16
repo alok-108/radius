@@ -126,6 +126,28 @@ jobs:
         working-directory: radius
         run: pnpm lint:eslint
 
+  # A test file that no lane collects passes vacuously. This job reads only
+  # the repository (no install), and no other job's skip condition applies to
+  # it, so it always runs. See TESTING.md and radius/test/inventory.json.
+  test-inventory:
+    name: Test Inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Every test file runs in a lane
+        working-directory: radius
+        run: node scripts/check-test-inventory.mjs
+
   chat-surface-tests:
     permissions:
       contents: read

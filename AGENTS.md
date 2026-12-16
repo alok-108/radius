@@ -23,6 +23,7 @@ Use `pnpm` everywhere (never `npm install` or `npm run` inside workspace package
 | ESLint | `cd radius && pnpm lint:eslint` |
 | Native Obj-C++/Swift lint | `cd radius && pnpm lint:native` |
 | Focused unit tests | `cd radius && pnpm exec tsx --tsconfig tsconfig.test.json --test <path>` |
+| Every test file runs in CI | `cd radius && pnpm check:test-inventory` |
 | Unsigned local macOS `.dmg` | `cd radius && pnpm build:mac:unsigned` |
 
 ## UI Interaction & Animation Timing
@@ -45,4 +46,5 @@ Task-specific instructions live in `.agents/skills/` (index: `.agents/skills/REA
 - **Public-repo hygiene:** Never commit commercial trial fonts, secrets, `.env` files, personal machine paths (`/Users/...`), or hardcoded production DSNs/tokens.
 - **`packages/chat-ui` public exports:** Import `@inspector/chat-ui` only through its root barrel or declared package subpath exports in `packages/chat-ui/package.json#exports` — never deep `/src/...` paths.
 - **Native macOS addons:** Changes under `radius/native/` should pass `cd radius && pnpm lint:native` (formatting + real compilation).
+- **Tests run product code.** Follow [TESTING.md](./TESTING.md): import the code and call it, never read a source file and match its text, use the one Electron stand-in in `radius/test/helpers/electron.ts`, and make sure a suite collects every new test file (`cd radius && pnpm check:test-inventory`).
 - **Security boundaries:** Treat web content, deep links, IPC payloads, and CLI automation inputs as untrusted; never leak decrypted credentials, cookies, or local file paths into logs or telemetry.

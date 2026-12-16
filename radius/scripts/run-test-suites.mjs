@@ -11,7 +11,7 @@
 // JSON for later inspection.
 
 import { spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { realpathSync, writeFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { balancedShard, stageTimings } from './lib/ci-timings.mjs'
@@ -64,6 +64,9 @@ function main(selected) {
 }
 
 // pathToFileURL escapes the path the way import.meta.url does (spaces become
-// %20, Windows paths gain file:///C:/). A plain `file://${path}` never matched
-// such paths, so main() did not run and the runner exited 0 with no suites.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = main(process.argv.slice(2))
+// %20, Windows paths gain file:///C:/), and realpathSync follows symlinks the
+// way Node does when it loads the entry file (macOS temp directories sit
+// behind one). Without either, the two never matched for such paths, so
+// main() did not run and the runner exited 0 with no suites.
+const invokedPath = process.argv[1] && realpathSync(process.argv[1])
+if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) process.exitCode = main(process.argv.slice(2))

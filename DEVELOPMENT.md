@@ -74,6 +74,8 @@ Run the following commands **inside that desktop package**. The first four examp
 | Bundle main, preload and renderer without launching the app | `pnpm exec electron-vite build` |
 | Broad desktop coverage on macOS | `pnpm build:app`, then `pnpm test` and `pnpm test:chat-surface` |
 
+**Writing tests.** [TESTING.md](./TESTING.md) says what counts as a test, how to make code testable without reading its source, and which CI lane runs each file. After adding a test file, run `pnpm check:test-inventory` to confirm a suite collects it.
+
 **Suite coverage.** `pnpm test` ensures Electron is installed and runs the [registered suites](./radius/scripts/run-test-suites.mjs). Chat-surface Vitest runs separately. Check [package scripts](./radius/package.json) for additional feature-specific suites. A direct suite command can still launch Electron or require compiled addons.
 
 **Platform coverage.** [macos-only.json](./radius/test/macos-only.json) lists tests that use the Electron fork, native modules or macOS tools. To run just the portable portion of a mixed suite, use `RADIUS_TEST_SCOPE=portable node scripts/run-test-suites.mjs dev-launch`. Use `macos` instead to select the listed files on a prepared Mac. The scope applies through the runner. Skipped files remain unverified. For Linux workspace preparation, see the [CI workflow](./.github/workflows/ci.yml).
