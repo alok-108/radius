@@ -2,7 +2,7 @@ import { app } from 'electron'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, existsSync } from 'node:fs'
-import { hostname } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
   amikaBinary,
@@ -19,7 +19,8 @@ import {
 import { amikaControlPlaneUrl, createCloudAgentsClient } from '@main/lib/cloud-agents/client'
 import { createAmikaAccess, type AmikaAccess } from '@main/lib/remote-macs/amika-access'
 import { ensureAmikaClientKey } from '@main/lib/remote-macs/amika-client-key'
-import { AMIKA_API_BASE_URL, amikaHostKeysChanged, amikaHostOwner, amikaHostname, ensureAmikaHost, setAmikaHostOwner, stopAmikaHost } from '@main/lib/remote-macs/amika-host'
+import { AMIKA_API_BASE_URL, amikaHostOwner, amikaHostname, ensureAmikaHost, setAmikaHostOwner, stopAmikaHost } from '@main/lib/remote-macs/amika-host'
+import { syncAmikaLoginAgent } from '@main/lib/remote-macs/amika-login'
 import { installBundledAmikaTools, type AmikaTools } from '@main/lib/remote-macs/amika-tools'
 import { getWorkOSAuthAccessToken, getWorkOSAuthSession, isWorkOSAuthConfigured } from '@main/lib/workos-auth'
 
@@ -33,15 +34,10 @@ let quickCheckRunning = false
 let knownName: string | null = null
 let keyRegistered = false
 
-/** How often a host checks that it is still reachable and accepts the person's newest Mac. */
 const AMIKA_UPKEEP_INTERVAL_MS = 5 * 60_000
 
-/**
- * How often a Mac looks for the person's other Macs, and for a newly added
- * Mac's key: two small requests to Amika, so a Mac that signs in elsewhere
- * shows up here within about this long. Amika has no events to wait on.
- */
-const AMIKA_QUICK_CHECK_INTERVAL_MS = 30_000
+// Poll only for discovery. Amika pushes SSH keys to running rigs itself.
+const AMIKA_QUICK_CHECK_INTERVAL_MS = 2_000
 
 /**
  * Whether this Mac lets the person's other Macs reach it. On for everyone
@@ -104,7 +100,20 @@ function stopHosting(): Promise<void> {
   return serially(stopHostingNow)
 }
 
+function updateLoginAgent(account: string | null): void {
+  // Development and isolated test profiles must not register a system login item.
+  if (process.platform !== 'darwin' || !app.isPackaged || process.env.RADIUS_HOME?.trim()) return
+  try {
+    syncAmikaLoginAgent(join(homedir(), 'Library', 'LaunchAgents'), account && tools?.hostdEntry
+      ? { home: hostHome(), account, executable: nodeExecutable(), entry: tools.hostdEntry }
+      : null)
+  } catch {
+    console.warn('[amika-access] could not update the macOS login item')
+  }
+}
+
 async function stopHostingNow(): Promise<void> {
+  updateLoginAgent(null)
   try {
     await stopAmikaHost({ home: hostHome(), run: (args, options) => runHostd(args, options.env, options.stdin) })
   } catch (error) {
@@ -129,7 +138,11 @@ function heldToken(): string | null {
 
 function runWithToken(program: string, args: string[], env: Record<string, string>, stdin?: string): Promise<{ code: number; output: string }> {
   return new Promise((done) => {
-    const child = spawn(program, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
+    // Personal Amika credentials must never override the Radius account or enrollment.
+    const inherited = { ...process.env }
+    delete inherited.AMIKA_API_KEY
+    delete inherited.AMIKA_HOSTD_API_KEY
+    const child = spawn(program, args, { env: { ...inherited, ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
     let output = ''
     const collect = (chunk: Buffer) => { output = (output + chunk.toString('utf8')).slice(-8_192) }
     child.stdout.on('data', collect)
@@ -163,6 +176,7 @@ const reachedAnotherWay = new Set<string>()
 let reachedAnotherWayFor = ''
 
 async function addOtherMacs(token: string, thisMac: string, warn: (what: string) => void): Promise<void> {
+  const epoch = accountEpoch
   const response = await fetch(`${AMIKA_API_BASE_URL}/rigs`, {
     headers: { authorization: `Bearer ${token}` },
     redirect: 'error',
@@ -182,6 +196,7 @@ async function addOtherMacs(token: string, thisMac: string, warn: (what: string)
     if (typeof rig.name !== 'string' || rig.provider !== 'amika-hostd' || rig.status !== 'running') continue
     const target = `amika:${rig.name}`
     if (rig.name === thisMac || known.has(target) || reachedAnotherWay.has(target)) continue
+    if (epoch !== accountEpoch) return
     const added = await addRemoteMachine({ target })
     // Already one of this Mac's machines through ssh: that route stays, and it is not tried again.
     if (!added.ok && added.kind === 'already_added') reachedAnotherWay.add(target)
@@ -189,34 +204,39 @@ async function addOtherMacs(token: string, thisMac: string, warn: (what: string)
   }
 }
 
-/** After a token is in hand: register this Mac's key, and keep this Mac reachable if it hosts. */
+// Tunnel recovery depends on the signed-in owner, independently of token renewal.
 async function keepAmikaWorking(): Promise<void> {
   if (upkeepRunning) return
-  const token = heldToken()
-  if (!token) return
   upkeepRunning = true
+  const epoch = accountEpoch
   try {
+    const account = await signedInAccount()
     const name = amikaHostname(await computerName())
+    if (!account || epoch !== accountEpoch) return
     knownName = name
     const warn = (what: string) => console.warn(`[amika-access] ${what}`)
-    if (!keyRegistered) {
-      keyRegistered = await ensureAmikaClientKey({
+    const token = radiusAmikaTokenOwner() === account ? heldToken() : null
+    if (token && !keyRegistered) {
+      const registered = await ensureAmikaClientKey({
         name,
         amika: (args) => runWithToken(amikaBinary(), args, { AMIKA_API_KEY: token }),
       })
-      if (!keyRegistered) warn('could not register this Mac\'s key with Amika')
+      if (epoch !== accountEpoch) return
+      keyRegistered = registered
+      if (token && !keyRegistered) warn("could not register this Mac's key with Amika")
     }
-    const account = await signedInAccount()
-    if (!account || radiusAmikaTokenOwner() !== account) return
-    // Set up for someone else: taken down before this account's daemon starts (below).
-    const epoch = accountEpoch
     await serially(async () => {
-      // Signed out or switched while this waited its turn: start nothing for the old account.
-      if (epoch !== accountEpoch || heldToken() !== token) return
-      const hostOwner = amikaHostOwner(hostHome())
-      if (hostOwner !== null && hostOwner !== account) await stopHostingNow()
-      if (!hostsThisMac() || !tools?.hostdEntry) return
+      if (epoch !== accountEpoch) return
+      const owner = amikaHostOwner(hostHome())
+      if (existsSync(hostHome()) && (!hostsThisMac() || owner !== account)) await stopHostingNow()
+      if (!hostsThisMac() || !tools?.hostdEntry || epoch !== accountEpoch) return
+      if (owner !== account) {
+        if (!token || heldToken() !== token || amikaHostOwner(hostHome())) return
+        // Label even a partial setup, so it cannot be resumed by another account.
+        setAmikaHostOwner(hostHome(), account)
+      }
       const result = await ensureAmikaHost({
+        account,
         token: () => (epoch === accountEpoch ? token : null),
         home: hostHome(),
         hostname: name,
@@ -225,10 +245,11 @@ async function keepAmikaWorking(): Promise<void> {
         log: (message) => warn(`host: ${message}`),
         run: (args, options) => runHostd(args, options.env, options.stdin),
       })
-      if (result === 'ready') setAmikaHostOwner(hostHome(), account)
+      if (epoch !== accountEpoch) return
+      if (result === 'ready') updateLoginAgent(account)
       if (result === 'failed') warn('this Mac could not be made reachable')
     })
-    if (epoch !== accountEpoch) return
+    if (!token || epoch !== accountEpoch) return
     await addOtherMacs(token, name, warn)
   } catch (error) {
     console.warn('[amika-access] upkeep failed:', error instanceof Error ? error.message : String(error))
@@ -237,30 +258,15 @@ async function keepAmikaWorking(): Promise<void> {
   }
 }
 
-/**
- * Between full checks: runs the full check at once if one of the person's
- * Macs registered a key this Mac's rig does not accept yet, then lists their
- * Macs. Does nothing before the first full check, or while one runs.
- */
 async function checkQuickly(): Promise<void> {
   if (upkeepRunning || quickCheckRunning || !knownName) return
   const token = heldToken()
   if (!token) return
   quickCheckRunning = true
-  const epoch = accountEpoch
-  const failed = (what: string) => (error: unknown) => {
-    console.warn(`[amika-access] quick check of ${what} failed:`, error instanceof Error ? error.message : String(error))
-  }
   try {
-    // Keys first, and on their own: a new Mac waiting to be let in must not
-    // wait behind adding Macs, which can take a while for one that is slow to answer.
-    if (hostsThisMac()) {
-      await amikaHostKeysChanged({ fetch, home: hostHome() }, token)
-        .then((changed) => (changed && epoch === accountEpoch ? keepAmikaWorking() : undefined))
-        .catch(failed('keys'))
-    }
-    if (epoch !== accountEpoch) return
-    await addOtherMacs(token, knownName, (what) => console.warn(`[amika-access] ${what}`)).catch(failed('Macs'))
+    await addOtherMacs(token, knownName, (what) => console.warn(`[amika-access] ${what}`))
+  } catch (error) {
+    console.warn('[amika-access] Mac discovery failed:', error instanceof Error ? error.message : String(error))
   } finally {
     quickCheckRunning = false
   }
@@ -275,12 +281,18 @@ export function startAmikaAccess(): void {
   if (access) return
   // Hosted services stay off in a build without hosted sign-in (local-first / zero-env builds).
   const baseUrl = amikaControlPlaneUrl(process.env, { signInConfigured: isWorkOSAuthConfigured() })
-  if (!baseUrl) return
+  if (!baseUrl && (!isWorkOSAuthConfigured() || !app.isPackaged)) return
+  if (!baseUrl || !hostsThisMac()) updateLoginAgent(null)
+  if (!baseUrl && !existsSync(hostHome())) return
   try {
     // Before anything needs them: the Radius CLI in a terminal uses this copy of Amika's CLI too.
     tools = installBundledAmikaTools({ bundledRoot: bundledAmikaRoot(), radiusHome: dirname(amikaTokenDirectory()) })
   } catch (error) {
     console.warn('[amika-access] could not install the bundled Amika tools:', error instanceof Error ? error.message : String(error))
+  }
+  if (!baseUrl) {
+    if (tools?.hostdEntry) void stopHosting()
+    return
   }
   const client = createCloudAgentsClient({ baseUrl, getWorkOSAccessToken: getWorkOSAuthAccessToken })
   access = createAmikaAccess({
@@ -297,7 +309,12 @@ export function startAmikaAccess(): void {
     },
   })
   access.start()
-  const tick = () => { void access?.refresh().then(afterRefresh) }
+  const tick = () => {
+    const epoch = accountEpoch
+    void access?.refresh().then((outcome) => {
+      if (epoch === accountEpoch) void afterRefresh(outcome)
+    })
+  }
   tick()
   upkeep = setInterval(tick, AMIKA_UPKEEP_INTERVAL_MS)
   upkeep.unref?.()
@@ -321,7 +338,15 @@ export function amikaAccountChanged(): void {
   reachedAnotherWay.clear()
   if (!access) return
   keyRegistered = false
-  void access.accountChanged().then(afterRefresh)
+  knownName = null
+  const epoch = accountEpoch
+  void access.accountChanged().then(async (outcome) => {
+    if (epoch !== accountEpoch) return
+    const account = await signedInAccount()
+    if (epoch !== accountEpoch) return
+    if (outcome !== 'signed_out' && amikaHostOwner(hostHome()) !== account) await stopHosting()
+    if (epoch === accountEpoch) await afterRefresh(outcome)
+  })
 }
 
 export function stopAmikaAccess(): void {

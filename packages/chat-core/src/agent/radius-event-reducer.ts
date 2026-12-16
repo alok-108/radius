@@ -2,6 +2,7 @@ import type { AgentEvent } from './types'
 import type { AgentEventItem, AgentRunEntry } from './output-types'
 import type { ContextWindowState } from '../context/types'
 import type { InterleavedToolGrouping } from './legacy-harness-compat'
+import { normalizePlanStepStatus, type PlanStepStatus } from './plan-step-status'
 import { IncrementalAgentProcessor } from '../IncrementalAgentProcessor'
 import {
   projectCanonicalRadiusEventToAgentEvents,
@@ -39,7 +40,7 @@ export interface RadiusReducedToolState {
   lastEventId: string
 }
 
-export type RadiusReducedPlanStepStatus = 'completed' | 'pending' | 'in_progress' | 'cancelled'
+export type RadiusReducedPlanStepStatus = PlanStepStatus
 
 export interface RadiusReducedPlanStep {
   id: string
@@ -115,11 +116,17 @@ export function createRadiusAgentEventReducerState(): RadiusAgentEventReducerSta
 export class RadiusAgentEventReducer {
   private readonly eventsById = new Map<string, CanonicalRadiusAgentEvent>()
   private orderedEvents: CanonicalRadiusAgentEvent[] = []
+  private indexedEvents = 0
+  private readonly runMetadata = new Map<string, {
+    turnIds: Set<string>
+    revision: number
+    eventCount: number
+    parentTurnIndex?: number
+  }>()
   private agentEvents: AgentEvent[] = []
   private readonly processor = new IncrementalAgentProcessor()
   private readonly assistantSegmentOrder: string[] = []
   private readonly assistantSeenSegments = new Set<string>()
-  private readonly assistantDeltaTextBySegment = new Map<string, string[]>()
   private readonly assistantFinalTextBySegment = new Map<string, string>()
   private readonly assistantTextBySegment = new Map<string, string>()
   private assistantText = ''
@@ -140,8 +147,62 @@ export class RadiusAgentEventReducer {
    * to the legacy source map keyed by each event's adapter.
    */
   private readonly interleavedToolGroupingByRunId = new Map<string, InterleavedToolGrouping>()
+  private interleavedToolGroupingDirty = false
+  private cachedInterleavedToolGroupingRecord: Record<string, InterleavedToolGrouping> | undefined = undefined
+  private toolsDirty = false
+  private pendingTailToolUpdate: RadiusReducedToolState | null = null
+  private cachedTools: RadiusReducedToolState[] = []
+  private planProgressDirty = false
+  private cachedPlanProgress: RadiusReducedPlanProgress[] = []
+  private permissionsDirty = false
+  private cachedPermissions: RadiusReducedPermissionState[] = []
+  private cachedPendingPermissionIds: string[] = []
+  private fileChangesDirty = false
+  private cachedFileChanges: RadiusReducedFileChange[] = []
+  private cachedFileChangeSummary: RadiusReducedFileChangeSummary = {
+    filesChanged: 0,
+    linesAdded: 0,
+    linesRemoved: 0,
+  }
   private state = createRadiusAgentEventReducerState()
   private readonly retractionEvents: CanonicalRadiusAgentEvent[] = []
+
+  // Host and page both decorate runs with journal coordinates. Index the
+  // ordered log lazily so reducers used only for text never pay for this.
+  // Resolve turn indexes at read time because hints can arrive after events.
+  getRunMetadata(runId: string, turnIndexByTurnId: ReadonlyMap<string, number>) {
+    while (this.indexedEvents < this.orderedEvents.length) {
+      const event = this.orderedEvents[this.indexedEvents++]
+      let entry = this.runMetadata.get(event.runId)
+      if (!entry) {
+        entry = { turnIds: new Set(), revision: 0, eventCount: 0 }
+        this.runMetadata.set(event.runId, entry)
+      }
+      entry.turnIds.add(event.turnId)
+      entry.revision = Math.max(entry.revision, event.seq)
+      entry.eventCount++
+      if (event.kind === 'turn.started' && event.payload.origin === 'agent') {
+        const parent = event.payload.parentTurnIndex
+        if (typeof parent === 'number' && Number.isFinite(parent)) {
+          entry.parentTurnIndex = Math.max(0, Math.floor(parent))
+        }
+      }
+    }
+    const entry = this.runMetadata.get(runId)
+    if (!entry) return undefined
+    let turnIndex: number | undefined
+    for (const id of entry.turnIds) {
+      turnIndex = turnIndexByTurnId.get(id)
+      if (turnIndex !== undefined) break
+    }
+    return {
+      turnId: entry.turnIds.values().next().value,
+      turnIndex,
+      parentTurnIndex: entry.parentTurnIndex,
+      revision: entry.revision,
+      eventCount: entry.eventCount,
+    }
+  }
 
   getState(): RadiusAgentEventReducerState {
     return {
@@ -204,24 +265,55 @@ export class RadiusAgentEventReducer {
     }
     if (uniqueNewEvents.length === 0) return
 
-    const orderedNewEvents = uniqueNewEvents.slice().sort(compareCanonicalEvents)
+    const orderedNewEvents = uniqueNewEvents.length > 1
+      ? uniqueNewEvents.slice().sort(compareCanonicalEvents)
+      : uniqueNewEvents
     const lastOrderedEvent = this.orderedEvents[this.orderedEvents.length - 1]
-    const canAppend =
-      !lastOrderedEvent ||
-      orderedNewEvents.every((event, index) => {
-        const previous = index === 0 ? lastOrderedEvent : orderedNewEvents[index - 1]
-        return compareCanonicalEvents(previous, event) <= 0
-      })
+    let canAppend = true
+    if (lastOrderedEvent && compareCanonicalEvents(lastOrderedEvent, orderedNewEvents[0]) > 0) {
+      canAppend = false
+    } else if (orderedNewEvents.length > 1) {
+      for (let i = 1; i < orderedNewEvents.length; i++) {
+        if (compareCanonicalEvents(orderedNewEvents[i - 1], orderedNewEvents[i]) > 0) {
+          canAppend = false
+          break
+        }
+      }
+    }
 
-    const newRetractions = orderedNewEvents.filter((event) => event.kind === 'transcript.retracted')
-    this.retractionEvents.push(...newRetractions)
-    if (canAppend && newRetractions.length === 0) {
-      this.orderedEvents.push(...orderedNewEvents)
-      const visible = this.retractionEvents.length
-        ? visibleCanonicalRadiusEvents([...this.retractionEvents, ...orderedNewEvents]).filter((event) => event.kind !== 'transcript.retracted')
-        : orderedNewEvents
-      this.agentEvents.push(...visible.flatMap((event) => projectCanonicalRadiusEventToAgentEvents(event)))
-      for (const event of visible) this.applyReducedEvent(event)
+    let hasNewRetractions = false
+    for (let i = 0; i < orderedNewEvents.length; i++) {
+      const event = orderedNewEvents[i]
+      if (event.kind === 'transcript.retracted') {
+        hasNewRetractions = true
+        this.retractionEvents.push(event)
+      }
+    }
+    if (canAppend && !hasNewRetractions) {
+      for (let i = 0; i < orderedNewEvents.length; i++) {
+        this.orderedEvents.push(orderedNewEvents[i])
+      }
+      if (this.retractionEvents.length === 0) {
+        for (let i = 0; i < orderedNewEvents.length; i++) {
+          const event = orderedNewEvents[i]
+          const projected = projectCanonicalRadiusEventToAgentEvents(event)
+          for (let j = 0; j < projected.length; j++) {
+            this.agentEvents.push(projected[j])
+          }
+          this.applyReducedEvent(event)
+        }
+      } else {
+        const visible = visibleCanonicalRadiusEvents([...this.retractionEvents, ...orderedNewEvents])
+        for (let i = 0; i < visible.length; i++) {
+          const event = visible[i]
+          if (event.kind === 'transcript.retracted') continue
+          const projected = projectCanonicalRadiusEventToAgentEvents(event)
+          for (let j = 0; j < projected.length; j++) {
+            this.agentEvents.push(projected[j])
+          }
+          this.applyReducedEvent(event)
+        }
+      }
     } else {
       // Out-of-order arrival (e.g. a fast turn ends before the surface
       // subscribes: the live push lands turn.completed first and the resume
@@ -229,35 +321,68 @@ export class RadiusAgentEventReducer {
       // processor.reset() must leave no residue or re-fed events duplicate.
       this.orderedEvents = Array.from(this.eventsById.values()).sort(compareCanonicalEvents)
       const visible = visibleCanonicalRadiusEvents(this.orderedEvents)
-      this.agentEvents = visible.flatMap((event) => projectCanonicalRadiusEventToAgentEvents(event))
+      this.agentEvents = []
       this.processor.reset()
       this.resetReducedState()
-      for (const event of visible) this.applyReducedEvent(event)
+      for (let i = 0; i < visible.length; i++) {
+        const event = visible[i]
+        const projected = projectCanonicalRadiusEventToAgentEvents(event)
+        for (let j = 0; j < projected.length; j++) {
+          this.agentEvents.push(projected[j])
+        }
+        this.applyReducedEvent(event)
+      }
     }
 
     // Tombstoned events still advance the durable stream cursor.
-    for (const event of orderedNewEvents) {
+    for (let i = 0; i < orderedNewEvents.length; i++) {
+      const event = orderedNewEvents[i]
       this.lastSeqByTurnId.set(event.turnId, Math.max(this.lastSeqByTurnId.get(event.turnId) ?? 0, event.seq))
+    }
+
+    if (this.interleavedToolGroupingDirty) {
+      this.cachedInterleavedToolGroupingRecord = this.interleavedToolGroupingByRunId.size
+        ? Object.fromEntries(this.interleavedToolGroupingByRunId)
+        : undefined
+      this.interleavedToolGroupingDirty = false
     }
 
     const ordered = this.orderedEvents
     const processed = this.processor.processEvents(this.agentEvents, {
       isStreaming: options.isStreaming ?? false,
-      ...(this.interleavedToolGroupingByRunId.size
-        ? { interleavedToolGroupingByRunId: Object.fromEntries(this.interleavedToolGroupingByRunId) }
+      ...(this.cachedInterleavedToolGroupingRecord
+        ? { interleavedToolGroupingByRunId: this.cachedInterleavedToolGroupingRecord }
         : {}),
     })
-    const tools = Array.from(this.toolsById.values()).sort((a, b) => a.lastSeq - b.lastSeq)
-    const planProgress = Array.from(this.planProgressByTurnId.values()).sort((a, b) => a.lastSeq - b.lastSeq)
-    const permissions = Array.from(this.permissionsById.values()).sort((a, b) => a.lastSeq - b.lastSeq)
-    const pendingPermissionIds = permissions
-      .filter((permission) => permission.status === 'blocked')
-      .map((permission) => permission.permissionId)
-    const allFileChanges = Array.from(this.fileChangesByKey.values()).sort((a, b) => a.seq - b.seq)
-    const fileChanges = allFileChanges.filter((file) => (
-      file.snapshotScope === 'turn' || !this.turnsWithTurnSnapshots.has(file.turnId)
-    ))
-    const fileChangeSummary = summarizeFileChanges(fileChanges)
+    if (this.toolsDirty) {
+      this.cachedTools = Array.from(this.toolsById.values()).sort((a, b) => a.lastSeq - b.lastSeq)
+      this.toolsDirty = false
+      this.pendingTailToolUpdate = null
+    } else if (this.pendingTailToolUpdate) {
+      const nextTools = this.cachedTools.slice()
+      nextTools[nextTools.length - 1] = this.pendingTailToolUpdate
+      this.cachedTools = nextTools
+      this.pendingTailToolUpdate = null
+    }
+    if (this.planProgressDirty) {
+      this.cachedPlanProgress = Array.from(this.planProgressByTurnId.values()).sort((a, b) => a.lastSeq - b.lastSeq)
+      this.planProgressDirty = false
+    }
+    if (this.permissionsDirty) {
+      this.cachedPermissions = Array.from(this.permissionsById.values()).sort((a, b) => a.lastSeq - b.lastSeq)
+      this.cachedPendingPermissionIds = this.cachedPermissions
+        .filter((permission) => permission.status === 'blocked')
+        .map((permission) => permission.permissionId)
+      this.permissionsDirty = false
+    }
+    if (this.fileChangesDirty) {
+      const allFileChanges = Array.from(this.fileChangesByKey.values()).sort((a, b) => a.seq - b.seq)
+      this.cachedFileChanges = allFileChanges.filter((file) => (
+        file.snapshotScope === 'turn' || !this.turnsWithTurnSnapshots.has(file.turnId)
+      ))
+      this.cachedFileChangeSummary = summarizeFileChanges(this.cachedFileChanges)
+      this.fileChangesDirty = false
+    }
     const latestTurnId = this.latestTurnId
 
     this.state = {
@@ -268,22 +393,23 @@ export class RadiusAgentEventReducer {
       agentItems: processed.items,
       agentRuns: processed.runs,
       assistantText: this.assistantText,
-      tools,
-      planProgress,
-      permissions,
-      fileChanges,
-      fileChangeSummary,
+      tools: this.cachedTools,
+      planProgress: this.cachedPlanProgress,
+      permissions: this.cachedPermissions,
+      fileChanges: this.cachedFileChanges,
+      fileChangeSummary: this.cachedFileChangeSummary,
       contextState: this.latestContextState,
-      pendingPermissionIds,
+      pendingPermissionIds: this.cachedPendingPermissionIds,
       terminalStatus: ordered.length > 0 ? this.terminalStatus : 'idle',
     }
 
   }
 
   private resetReducedState(): void {
+    this.runMetadata.clear()
+    this.indexedEvents = 0
     this.assistantSegmentOrder.length = 0
     this.assistantSeenSegments.clear()
-    this.assistantDeltaTextBySegment.clear()
     this.assistantFinalTextBySegment.clear()
     this.assistantTextBySegment.clear()
     this.assistantText = ''
@@ -297,6 +423,23 @@ export class RadiusAgentEventReducer {
     this.lastSeqByTurnId.clear()
     this.terminalStatus = 'idle'
     this.interleavedToolGroupingByRunId.clear()
+    this.interleavedToolGroupingDirty = false
+    this.cachedInterleavedToolGroupingRecord = undefined
+    this.toolsDirty = false
+    this.pendingTailToolUpdate = null
+    this.cachedTools = []
+    this.planProgressDirty = false
+    this.cachedPlanProgress = []
+    this.permissionsDirty = false
+    this.cachedPermissions = []
+    this.cachedPendingPermissionIds = []
+    this.fileChangesDirty = false
+    this.cachedFileChanges = []
+    this.cachedFileChangeSummary = {
+      filesChanged: 0,
+      linesAdded: 0,
+      linesRemoved: 0,
+    }
   }
 
   private applyReducedEvent(event: CanonicalRadiusAgentEvent): void {
@@ -331,17 +474,8 @@ export class RadiusAgentEventReducer {
           if (event.kind === 'message.completed') {
             this.assistantFinalTextBySegment.set(segmentId, text)
             this.updateAssistantTextSegment(segmentId, text)
-          } else {
-            const deltas = this.assistantDeltaTextBySegment.get(segmentId) ?? []
-            deltas.push(text)
-            this.assistantDeltaTextBySegment.set(segmentId, deltas)
-            if (!this.assistantFinalTextBySegment.has(segmentId)) {
-              this.updateAssistantTextSegment(
-                segmentId,
-                `${this.assistantTextBySegment.get(segmentId) ?? ''}${text}`,
-                text,
-              )
-            }
+          } else if (!this.assistantFinalTextBySegment.has(segmentId)) {
+            this.appendAssistantTextSegment(segmentId, text)
           }
         }
         return
@@ -385,6 +519,7 @@ export class RadiusAgentEventReducer {
           const key = `${scopeKey}\0${fileChange.path}`
           this.fileChangesByKey.set(key, fileChange)
         }
+        this.fileChangesDirty = true
         return
       }
       case 'turn.completed':
@@ -398,7 +533,10 @@ export class RadiusAgentEventReducer {
         const transcript = (event.payload as { transcript?: { interleavedTools?: unknown } } | undefined)?.transcript
         const mode = transcript?.interleavedTools
         if (mode === 'all' || mode === 'explore-and-edits') {
-          this.interleavedToolGroupingByRunId.set(event.runId, mode)
+          if (this.interleavedToolGroupingByRunId.get(event.runId) !== mode) {
+            this.interleavedToolGroupingByRunId.set(event.runId, mode)
+            this.interleavedToolGroupingDirty = true
+          }
         }
         return
       }
@@ -458,6 +596,9 @@ export class RadiusAgentEventReducer {
       guidance: event.payload.guidance ?? existingPermission?.guidance,
       lastSeq: event.seq,
     })
+    this.toolsDirty = true
+    this.pendingTailToolUpdate = null
+    this.permissionsDirty = true
   }
 
   private applyToolEvent(event: CanonicalRadiusAgentEvent): void {
@@ -487,6 +628,19 @@ export class RadiusAgentEventReducer {
       next.result = event.payload.result
     }
     this.toolsById.set(toolId, next)
+    if (!this.toolsDirty && this.cachedTools.length > 0) {
+      const last = this.cachedTools[this.cachedTools.length - 1]
+      if (
+        last.toolId === toolId &&
+        next.lastSeq >= last.lastSeq &&
+        (!this.pendingTailToolUpdate || this.pendingTailToolUpdate.toolId === toolId)
+      ) {
+        this.pendingTailToolUpdate = next
+        return
+      }
+    }
+    this.toolsDirty = true
+    this.pendingTailToolUpdate = null
   }
 
   private applyPlanProgressEvent(event: CanonicalRadiusAgentEvent): void {
@@ -502,6 +656,7 @@ export class RadiusAgentEventReducer {
         totalCount: snapshot.totalCount,
         lastSeq: event.seq,
       }))
+      this.planProgressDirty = true
     }
 
     const mutation = planMutationFromEvent(event)
@@ -533,6 +688,7 @@ export class RadiusAgentEventReducer {
 
     if (steps.length === 0) {
       this.planProgressByTurnId.delete(event.turnId)
+      this.planProgressDirty = true
       return
     }
 
@@ -548,20 +704,28 @@ export class RadiusAgentEventReducer {
           : steps.length,
       lastSeq: event.seq,
     }))
+    this.planProgressDirty = true
+  }
+
+  private appendAssistantTextSegment(segmentId: string, appendedText: string): void {
+    const previousText = this.assistantTextBySegment.get(segmentId) ?? ''
+    this.assistantTextBySegment.set(segmentId, previousText + appendedText)
+    if (this.assistantSegmentOrder[this.assistantSegmentOrder.length - 1] === segmentId) {
+      this.assistantText += appendedText
+      return
+    }
+    this.assistantText = this.assistantSegmentOrder
+      .map((id) => this.assistantTextBySegment.get(id) ?? '')
+      .join('')
   }
 
   private updateAssistantTextSegment(
     segmentId: string,
     nextText: string,
-    appendedText?: string,
   ): void {
     const previousText = this.assistantTextBySegment.get(segmentId) ?? ''
     this.assistantTextBySegment.set(segmentId, nextText)
     const isLastSegment = this.assistantSegmentOrder[this.assistantSegmentOrder.length - 1] === segmentId
-    if (isLastSegment && appendedText !== undefined && nextText === `${previousText}${appendedText}`) {
-      this.assistantText += appendedText
-      return
-    }
     if (isLastSegment && this.assistantText.endsWith(previousText)) {
       const prefixLength = this.assistantText.length - previousText.length
       this.assistantText = `${this.assistantText.slice(0, prefixLength)}${nextText}`
@@ -592,22 +756,6 @@ function objectValue(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined
-}
-
-const PLAN_PROGRESS_STATUS_ALIASES: Readonly<Record<string, RadiusReducedPlanStepStatus>> = {
-  TODO_STATUS_COMPLETED: 'completed',
-  completed: 'completed',
-  TODO_STATUS_IN_PROGRESS: 'in_progress',
-  inProgress: 'in_progress',
-  in_progress: 'in_progress',
-  TODO_STATUS_CANCELLED: 'cancelled',
-  cancelled: 'cancelled',
-}
-
-function planStepStatus(value: unknown): RadiusReducedPlanStepStatus {
-  return typeof value === 'string'
-    ? PLAN_PROGRESS_STATUS_ALIASES[value] ?? 'pending'
-    : 'pending'
 }
 
 function planStepContent(value: Record<string, unknown>): string {
@@ -647,7 +795,7 @@ function planSnapshotFromEvent(event: CanonicalRadiusAgentEvent): {
     return [{
       id: stringValue(record.id, `${stringValue(event.payload.toolId, event.eventId)}-step-${index}`),
       content,
-      status: planStepStatus(record.status),
+      status: normalizePlanStepStatus(record.status),
     }]
   })
   if (steps.length === 0) return null
@@ -686,7 +834,7 @@ function planMutationFromEvent(event: CanonicalRadiusAgentEvent): {
     ? mutation.content.trim()
     : undefined
   const status = typeof mutation.status === 'string'
-    ? planStepStatus(mutation.status)
+    ? normalizePlanStepStatus(mutation.status)
     : undefined
   return { operation, id, content, status }
 }
@@ -749,7 +897,7 @@ function terminalStatusFromEvent(event: CanonicalRadiusAgentEvent): RadiusAgentE
 
 function reduceFileChangeEvent(event: CanonicalRadiusAgentEvent): RadiusReducedFileChange | null {
   const file = objectValue(event.payload.file)
-  const path = stringValue(file?.path, stringValue(event.payload.path, ''))
+  const path = stringValue(file?.sourcePath, stringValue(file?.path, stringValue(event.payload.path, '')))
   if (!path) return null
   const patch = typeof file?.patch === 'string'
     ? file.patch

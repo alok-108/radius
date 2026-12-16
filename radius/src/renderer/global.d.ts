@@ -8,6 +8,7 @@ import type { NewtabPresentationSeed } from '@shared/internal-pages/newtab-prese
 import type { PiCodexIntelligenceLevel } from '@shared/pi/codex-runtime-settings'
 import type { DialogPlaygroundRequest, DialogPlaygroundResult } from '@shared/dialogs/playground'
 import type { ChatVisualizationApi } from '@shared/chat/visualization-contracts'
+import type { ChatInspectorApi } from '@shared/chat/inspector'
 
 declare module '*?worker&url' {
   const workerUrl: string
@@ -138,6 +139,7 @@ import type {
 import type {
   TranslationShowOfferRequest,
   TranslationShowOfferResponse,
+  TranslationSelectionResult,
 } from '@shared/translation/contracts'
 import type {
   BookmarkAddressDialogShowRequest,
@@ -254,8 +256,6 @@ import type {
   BrowserShellChatAuthFallbackPayload,
   BrowserShellChatConversationTitleUpdatedPayload,
   BrowserShellChatEndPayload,
-  BrowserShellChatPrewarmRequest,
-  BrowserShellChatPrewarmResponse,
   BrowserShellPermissionMode,
   BrowserShellPermissionReplyPayload,
   BrowserShellPermissionReplyResponse,
@@ -492,7 +492,6 @@ import type {
 import type { BrowserShellTabSessionSnapshot } from '@shared/tabs/tab-session'
 import type {
   BrowserShellRecentlyClosedEntryRemoveRequest,
-  BrowserShellRecentlyClosedEntryRestoreEvent,
   BrowserShellRecentlyClosedTabEntry,
   BrowserShellRecentlyClosedTabGroupEntry,
   BrowserShellRecentlyClosedTabGroupRecordRequest,
@@ -582,8 +581,6 @@ declare global {
     readonly VITE_INSPECTOR_PROJECT_GIT_AUTO_RELOAD?: string
     readonly VITE_SIDEBAR_DRAG_DEBUG?: string
     readonly VITE_SIDEBAR_DRAG_DEBUG_ALWAYS?: string
-    readonly VITE_RADIUS_TAB_CLOSE_GROUP_DEBUG?: string
-    readonly VITE_RADIUS_TAB_CLOSE_GROUP_DEBUG_URL?: string
     readonly VITE_RADIUS_TAB_FLICKER_DEBUG?: string
     readonly VITE_RADIUS_TAB_FLICKER_DEBUG_URL?: string
     readonly VITE_RADIUS_NATIVE_SHELL?: string
@@ -1189,6 +1186,7 @@ declare global {
   }
 
   interface ElectronWebContents extends EventTarget {
+    capturePage(rect?: { x: number; y: number; width: number; height: number }, options?: { thumbnailSize?: { width: number; height: number } }): Promise<Uint8Array | null>
     readonly id: number
     readonly browserTabId?: number
     readonly browserWindowId?: number
@@ -1728,7 +1726,6 @@ declare global {
       deferredLoadOnlyIfHighlighted?: boolean
       detached?: boolean
       initiallyHidden?: boolean
-      readAnythingSource?: BrowserShellElectronWebContentsRef
       muted?: boolean
       audioSuppressedUntilPresented?: boolean
       metadata?: unknown
@@ -2253,9 +2250,6 @@ declare global {
       onNewTabAddressBarFocusRequested?: (
         callback: (payload: import('@shared/tabs/new-tab-focus').NewTabAddressBarFocusRequest) => void,
       ) => () => void
-      onRestoreRecentlyClosedEntry: (
-        callback: (event: BrowserShellRecentlyClosedEntryRestoreEvent) => void,
-      ) => () => void
       getKeybindingsSnapshot: () => Promise<BrowserKeybindingsSnapshot>
       setKeybinding: (commandId: BrowserShortcutId, accelerator: string | null) => Promise<BrowserKeybindingsSnapshot>
       resetKeybinding: (commandId: BrowserShortcutId) => Promise<BrowserKeybindingsSnapshot>
@@ -2371,6 +2365,7 @@ declare global {
       showTranslationOffer: (
         request: TranslationShowOfferRequest,
       ) => Promise<TranslationShowOfferResponse>
+      showTranslationSelectionResult: (result: TranslationSelectionResult) => Promise<void>
       nativeBrowser: {
         getTabsSnapshot: () => Promise<NativeBrowserTabsSnapshot>
         onTabsChanged: (callback: (snapshot: NativeBrowserTabsSnapshot) => void) => () => void
@@ -2816,6 +2811,7 @@ declare global {
       chatTurnResumeAdvice: (request: BrowserShellChatResumeAdviceRequest) => Promise<BrowserShellChatResumeAdviceResponse>
       chatResumeWarningDismiss: (request: BrowserShellChatResumeWarningDismissRequest) => Promise<BrowserShellChatResumeWarningDismissResponse>
       chatSubagentsGet: (request: BrowserShellChatSubagentsGetRequest) => Promise<SubagentsResponse>
+      chatInspector: ChatInspectorApi
       chatSubagentMessageSend: SendSubagentMessage
       chatBackgroundTasksGet: (request: BrowserShellChatBackgroundTasksGetRequest) => Promise<BrowserShellChatBackgroundTasksGetResponse>
       chatBackgroundTaskStop: (request: BrowserShellChatBackgroundTaskStopRequest) => Promise<BrowserShellChatBackgroundTaskStopResponse>
@@ -2823,7 +2819,6 @@ declare global {
       chatTurnCancel: (request: BrowserShellChatTurnCancelRequest) => void
       chatConversationCancel: (request: BrowserShellChatConversationCancelRequest) => void
       chatTurnSteer: (request: BrowserShellChatTurnSteerRequest) => Promise<BrowserShellChatTurnSteerResponse>
-      chatPrewarm: (request: BrowserShellChatPrewarmRequest) => Promise<BrowserShellChatPrewarmResponse>
       pickAgentProjectDirectory: () => Promise<BrowserShellPickProjectDirectoryResponse>
       /** Asks where a new project is: a folder on this Mac, or on one of the person's other Macs. */
       chooseProject: () => Promise<import('@shared/workspaces/add-project').BrowserShellChooseProjectResponse>

@@ -55,9 +55,11 @@ const STOP_STATE_SUFFIX: Record<RowStopState, string> = {
 export function BackgroundTasksStrip({
   tasks,
   onStopTask,
+  presentation = 'overlay',
 }: {
   tasks: readonly BackgroundTaskStripEntry[]
   onStopTask?: BackgroundTaskStopHandler
+  presentation?: 'overlay' | 'inline'
 }) {
   const [disclosure, setDisclosure] = React.useState<'closed' | 'hover' | 'open'>('closed')
   const open = disclosure !== 'closed'
@@ -107,8 +109,30 @@ export function BackgroundTasksStrip({
   // snapshot. Local state covers only the short request/notification gap.
   const stateFor = (task: BackgroundTaskStripEntry): RowStopState | undefined =>
     task.taskId ? stopStates[task.taskId] : undefined
-  const runningCount = tasks.filter((task) => !isSettledStopState(stateFor(task))).length
   if (tasks.length === 0) return null
+  if (presentation === 'inline') {
+    return <ul className="flex flex-col" data-background-tasks-inline="">
+      {tasks.map(task => {
+        const state = stateFor(task)
+        const label = taskDescription(task.label)
+        const canStop = onStopTask && (!state || state === 'stop-failed')
+        return <li key={task.key} className="flex min-h-8 min-w-0 items-center gap-2 px-2">
+          <span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
+          {state ? <small role="status" className="text-(--theme-fg-muted)">{STOP_STATE_SUFFIX[state]}</small> : null}
+          {canStop ? <button
+            type="button"
+            aria-label={`Stop ${label}`}
+            className="shrink-0 rounded-md px-2 py-1 text-xs"
+            onClick={() => handleStop(task)}
+          >
+            Stop
+          </button> : null}
+        </li>
+      })}
+    </ul>
+  }
+
+  const runningCount = tasks.filter((task) => !isSettledStopState(stateFor(task))).length
   const noun = tasks.every((task) => !task.isSubagent) ? 'command' : 'task'
   const count = runningCount || tasks.length
   const summary = `${count} background ${noun}${count === 1 ? '' : 's'}`

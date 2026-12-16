@@ -79,7 +79,9 @@ enum RadiusNativeBrowserProjection {
         audible: tab.flags.contains(.audible), muted: tab.flags.contains(.muted),
         favicons: annotations[Int(tab.webContentsID)]?.favicons ?? [],
         faviconStatus: annotations[Int(tab.webContentsID)]?.faviconStatus,
-        agentControlId: annotations[Int(tab.webContentsID)]?.agentControlId)
+        agentControlId: annotations[Int(tab.webContentsID)]?.agentControlId,
+        chatInspectorAvailable: annotations[Int(tab.webContentsID)]?.chatInspectorAvailable,
+        chatIndicators: annotations[Int(tab.webContentsID)]?.chatIndicators)
     }
     let tabByID = Dictionary(uniqueKeysWithValues: tabs.map { ($0.tabId, $0) })
     let groupAnnotations = try unique(base.tabGroups, key: { $0.id })
@@ -196,6 +198,7 @@ enum RadiusNativeBrowserProjection {
     return .init(revision: revision, nativeRevision: modelRevision, nativeLayoutRevision: layoutRevision,
       shellId: base.shellId, profileName: base.profileName, spaces: base.spaces,
       spaceSwipeHaptics: base.spaceSwipeHaptics,
+      sidebarOnRight: base.sidebarOnRight,
       stackSplitTabFavicons: base.stackSplitTabFavicons,
       spaceCreation: base.spaceCreation, spaceLook: base.spaceLook, accentColor: base.accentColor, dark: base.dark,
       sidebarCollapsed: base.sidebarCollapsed, activeTabId: activeID, sidebarWidth: base.sidebarWidth,

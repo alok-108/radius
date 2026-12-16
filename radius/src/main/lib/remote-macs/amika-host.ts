@@ -6,7 +6,6 @@
  * exists. Everything the daemon writes stays under Radius's own folder, apart
  * from any amika-hostd the person installed themselves.
  */
-import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -30,7 +29,8 @@ export interface AmikaHostDeps {
   /** The bundled amikad and its version, placed where the daemon looks first. */
   amikad: { path: string; version: string } | null
   apiBaseUrl?: string
-  wait?: (ms: number) => Promise<void>
+  /** Hashed Radius account. Recovery is restricted to this account's enrollment. */
+  account: string
   /** `process.platform`, for tests. */
   platform?: NodeJS.Platform
   log?: (message: string) => void
@@ -94,43 +94,10 @@ function records(value: unknown): AmikaRecord[] {
   return Array.isArray(list) ? list.filter((entry): entry is AmikaRecord => typeof entry?.id === 'string') : []
 }
 
-/** Changes whenever the person's set of registered SSH keys does. */
-function keySetFingerprint(value: unknown): string {
-  const keys = (Array.isArray(value) ? value : [])
-    .map((entry) => (typeof entry?.public_key === 'string' ? entry.public_key.trim().split(/\s+/u).slice(0, 2).join(' ') : ''))
-    .filter(Boolean)
-    .sort()
-  return createHash('sha256').update(keys.join('\n')).digest('hex')
+export function hasTunnelEnrollment(home: string): boolean {
+  const config = join(home, 'config', 'amika-hostd')
+  return ['config.toml', 'tunnel-enrolment.json', 'attachment-credential'].every((file) => existsSync(join(config, file)))
 }
-
-function readApplied(file: string): string | null {
-  try {
-    return readFileSync(file, 'utf8').trim()
-  } catch {
-    return null
-  }
-}
-
-function appliedKeysFile(home: string): string {
-  return join(home, 'state', 'radius-ssh-keys-applied')
-}
-
-/**
- * Whether the person registered or removed an SSH key since this Mac's rig
- * last took its keys in: one cheap request, so it can be asked often. False
- * when this Mac has not finished setting up as a host; its next full check
- * does that.
- */
-export async function amikaHostKeysChanged(
-  deps: Pick<AmikaHostDeps, 'apiBaseUrl' | 'fetch' | 'home'>,
-  token: string,
-): Promise<boolean> {
-  const applied = readApplied(appliedKeysFile(deps.home))
-  if (applied === null) return false
-  return keySetFingerprint(await api(deps, token, '/secrets/ssh-public-keys')) !== applied
-}
-
-const defaultWait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /**
  * Starts the daemon if it is not running and creates this Mac's rig if it has
@@ -140,33 +107,50 @@ const defaultWait = (ms: number) => new Promise<void>((resolve) => setTimeout(re
 export async function ensureAmikaHost(deps: AmikaHostDeps): Promise<AmikaHostResult> {
   if ((deps.platform ?? process.platform) !== 'darwin') return 'unsupported'
   const token = deps.token()
-  if (!token) return 'no_token'
+  const owner = amikaHostOwner(deps.home)
+  if (owner && owner !== deps.account) return 'failed'
+  const enrolled = owner === deps.account && hasTunnelEnrollment(deps.home)
+  if (!token && !enrolled) return 'no_token'
   const log = deps.log ?? (() => {})
   const env = amikaHostEnvironment(deps.home)
   // The token never appears in a command line or in a log: only in the child's environment.
-  const redact = (text: string) => text.replaceAll(token, '[token]').slice(-600).trim()
+  const redact = (text: string) => (token ? text.replaceAll(token, '[token]') : text)
+    .replaceAll(deps.home, '[host]')
+    .replace(/amk_[\w.-]+|Bearer\s+\S+|[\w+/=-]{32,}/giu, '[redacted]')
+    .replace(/((?:secret[_ -]?key|api[_ -]?key|attachment[_ -]?credential|token)\s*[:=]\s*)[^\r\n]+/giu, '$1[redacted]')
+    .trim().slice(-600)
+  const failure = (command: string, result: AmikaHostCommandResult): AmikaHostResult => {
+    log(`${command} failed (exit ${result.code}): ${redact(result.output)}`)
+    return 'failed'
+  }
   try {
     for (const folder of ['config', 'state', 'data']) mkdirSync(join(deps.home, folder), { mode: 0o700, recursive: true })
     placeAmikad(deps)
 
-    const running = (await deps.run(['status'], { env })).code === 0
-    if (!running) {
-      if (!existsSync(join(deps.home, 'config', 'amika-hostd', 'config.toml'))) {
+    const config = join(deps.home, 'config', 'amika-hostd')
+    // Earlier versions piped a short-lived token into setup, which saved it.
+    // A stale key takes precedence over the stored tunnel credential in hostd.
+    rmSync(join(config, 'api-key'), { force: true })
+    const status = await deps.run(['status'], { env })
+    if (status.code !== 0 && status.code !== 3) return failure('status', status)
+    if (status.code === 3) {
+      if (!existsSync(join(config, 'config.toml'))) {
+        if (!token) return 'no_token'
         const setup = await deps.run(
           ['setup', '--non-interactive', '--hostname', deps.hostname, '--enable', 'bare_metal', '--disable', 'smol'],
-          { env, stdin: `${token}\n` },
+          { env: { ...env, AMIKA_HOSTD_API_KEY: token } },
         )
-        if (setup.code !== 0) {
-          log(`setup failed: ${redact(setup.output)}`)
-          return 'failed'
-        }
+        if (setup.code !== 0) return failure('setup', setup)
       }
-      const up = await deps.run(['up'], { env: { ...env, AMIKA_HOSTD_API_KEY: token } })
-      if (up.code !== 0) {
-        log(`could not start: ${redact(up.output)}`)
-        return 'failed'
+      // Keep live rigs intact through upgrades. The next natural start uses the new daemon.
+      let up = enrolled ? await deps.run(['up'], { env }) : null
+      if (up?.code !== 0 && token && deps.token() === token) {
+        up = await deps.run(['up'], { env: { ...env, AMIKA_HOSTD_API_KEY: token } })
       }
+      if (!up) return 'no_token'
+      if (up.code !== 0) return failure('up', up)
     }
+    if (!token || deps.token() !== token) return 'ready'
 
     const host = records(await api(deps, token, '/hosts')).find((entry) => entry.hostname === deps.hostname)
     if (!host) {
@@ -175,21 +159,10 @@ export async function ensureAmikaHost(deps: AmikaHostDeps): Promise<AmikaHostRes
     }
     const rigs = records(await api(deps, token, '/rigs'))
     const rig = rigs.find((entry) => entry.host_id === host.id || entry.name === deps.hostname)
-    const keys = keySetFingerprint(await api(deps, token, '/secrets/ssh-public-keys'))
-    const appliedPath = appliedKeysFile(deps.home)
     if (!rig) {
       // `amika rig create` sends fields an end-user may not set, so ask Amika directly.
       await api(deps, token, '/rigs', { method: 'POST', body: { name: deps.hostname, host_id: host.id, runtime: 'bare_metal' } })
-    } else if (readApplied(appliedPath) !== keys) {
-      // A rig accepts only the SSH keys it saw when it started, so one of the
-      // person's Macs that registered its key since then is refused until the
-      // rig restarts. This ends any session open on this Mac at that moment.
-      log('restarting this Mac\'s rig so it accepts a newly added Mac')
-      await api(deps, token, `/rigs/${encodeURIComponent(rig.id)}/stop`, { method: 'POST' })
-      await (deps.wait ?? defaultWait)(6_000)
-      await api(deps, token, `/rigs/${encodeURIComponent(rig.id)}/start`, { method: 'POST' })
     }
-    writeFileSync(appliedPath, `${keys}\n`, { mode: 0o600 })
     return 'ready'
   } catch (error) {
     log(redact(error instanceof Error ? error.message : String(error)))

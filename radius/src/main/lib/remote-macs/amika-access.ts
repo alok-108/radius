@@ -90,11 +90,11 @@ export function createAmikaAccess(deps: AmikaAccessDeps) {
       // Answered for whoever was signed in before: it says nothing about the account now.
       if (started !== generation) return 'failed'
       const failure = failureOf(error)
-      if (failure?.status === 401 && SIGNED_OUT_CODES.has(failure.code)) {
+      if ((failure?.status === 401 && SIGNED_OUT_CODES.has(failure.code)) || failure?.status === 403) {
         deps.clear()
         return 'signed_out'
       }
-      if (failure && (failure.status === 403 || failure.status === 503)) return 'unavailable'
+      if (failure?.status === 503) return 'unavailable'
       if (!signal?.aborted) deps.onError?.(error)
       return 'failed'
     }

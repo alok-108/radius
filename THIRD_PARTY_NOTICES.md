@@ -67,7 +67,7 @@ under [`radius/resources/licenses/`](./radius/resources/licenses/).
 
 In packaged builds, these external agent runtimes are **not** bundled inside the `.app` archive; they are downloaded on demand on first use from pinned URLs in `radius/resources/agent-binaries.yaml` with SHA-512 and Apple Team signature verification:
 
-- **OpenAI Codex CLI** (`@openai/codex` 0.171.0) — Apache-2.0 (`https://github.com/openai/codex`). The downloaded macOS archive preserves its own `codex-resources/voice/NOTICE.md` and bundled LGPL-2.1+/MIT/BSD/zlib licenses. See [`Codex-Apache-2.0.txt`](./radius/resources/licenses/Codex-Apache-2.0.txt).
+- **OpenAI Codex CLI** (`@openai/codex` 0.177.1) — Apache-2.0 (`https://github.com/openai/codex`). The downloaded macOS archive preserves its own `codex-resources/voice/NOTICE.md` and bundled LGPL-2.1+/MIT/BSD/zlib licenses. See [`Codex-Apache-2.0.txt`](./radius/resources/licenses/Codex-Apache-2.0.txt).
 - **Antigravity CLI** (1.5.23) — Optional on-demand binary downloaded from Google (`antigravity-public`), governed by its upstream terms.
 
 ---

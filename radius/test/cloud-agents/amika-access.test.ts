@@ -162,12 +162,14 @@ describe('Amika access for the person signed in to Radius', () => {
       assert.equal(out.saved(), null)
     }
 
-    for (const [status, code] of [[403, 'cloud_agents_not_enabled'], [503, 'amika_not_configured']] as const) {
-      const off = rig({ saved, mint: async () => { throw new CloudAgentsClientError(status, code) } })
-      assert.equal(await off.access.refresh(), 'unavailable')
-      assert.deepEqual(off.saved(), saved)
-      assert.equal(off.errors.length, 0)
-    }
+    const disabled = rig({ saved, mint: async () => { throw new CloudAgentsClientError(403, 'account_disabled') } })
+    assert.equal(await disabled.access.refresh(), 'signed_out')
+    assert.equal(disabled.saved(), null)
+
+    const off = rig({ saved, mint: async () => { throw new CloudAgentsClientError(503, 'amika_not_configured') } })
+    assert.equal(await off.access.refresh(), 'unavailable')
+    assert.deepEqual(off.saved(), saved)
+    assert.equal(off.errors.length, 0)
 
     const down = rig({ saved, mint: async () => { throw new Error('network down') } })
     assert.equal(await down.access.refresh(), 'failed')

@@ -19,11 +19,11 @@
     }
   },
   "hostd": {
-    "version": "0.9.1",
-    "tag": "amika-hostd@v0.9.1",
-    "archive": "amika-hostd_0.9.1.tar.gz",
-    "sha256": "8982152d848bdb5ed3ca760d997691144f601be8b39e6c195c9c479ef889d9cc",
-    "root": "amika-hostd_0.9.1",
+    "version": "0.10.0",
+    "tag": "amika-hostd@v0.10.0",
+    "archive": "amika-hostd_0.10.0.tar.gz",
+    "sha256": "f2d59334713e9277c245f4518da802083990e3ac7b7278d49cfd25ab252160d8",
+    "root": "amika-hostd_0.10.0",
     "entry": "amika-hostd.mjs"
   }
 }
