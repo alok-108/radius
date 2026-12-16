@@ -24,31 +24,56 @@ import { resolveSourceProjectPathForWorkspace } from '@main/features/worktrees/w
 import { openProjectGitFile } from '@main/lib/project-git/open-project-git-file-native'
 import { listAvailableProjectGitOpenFileApps } from '@main/lib/project-git/open-project-git-file'
 
-function sourceProjectPath(projectPath: string): string {
-  return resolveSourceProjectPathForWorkspace(projectPath)
+const defaultDeps = {
+  getProjectSettingsSnapshot,
+  listAvailableProjectGitOpenFileApps,
+  onProjectSettingsChanged,
+  openProjectGitFile,
+  openProjectSettingsFile,
+  resetLocalProjectSettings,
+  resolveSourceProjectPathForWorkspace,
+  updateLocalProjectSettings,
 }
 
-function redactSnapshot(snapshot: ProjectSettingsSnapshot): ProjectSettingsSnapshot {
-  const redactSettings = (settings: ProjectSettingsSnapshot['effective']) => ({
-    ...settings,
-    environmentVariables: settings.environmentVariables.map((variable) => variable.secret
-      ? { ...variable, redacted: true, value: '' }
-      : variable),
-  })
-  return {
-    ...snapshot,
-    availableOpenFileApps: listAvailableProjectGitOpenFileApps(),
-    effective: redactSettings(snapshot.effective),
-    local: { ...snapshot.local, settings: redactSettings(snapshot.local.settings) },
-    shared: { ...snapshot.shared, settings: redactSettings(snapshot.shared.settings) },
+/** What the handlers call outside this file. The app uses the defaults; a test passes its own. */
+export type ProjectSettingsIpcDeps = typeof defaultDeps
+
+export function registerProjectSettingsHandlers(deps: ProjectSettingsIpcDeps = defaultDeps): void {
+  const {
+    getProjectSettingsSnapshot,
+    listAvailableProjectGitOpenFileApps,
+    onProjectSettingsChanged,
+    openProjectGitFile,
+    openProjectSettingsFile,
+    resetLocalProjectSettings,
+    resolveSourceProjectPathForWorkspace,
+    updateLocalProjectSettings,
+  } = deps
+
+  function sourceProjectPath(projectPath: string): string {
+    return resolveSourceProjectPathForWorkspace(projectPath)
   }
-}
 
-function redactResponse(response: BrowserShellProjectSettingsResponse): BrowserShellProjectSettingsResponse {
-  return response.success ? { ...response, snapshot: redactSnapshot(response.snapshot) } : response
-}
+  function redactSnapshot(snapshot: ProjectSettingsSnapshot): ProjectSettingsSnapshot {
+    const redactSettings = (settings: ProjectSettingsSnapshot['effective']) => ({
+      ...settings,
+      environmentVariables: settings.environmentVariables.map((variable) => variable.secret
+        ? { ...variable, redacted: true, value: '' }
+        : variable),
+    })
+    return {
+      ...snapshot,
+      availableOpenFileApps: listAvailableProjectGitOpenFileApps(),
+      effective: redactSettings(snapshot.effective),
+      local: { ...snapshot.local, settings: redactSettings(snapshot.local.settings) },
+      shared: { ...snapshot.shared, settings: redactSettings(snapshot.shared.settings) },
+    }
+  }
 
-export function registerProjectSettingsHandlers(): void {
+  function redactResponse(response: BrowserShellProjectSettingsResponse): BrowserShellProjectSettingsResponse {
+    return response.success ? { ...response, snapshot: redactSnapshot(response.snapshot) } : response
+  }
+
   onProjectSettingsChanged((projectPath) => {
     for (const target of webContents.getAllWebContents()) {
       if (!target.isDestroyed()) target.send(PROJECT_SETTINGS_CHANGED_EVENT, { projectPath })

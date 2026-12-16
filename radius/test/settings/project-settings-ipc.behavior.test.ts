@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import * as channels from '../../src/shared/project-settings/contracts'
-import { loadSourceDeclarations } from '../helpers/source-declarations'
+import { invoke, resetElectron, sent } from '../helpers/electron.ts'
+import type { ProjectSettingsIpcDeps } from '../../src/main/features/project-settings/project-settings-ipc.ts'
 
-// Runs the real project-settings IPC handlers with a fake ipcMain and a fake
-// project-settings service, so the test sees exactly what a renderer would.
+// Runs the real project-settings IPC handlers against the Electron stand-in
+// and a fake project-settings service, and calls them the way a renderer
+// does, so the test sees exactly what a renderer would.
+const { registerProjectSettingsHandlers } = await import('../../src/main/features/project-settings/project-settings-ipc.ts')
 
 const variables = () => [
   { id: 'a', name: 'API_TOKEN', value: 'sk-live-secret', secret: true },
@@ -20,33 +23,23 @@ const snapshot = () => ({
 })
 
 function harness(overrides: Record<string, unknown> = {}) {
-  const handlers = new Map<string, (event: unknown, request: unknown) => unknown>()
   const calls: unknown[][] = []
+  let changed: (projectPath: string) => void = () => {}
   const service = {
     getProjectSettingsSnapshot: (path: string) => { calls.push(['get', path]); return snapshot() },
     updateLocalProjectSettings: (request: unknown) => { calls.push(['update', request]); return { success: true, snapshot: snapshot() } },
     resetLocalProjectSettings: (path: string, revision: unknown) => { calls.push(['reset', path, revision]); return { success: true, snapshot: snapshot() } },
     openProjectSettingsFile: (request: { kind?: string }) => ({ success: true, path: `/repo/${request.kind}.toml` }),
-    onProjectSettingsChanged: () => {},
+    onProjectSettingsChanged: (listener: (projectPath: string) => void) => { changed = listener },
     openProjectGitFile: async (project: string, path: string, app: unknown) => { calls.push(['open', project, path, app]); return { success: true } },
     listAvailableProjectGitOpenFileApps: () => ['system', 'cursor', 'vscode'],
+    // A worktree's settings live with its source project.
+    resolveSourceProjectPathForWorkspace: (path: string) => path.replace('/worktrees/feature', ''),
     ...overrides,
   }
-  const { registerProjectSettingsHandlers } = loadSourceDeclarations(
-    'src/main/features/project-settings/project-settings-ipc.ts',
-    ['sourceProjectPath', 'redactSnapshot', 'redactResponse', 'registerProjectSettingsHandlers'],
-    {
-      ...channels,
-      ...service,
-      ipcMain: { handle: (channel: string, handler: (event: unknown, request: unknown) => unknown) => handlers.set(channel, handler) },
-      webContents: { getAllWebContents: () => [] },
-      // A worktree's settings live with its source project.
-      resolveSourceProjectPathForWorkspace: (path: string) => path.replace('/worktrees/feature', ''),
-    },
-  )
-  registerProjectSettingsHandlers()
-  const invoke = (channel: string, request: unknown) => handlers.get(channel)!({}, request)
-  return { invoke, calls }
+  resetElectron()
+  registerProjectSettingsHandlers(service as unknown as ProjectSettingsIpcDeps)
+  return { invoke, calls, changed: (projectPath: string) => changed(projectPath) }
 }
 
 function assertRedacted(settingsSnapshot: { environmentVariables: Array<Record<string, unknown>> }) {
@@ -94,4 +87,10 @@ test('shared settings open in the editor the user picked', async () => {
   const failing = harness({ openProjectGitFile: async () => ({ success: false, error: 'Cursor is not installed' }) })
   assert.deepEqual(await failing.invoke(channels.PROJECT_SETTINGS_OPEN_FILE_CHANNEL, { projectPath: '/repo', kind: 'shared', app: 'cursor' }),
     { success: false, error: 'Cursor is not installed' })
+})
+
+test('a settings change on disk is announced to every page', () => {
+  const { changed } = harness()
+  changed('/repo')
+  assert.deepEqual(sent, [{ channel: channels.PROJECT_SETTINGS_CHANGED_EVENT, args: [{ projectPath: '/repo' }] }])
 })
