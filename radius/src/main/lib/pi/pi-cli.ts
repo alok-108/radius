@@ -121,18 +121,23 @@ function warnIncompatiblePiNodeRuntime(label: string, command: string, version: 
   )
 }
 
-function isCompatiblePiNodeRuntime(label: string, command: string, env: NodeJS.ProcessEnv = {}): boolean {
-  const version = getNodeRuntimeVersion(command, env)
+function isCompatiblePiNodeRuntime(
+  deps: PiNodeRuntimeDeps,
+  label: string,
+  command: string,
+  env: NodeJS.ProcessEnv = {},
+): boolean {
+  const version = deps.nodeVersion(command, env)
   if (version && isNodeVersionAtLeast(version, MINIMUM_PI_NODE_RUNTIME_VERSION)) return true
   warnIncompatiblePiNodeRuntime(label, command, version)
   return false
 }
 
-function getCompatibleEnvExecutable(...names: string[]): string | null {
+function getCompatibleEnvExecutable(deps: PiNodeRuntimeDeps, ...names: string[]): string | null {
   for (const name of names) {
-    const value = process.env[name]?.trim()
-    if (!value || !existsSync(value)) continue
-    if (isCompatiblePiNodeRuntime(name, value)) return value
+    const value = deps.env()[name]?.trim()
+    if (!value || !deps.exists(value)) continue
+    if (isCompatiblePiNodeRuntime(deps, name, value)) return value
   }
   return null
 }
@@ -145,27 +150,43 @@ function getElectronNodeFallback(): string {
   return process.execPath
 }
 
-export function getPiNodeRuntimeCommand(): { command: string; env: NodeJS.ProcessEnv } {
+const defaultPiNodeRuntimeDeps = {
+  env: (): NodeJS.ProcessEnv => process.env,
+  isPackaged: (): boolean => app.isPackaged,
+  nodeVersion: getNodeRuntimeVersion,
+  exists: existsSync as (path: string) => boolean,
+  electronNodePath: getElectronNodeFallback,
+}
+export type PiNodeRuntimeDeps = typeof defaultPiNodeRuntimeDeps
+
+/**
+ * The Node that runs Pi: an explicit or inherited Node if it is new enough,
+ * then `node` on PATH in development, then Electron itself run as Node.
+ */
+export function getPiNodeRuntimeCommand(
+  deps: PiNodeRuntimeDeps = defaultPiNodeRuntimeDeps,
+): { command: string; env: NodeJS.ProcessEnv } {
   const explicitEnvNode = getCompatibleEnvExecutable(
+    deps,
     'RADIUS_NODE_EXEC_PATH',
     'INSPECTOR_NODE_EXEC_PATH',
   )
   if (explicitEnvNode) return { command: explicitEnvNode, env: {} }
 
-  const inheritedEnvNode = getCompatibleEnvExecutable('npm_node_execpath', 'NODE')
+  const inheritedEnvNode = getCompatibleEnvExecutable(deps, 'npm_node_execpath', 'NODE')
   if (inheritedEnvNode) return { command: inheritedEnvNode, env: {} }
 
-  if (!app.isPackaged && isCompatiblePiNodeRuntime('PATH node', 'node')) {
+  if (!deps.isPackaged() && isCompatiblePiNodeRuntime(deps, 'PATH node', 'node')) {
     return { command: 'node', env: {} }
   }
 
   const electronNode = {
-    command: getElectronNodeFallback(),
+    command: deps.electronNodePath(),
     env: {
       ELECTRON_RUN_AS_NODE: '1',
     },
   }
-  if (isCompatiblePiNodeRuntime('Electron Node runtime', electronNode.command, electronNode.env)) {
+  if (isCompatiblePiNodeRuntime(deps, 'Electron Node runtime', electronNode.command, electronNode.env)) {
     return electronNode
   }
 

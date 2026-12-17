@@ -21,6 +21,7 @@ type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = new Map<string, Handler>()
 const mainEvents = new EventEmitter()
 const rendererEvents = new EventEmitter()
+const appEvents = new EventEmitter()
 /** Every `webContents.send` made to a stand-in web contents, in order. */
 export const sent: Array<{ channel: string; args: unknown[] }> = []
 
@@ -50,6 +51,7 @@ export function resetElectron(): void {
   handlers.clear()
   mainEvents.removeAllListeners()
   rendererEvents.removeAllListeners()
+  appEvents.removeAllListeners()
   sent.length = 0
   packaged = false
 }
@@ -134,6 +136,13 @@ export const app = inert('app', {
   // Never resolves: nothing that waits for the app to be ready starts in a unit test.
   whenReady: () => new Promise(() => {}),
   commandLine: { hasSwitch: () => false, getSwitchValue: () => '', appendSwitch() {} },
+  // App events are real: a test can emit one and count what is listening.
+  on: (event: string, listener: (...args: unknown[]) => void) => { appEvents.on(event, listener); return app },
+  once: (event: string, listener: (...args: unknown[]) => void) => { appEvents.once(event, listener); return app },
+  off: (event: string, listener: (...args: unknown[]) => void) => { appEvents.off(event, listener); return app },
+  removeListener: (event: string, listener: (...args: unknown[]) => void) => { appEvents.off(event, listener); return app },
+  emit: (event: string, ...args: unknown[]) => appEvents.emit(event, ...args),
+  listenerCount: (event: string) => appEvents.listenerCount(event),
 })
 
 export const BaseWindow = inert('BaseWindow')

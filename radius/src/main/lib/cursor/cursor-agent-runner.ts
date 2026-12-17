@@ -313,6 +313,30 @@ async function getCursorLocalStore(): Promise<LocalAgentStore> {
   return localStorePromise
 }
 
+/** The options a Cursor agent is created or resumed with, for this chat's settings. */
+export function buildCursorAgentOptions(args: {
+  apiKey: string
+  cwd: string
+  request: BrowserShellChatStartRequest
+  model: ModelSelection
+  customTools: Record<string, SDKCustomTool>
+  mode: 'agent' | 'plan'
+  store: LocalAgentStore
+}) {
+  return {
+    apiKey: args.apiKey,
+    model: args.model,
+    mode: args.mode,
+    local: {
+      cwd: args.cwd,
+      autoReview: cursorAutoReview(args.request.context.runtime.permissionMode),
+      store: args.store,
+      customTools: args.customTools,
+      enableAgentRetries: true,
+    },
+  }
+}
+
 async function createOrResumeCursorAgent(args: {
   apiKey: string
   cwd: string
@@ -325,18 +349,7 @@ async function createOrResumeCursorAgent(args: {
   const { Agent } = await import('@cursor/sdk')
   const threadStore = getCursorAgentThreadStore()
   const existingAgentId = threadStore.getCursorAgentId(args.request.conversationId)
-  const commonOptions = {
-    apiKey: args.apiKey,
-    model: args.model,
-    mode: args.mode,
-    local: {
-      cwd: args.cwd,
-      autoReview: cursorAutoReview(args.request.context.runtime.permissionMode),
-      store: args.store,
-      customTools: args.customTools,
-      enableAgentRetries: true,
-    },
-  }
+  const commonOptions = buildCursorAgentOptions(args)
 
   if (existingAgentId) {
     try {

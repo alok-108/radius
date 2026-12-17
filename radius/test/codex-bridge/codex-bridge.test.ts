@@ -1,5 +1,6 @@
 import '../helpers/require-isolated-home.ts'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -72,6 +73,17 @@ import {
 import type { ToolDefinition } from '../../src/main/lib/pi/runtime-extension/types.ts'
 import type { BrowserShellChatEndPayload, BrowserShellChatStartRequest } from '../../src/shared/chat/contracts.ts'
 import { buildHarnessFailureReport } from '../../src/main/lib/observability/agent-harness-failure-data.ts'
+
+// Every request the real client sends to an app-server in this file is
+// recorded here, and the last test checks each one against the pinned Codex
+// protocol snapshot. A Codex bump that renames or drops a method Radius calls
+// fails there instead of with -32601 at run time.
+const sentRequestMethods = new Set<string>()
+const sendRequest = CodexAppServerClient.prototype.request
+CodexAppServerClient.prototype.request = function (this: CodexAppServerClient, ...args: Parameters<typeof sendRequest>) {
+  sentRequestMethods.add(args[0])
+  return sendRequest.apply(this, args)
+} as typeof sendRequest
 
 test('Codex product skill paths collapse into native extra skill roots', () => {
   assert.deepEqual(codexSkillExtraRoots([
@@ -3034,3 +3046,16 @@ for (const signal of ['notification', 'response'] as const) {
     }
   })
 }
+
+// Last in the file, so it sees what every test above sent.
+test('every request the Codex client sent is a ClientRequest in the pinned protocol snapshot', () => {
+  const snapshot = JSON.parse(readFileSync(
+    new URL('./protocol-snapshot/codex_app_server_protocol.v2.schemas.json', import.meta.url),
+    'utf8',
+  )) as { definitions: { ClientRequest: { oneOf: Array<{ properties: { method: { enum: string[] } } }> } } }
+  const clientRequests = new Set(snapshot.definitions.ClientRequest.oneOf.map(variant => variant.properties.method.enum[0]))
+  // Methods only this file's fake app-servers answer, to exercise the client.
+  const sent = [...sentRequestMethods].filter(method => !method.startsWith('test/'))
+  assert.ok(sent.includes('turn/start') && sent.includes('thread/start'), `too few requests were recorded: ${sent.join(', ')}`)
+  assert.deepEqual(sent.filter(method => !clientRequests.has(method)), [])
+})

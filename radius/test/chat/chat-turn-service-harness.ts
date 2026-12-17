@@ -10,6 +10,7 @@ import type {
   RuntimeManagedAgentExtension,
 } from '../../src/main/lib/agent-runtime/extensions/types.ts'
 import type { ChatTurnJournal } from '../../src/main/lib/chat/chat-turn-journal.ts'
+import type { ChatTurnServiceDeps } from '../../src/main/lib/chat/chat-turn-service.ts'
 import type { BrowserShellChatTurnStartRequest } from '../../src/shared/chat/contracts.ts'
 
 // Loading the service builds its singleton, which opens the default chat
@@ -139,6 +140,7 @@ export function createChatTurnService(t: TestContext, harnesses: Array<ReturnTyp
 
   const registered = new Map(harnesses.map(harness => [harness.extension.provider, harness.extension]))
   const piRuns: unknown[] = []
+  const awaitingPiRun: Array<(input: unknown) => void> = []
   const windows: Array<{ isDestroyed(): boolean; webContents: WebContents }> = []
   const service = new ChatTurnService(journal, {
     BrowserWindow: { getAllWindows: () => windows, fromWebContents: () => null } as unknown as typeof BrowserWindow,
@@ -146,7 +148,10 @@ export function createChatTurnService(t: TestContext, harnesses: Array<ReturnTyp
     ensureAgentRuntimeReadyForProvider: async () => null,
     getRuntimeManagedAgentSecretValuesForTurn: async () => ({}),
     ensureBrowserHarnessRpcStarted: async () => ({ url: 'http://127.0.0.1:0', token: 'test-token' }),
-    runPiChat: async (input) => { piRuns.push(input) },
+    runPiChat: async (input) => {
+      piRuns.push(input)
+      for (const resolve of awaitingPiRun.splice(0)) resolve(input)
+    },
   })
   t.after(() => { rmSync(cwd, { recursive: true, force: true }) })
 
@@ -169,6 +174,10 @@ export function createChatTurnService(t: TestContext, harnesses: Array<ReturnTyp
     /** Harnesses the registry answers with; delete one to make it unavailable. */
     registered,
     piRuns,
+    /** Resolves with the next turn the service hands to the Pi runner. */
+    nextPiRun: () => new Promise<Parameters<ChatTurnServiceDeps['runPiChat']>[0]>((resolve) => {
+      awaitingPiRun.push(resolve as (input: unknown) => void)
+    }),
     windows,
     cwd,
   }
