@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-16",
+  "status": "focused-regression-fixed-exact-package-built-runtime-repeats-running",
+  "releaseReady": false,
+  "radiusMain": "62dc5d07d4fa09e8e7625cdc3fb543815f51a747",
+  "radiusCorrection": "5d323abc398231b4b92c419989ae002bb647b02e",
+  "electronProduction": "1eac710b8142b047f5eea69380c306859e66e468",
+  "beforeRuntime": [
+    {
+      "run": "packaged-space-vm-CzG2VQ",
+      "radiusProduction": "d1e372246bfc3eac45499c1b393d3e0473c2bfaa",
+      "statePassed": false,
+      "coldRestoresPassed": 2,
+      "resultSha256": "ae11dbd23bd3815ab2426432be9514444745d90b1733530f3b68e906170120f3",
+      "cleanupSha256": "3e414b5f430a40d602b06f570b88a2510ed2842e208fda8fc542bec885952338",
+      "finding": "Third cold page has the correct binding, persistence root, all 130 durable messages, exact draft/file card, native/editor focus and saved backward selection, but no rendered message keys. Full cold-state failure."
+    },
+    {
+      "run": "packaged-space-vm-kOBKfJ",
+      "radiusProduction": "d1e372246bfc3eac45499c1b393d3e0473c2bfaa",
+      "statePassed": true,
+      "coldRestoresPassed": 3,
+      "resultSha256": "c473f32c105f134eabcfa72dfed0101f068990e54859860086d3a701659e26eb",
+      "cleanupSha256": "a7372c2ed7b6c90e6df6924d8d7a0abe642e9af03e587baaeec7b482439757dd",
+      "finding": "Unchanged production package passes the repeat. Only failure-time read-only diagnostics were extended. This confirms intermittence; it does not erase the earlier failure."
+    }
+  ],
+  "sourceInvestigation": {
+    "fact": "TabManager explicitly replaces retired non-owning WebContents handles while retaining the native numeric ID. RendererChatInternalPageBridgeService previously compared only numeric IDs and could retain listeners/history/readiness state on the previous handle.",
+    "beforeRegression": "17 existing bridge tests pass; the added reused-ID replacement test fails because the old bridge is never cleaned.",
+    "correction": "Retain and compare the actual installed handle, retire its listeners before binding a replacement, preserve unchanged-handle reuse and existing reentrancy/ownership fences.",
+    "controls": "Active and background replacement, same-handle no-op updates, unrelated live bridge preservation, and a newer replacement published synchronously during old cleanup.",
+    "causalityLimit": "The isolated lifecycle bug is reproduced and corrected. Its causal relationship to the intermittent packaged transcript failure remains subject to runtime qualification."
+  },
+  "localChecks": {
+    "bridgeHistoryStreamingControlsPassed": 46,
+    "chatSurfaceTestsPassed": 903,
+    "focusedEslint": "passed",
+    "diffCheck": "passed",
+    "webTypecheck": "Not clean: 204 diagnostic lines; none names the changed bridge service. Do not represent this as a clean full typecheck."
+  },
+  "package": {
+    "canonicalBuild": "passed",
+    "completeVerifier": "passed",
+    "receipt": "tmp/validation-package-cold-handle-lifetime-receipt.json",
+    "asarSha256": "91bff4bdddcbaf8ce5a76feb281d8e485800b09c6019cd592cc8e912795273a0",
+    "frameworkSha256": "fe6ea7093a492e118a943049f95cd07728b0d06ded6a708878e9dfc58b5e1845",
+    "rendererTreeSha256": "beeefb8d29eb05711f6dbff2de63336513334a6f213b0ea8d4465417bef9488a",
+    "publication": "Unsigned local test package, no production release"
+  },
+  "runtimeRepeatPlan": {
+    "receipt": "tmp/cold-handle-lifetime-cold-repeats.json",
+    "runs": 3,
+    "resources": {"cpus": 2, "memoryGiB": 4},
+    "perRun": "12 warm switches, two exact 1200-tick output replays, three cold restores with distinct 33K drafts/files, backwards selections and historical reading anchors. Native close/Undo and explicit test cache pressure, not direct page destruction or DOM repair.",
+    "failurePolicy": "Stop on first failure; preserve result, cleanup and original error. A passing retry does not replace failed evidence.",
+    "afterResult": "Not yet claimed"
+  },
+  "limits": [
+    "The fork separately passed 46 distinct native cases; that count is unrelated to the 46 renderer bridge/control tests here.",
+    "State-specific diagnostic passes do not qualify whole-app memory bounds, latency or frames.",
+    "Combined stress, repeated paired comparisons, real media/live-agent continuity, final CI and remaining original bugs are still open."
+  ]
+}

@@ -482,6 +482,7 @@
     "frameworkSha256": "fe6ea7093a492e118a943049f95cd07728b0d06ded6a708878e9dfc58b5e1845",
     "chatTreeSha256": "37aba8a43a2f8b84ab06c54d8396b01f32207b28be4d7fe18a0e202dc4e7310d",
     "nativeRegressions": "Exact 1eac710b: 13 prewarm, 12 resource diagnostics, 7 window-surface and 14 selected live-Undo cases pass (46 unique). Four formerly failing prewarm cases pass both focused and full runs, counted once. The six custom-scheme source expressions also pass separately on an exact patched preimage, not counted as native tests. Details and receipts in Electron docs/development/protected-prewarm-review-qualification.json.",
+    "coldHandleFollowup": "cold-chat-handle-lifetime-qualification.json: unchanged-package kOBKfJ passes all three cold restores after CzG2VQ fails; issue is intermittent. A separate reused-native-ID handle lifetime regression fails before and passes after 5d323abc. Its exact package passes verification; three serial state repetitions are running, with no after-runtime claim yet.",
     "runtime": "Latest-main run CzG2VQ passes 12 warm switches and two cold restores, then reproduces the intermittent third transcript hydration failure. Correct selected conversation and persistence root remain bound; all 130 durable messages, 33,042 draft characters, file card, focus and saved backwards selection survive. The third page renders no message keys. This is a real failed full cold-state gate; another passing run will not erase it.",
     "coldTranscriptFailure": {
       "run": "packaged-space-vm-CzG2VQ",
