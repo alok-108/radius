@@ -24,6 +24,12 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
     return snapshot
   }
   try {
+    // The general memory harness suppresses window activation. Selection is
+    // meaningful only with real native focus; do not repair it with DOM focus
+    // or selection commands after returning. This runs solely in the isolated
+    // Tart guest, never on the user's desktop.
+    await main('e.app.focus({steal:true});w.show();w.focus();return true;')
+    await until('state scenario foreground guest window',()=>main('return w.isFocused();'))
     await until('chat seeding bridge',()=>host('Boolean(window.__browserShellBenchmark?.seedChatConversation)'))
     result.runtime = await evaluate(`(${installSyntheticRuntime.toString()})(${JSON.stringify(config)},(${installScopedRuntimeHandler.toString()}))`)
     const modules = await main(`const fs=process.mainModule.require('node:fs'),p=process.mainModule.require('node:path');
@@ -49,6 +55,7 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
       if(coldUndo) await main(`globalThis.__stateFixtureSessions??=new Map();
         __stateFixtureSessions.set(${JSON.stringify(surfaceId)},e.webContents.fromId(${pageId}).session);return true;`)
       await until('state fixture composer',()=>page(pageId,'Boolean(document.querySelector(\'[contenteditable="true"]\'))'))
+      await until('state fixture owns native page focus',()=>page(pageId,'document.hasFocus()'))
       target.scope = await until('state fixture conversation context',()=>host(`(()=>{const h=window.__surfaceHost;
         const entry=Object.entries(h.store.getSnapshot().conversationsByScopeId).find(([,cs])=>cs.some(c=>c.id===${JSON.stringify(conversationId)}));
         return entry&&h.context(entry[0],${JSON.stringify(conversationId)})&&entry[0]})()`))
@@ -118,6 +125,7 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
       const target=targets[iteration%targets.length]
       assert.equal(await host(`window.webContents.activateTab(${target.tabId}).success`),true)
       await until('native state page selected',()=>host(`window.webContents.tabStripStore.getSnapshot().activeTabId===${target.tabId}`))
+      await until('returned surface owns native page focus',()=>page(target.pageId,'document.hasFocus()'))
       await pause(150)
       const runtime=await main('return __heavyRuntime.state();')
       assert(runtime.active===2&&runtime.tick>0&&!runtime.finishedAt,'State checks must overlap both streams')
@@ -155,6 +163,7 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
           return tab?.webContents&&!tab.webContents.isLoading()?{tabId:tab.id,pageId:tab.webContents.id}:false;`))
         target.tabId=identity.tabId;target.pageId=identity.pageId
         await until('cold undo composer hydrated',()=>page(target.pageId,'Boolean(document.querySelector(\'[contenteditable="true"]\'))'))
+        await until('cold undo owns native page focus',()=>page(target.pageId,'document.hasFocus()'))
         // A newly mounted composer precedes asynchronous history and file-card
         // hydration. Wait for real product content, never repair selection or
         // scrolling in the fixture or mistake an initial empty shell for the
