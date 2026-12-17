@@ -12,6 +12,7 @@ import type {
 } from '../context/chat-conversations-state'
 import { rendererChatConversationService } from '../host/renderer-chat-conversation-service'
 import { rendererChatContextService } from '../host/renderer-chat-context-service'
+import { chatRestoreMetadataForTab, chatTabExtrasFromRestore } from './chat-tab-restore-mapping'
 
 export function resolveTabChatRestoreConversationId(
   tab: Pick<BrowserTab, 'url'>,
@@ -48,49 +49,27 @@ export function useChatTabRestore({
       label: getBrowserTabChromeTitle(tab, DEFAULT_CHAT_CHROME_TITLE),
     })
     const context = identity ? rendererChatContextService.resolveChatContext(identity) : null
-    const projectPath = context?.identity.projectPath ?? extras?.projectPath
-    const projectLabel = context?.identity.projectLabel ?? extras?.projectLabel
-    const profileId = context?.identity.profileId ?? extras?.profileId ?? currentProfileId ?? undefined
-    const workspaceKind = extras?.workspaceKind
-    const workspaceId = extras?.workspaceId
-    const sourceProjectPath = extras?.sourceProjectPath
-    const browsingSessionId = context?.identity.browsingSessionId ?? extras?.browsingSessionId
-    const persistenceRootPath =
-      context?.identity.workspaceRootPath ??
-      (identity?.conversation.workspace?.kind === 'scratch'
-        ? identity.conversation.workspace.persistenceRootPath
-        : undefined) ??
-      extras?.persistenceRootPath
-
-    const metadata = {
+    return chatRestoreMetadataForTab({
       conversationId,
-      ...(identity?.scopeId ? { scopeId: identity.scopeId } : {}),
-      ...(profileId ? { profileId } : {}),
-      ...(projectPath ? { projectPath } : {}),
-      ...(projectLabel ? { projectLabel } : {}),
-      ...(workspaceKind ? { workspaceKind } : {}),
-      ...(workspaceId ? { workspaceId } : {}),
-      ...(sourceProjectPath ? { sourceProjectPath } : {}),
-      ...(browsingSessionId ? { browsingSessionId } : {}),
-      ...(persistenceRootPath ? { persistenceRootPath } : {}),
-    }
-    return metadata
+      extras,
+      currentProfileId,
+      resolved: {
+        scopeId: identity?.scopeId,
+        context: context?.identity,
+        scratchPersistenceRootPath: identity?.conversation.workspace?.kind === 'scratch'
+          ? identity.conversation.workspace.persistenceRootPath
+          : undefined,
+      },
+    })
   }, [currentProfileId])
 
   const handleRestoredTabSnapshotEntries = React.useCallback((entries: RestoredTabSnapshotEntry[]) => {
     for (const entry of entries) {
       if (!entry.chat) continue
-      rendererChatConversationService.updateBrowserTabExtras(entry.tabId, {
-        activeConversationId: entry.chat.conversationId,
-        profileId: entry.chat.profileId ?? currentProfileId ?? undefined,
-        projectPath: entry.chat.projectPath,
-        projectLabel: entry.chat.projectLabel,
-        workspaceKind: entry.chat.workspaceKind,
-        workspaceId: entry.chat.workspaceId,
-        sourceProjectPath: entry.chat.sourceProjectPath,
-        browsingSessionId: entry.chat.browsingSessionId,
-        persistenceRootPath: entry.chat.persistenceRootPath,
-      })
+      rendererChatConversationService.updateBrowserTabExtras(
+        entry.tabId,
+        chatTabExtrasFromRestore(entry.chat, currentProfileId),
+      )
     }
   }, [currentProfileId])
 
