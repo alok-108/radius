@@ -56,3 +56,34 @@ test('all application submenus use one coherent shortcut snapshot per rebuild', 
   const updatedHelp = menus[2].find(item => item.role === 'help')!.submenu![0]
   assert.equal(updatedHelp.accelerator, 'F8', 'Help follows remapping, not a hardcoded Cmd+?')
 })
+
+test('no menu item uses an Electron zoom role, which would scale the Radius shell instead of the page', t => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  const menus: MenuTemplate[] = []
+  const collaborators = {
+    Menu: { buildFromTemplate: (template: MenuTemplate) => { menus.push(template); return template }, setApplicationMenu: () => {} },
+    runBrowserShortcut: () => {},
+    getEffectiveShortcutEntries: () => [],
+  } as unknown as ApplicationMenuCollaborators
+  const roles = (items: MenuItemConstructorOptions[]): string[] => items.flatMap(item => [
+    ...(item.role ? [String(item.role)] : []),
+    ...(Array.isArray(item.submenu) ? roles(item.submenu) : []),
+  ])
+  for (const showDevMenu of [false, true]) {
+    const deps = {
+      getFocusedProfileId: () => 'work', isDefaultBrowser: () => true, listProfiles: () => [],
+      getUpdateState: () => ({ status: 'idle', updateChecksEnabled: true, channel: 'nightly', requestedChannel: 'nightly' }),
+      dev: { showDevMenu, forceUpdateButtonVisible: false, setForceUpdateButtonVisible: () => {} },
+    } as unknown as Parameters<typeof installApplicationMenu>[0]
+    menus.length = 0
+    installApplicationMenu(deps, collaborators)
+    const all = menus.flatMap(menu => roles(menu))
+    assert.ok(all.includes('togglefullscreen'), 'the walk reaches the View menu')
+    // viewMenu is Electron's stock View menu, which contains the zoom roles.
+    for (const role of ['zoomIn', 'zoomOut', 'resetZoom', 'viewMenu']) {
+      assert.ok(!all.some(found => found.toLowerCase() === role.toLowerCase()), `${role} with showDevMenu=${showDevMenu}`)
+    }
+  }
+})
