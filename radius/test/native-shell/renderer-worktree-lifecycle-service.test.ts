@@ -35,7 +35,14 @@ function fixture() {
 }
 
 const revisionConflict = () => Object.assign(new Error('Tab strip transaction expected revision is stale'), { code: 'REVISION_CONFLICT' })
-const nextAttempt = () => new Promise(resolve => setTimeout(resolve, 5))
+// Waits for the service's retry to reach the native commit, however long the
+// machine takes to get there; a fixed delay raced on slow CI runners.
+async function attempts(f: { transactions: unknown[] }, count: number): Promise<void> {
+  for (let wait = 0; f.transactions.length < count; wait += 1) {
+    assert.ok(wait < 2_000, `expected ${count} native commits, saw ${f.transactions.length}`)
+    await new Promise(resolve => setTimeout(resolve, 1))
+  }
+}
 
 test('lifecycle revision conflicts rebuild from current metadata without replacing the operation identity', async () => {
   const f = fixture()
@@ -44,7 +51,7 @@ test('lifecycle revision conflicts rebuild from current metadata without replaci
   f.context.tabs[0].metadata = { external: 'preserved' }
   extras.updateExtras(7, { profileId: 'latest-profile' })
   f.reject(revisionConflict())
-  await nextAttempt()
+  await attempts(f, 2)
   assert.equal(f.transactions.length, 2)
   const retry = f.transactions[1] as { operationId: string; tabMetadata: Array<{ metadata: { external: string; radius: { tabExtras: { profileId: string } } } }> }
   assert.equal(retry.operationId, first.operationId)
@@ -75,7 +82,7 @@ test('lifecycle retries are bounded and do not publish after repeated conflicts'
   for (let attempt = 0; attempt < 4; attempt += 1) {
     assert.equal(f.transactions.length, attempt + 1)
     f.reject(revisionConflict())
-    await nextAttempt()
+    if (attempt < 3) await attempts(f, attempt + 2)
   }
   await rejected
   assert.equal(extras.getExtras(7)?.worktreeStatus, 'failed')
