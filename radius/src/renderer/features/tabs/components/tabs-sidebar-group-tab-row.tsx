@@ -28,6 +28,7 @@ import {
   getTabSlotVisibleActiveState,
   isTabSlotEntryVisiblyActive,
 } from '@renderer/features/tabs/lib/tab-slot-active-state'
+import { splitSegmentPointerDownOptions } from '@renderer/features/tabs/lib/sidebar-split-segment-drag'
 import type { BrowserTab } from '@renderer/features/tabs/hooks/use-contentview-runtime'
 import type {
   SidebarStyle,
@@ -226,19 +227,8 @@ function TabsSidebarGroupTabRowComponent({
               onSplitTabElementRef={refs.setTabElementRef}
               onToggleSplitTabMuted={(tabId, muted) => actions.toggleTabMuted(tabId, muted)}
               onSplitTabPointerDown={(tabId, cellId, event) => {
-                // Grabbing any split segment drags the WHOLE split row as one
-                // unit (draggedTabIds defaults to every leaf); the clicked
-                // leaf only drives selection/cell focus. dragTabId stays the
-                // primary leaf so row keying matches the slot. A per-leaf
-                // drag affordance can opt back into draggedTabIds: [tabId]
-                // later (e.g. behind a modifier).
-                dragHandlers.groupTabPointerDown(event, item.group, groupEntry, {
-                  dragTabId: groupEntry.tab.tabId,
-                  selectTab: {
-                    tabId,
-                    options: { focusedCellId: cellId },
-                  },
-                })
+                // Grabbing any segment drags the whole split row (see the helper).
+                dragHandlers.groupTabPointerDown(event, item.group, groupEntry, splitSegmentPointerDownOptions(groupEntry.tab.tabId, tabId, cellId))
               }}
               tabById={state.tabById}
               editingTabTitle={derived.splitEditingTabTitle}
