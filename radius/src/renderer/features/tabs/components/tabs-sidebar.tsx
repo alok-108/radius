@@ -16,6 +16,7 @@ import {
 import { projectFolderIconDataUri } from '@inspector/brand-icons/file-icons'
 
 import { TabsSidebarVisibility, TabsSidebarVisibilityContext } from './tabs-sidebar-visibility'
+import { shouldStartSidebarWindowDrag } from './sidebar-window-drag'
 
 import {
   TabsSidebarFooter,
@@ -210,21 +211,6 @@ const TABS_SECTION_CHROME_AFTER_PROJECTS_PX =
 const PROJECTS_TABS_BOUNDARY_RUNTIME_ROW_KEY = 'section-chrome:projects-tabs-boundary'
 const TABS_HEADER_RUNTIME_ROW_KEY = 'section-chrome:tabs-header'
 
-const SIDEBAR_WINDOW_DRAG_INTERACTIVE_SELECTOR = [
-  'button',
-  'input',
-  'textarea',
-  'select',
-  'a',
-  '[role="button"]',
-  '[data-no-window-drag]',
-  '.tabs-sidebar__tab',
-  '.tabs-sidebar__pinned-tab',
-  '.tabs-sidebar__group-header',
-  '.tabs-sidebar__footer-item',
-  '.tabs-sidebar__resize-handle',
-].join(',')
-
 function readCollapsedSidebarSectionIds(): Set<SidebarSectionId> {
   if (typeof window === 'undefined') return new Set()
   try {
@@ -356,12 +342,6 @@ function sidebarVirtualRows(
     rows: visibleRows,
     spacers: { before, after },
   }
-}
-
-function shouldStartSidebarWindowDrag(event: PointerEvent<HTMLElement>): boolean {
-  const target = event.target
-  if (!(target instanceof Element)) return true
-  return !target.closest(SIDEBAR_WINDOW_DRAG_INTERACTIVE_SELECTOR)
 }
 
 function omitFooterRuntimeTransform(
