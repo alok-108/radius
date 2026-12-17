@@ -56,9 +56,14 @@ type OutsideBrowserSession = {
   refreshTimer: ReturnType<typeof setInterval>
 }
 
-const sessions = new Map<string, OutsideBrowserSession>()
+export type HarnessModules = Awaited<ReturnType<typeof loadDefaultHarnessModules>>
 
-async function harnessModules() {
+const sessions = new Map<string, OutsideBrowserSession>()
+const closedSockets = new WeakSet<Socket>()
+let sessionLifecycleEpoch = 0
+let customHarnessModulesLoader: (() => Promise<HarnessModules>) | null = null
+
+async function loadDefaultHarnessModules() {
   const [service, redaction, factory, lease, cursor, browserSessions, agentTabs] = await Promise.all([
     import('@main/features/browser-harness/rpc/browser-harness-service.ts'),
     import('@main/lib/browser-use/redaction.ts'),
@@ -69,6 +74,15 @@ async function harnessModules() {
     import('@main/features/browser-harness/agent-tabs/agent-tabs-controller.ts'),
   ])
   return { service, redaction, factory, lease, cursor, browserSessions, agentTabs }
+}
+
+async function harnessModules(): Promise<HarnessModules> {
+  return await (customHarnessModulesLoader ? customHarnessModulesLoader() : loadDefaultHarnessModules())
+}
+
+/** Overrides dynamic harness imports in unit tests; pass `null` to restore defaults. */
+export function setOutsideBrowserModulesLoaderForTests(loader: (() => Promise<HarnessModules>) | null): void {
+  customHarnessModulesLoader = loader
 }
 
 function definitionsFor(
@@ -106,11 +120,21 @@ export async function openOutsideBrowserSession(
   host: OutsideBrowserHost,
   options: { windowId?: string } = {},
 ): Promise<{ sessionId: string; windowId: string }> {
+  if (socket.destroyed || closedSockets.has(socket)) {
+    throw automationError('INVALID_REQUEST', 'Automation connection is already closed')
+  }
   const target = host.hostWindow(options.windowId)
   if (!target || target.webContents.isDestroyed()) {
     throw automationError('WINDOW_NOT_READY', 'No Radius browser window is open to host agent tabs')
   }
+  const openEpoch = sessionLifecycleEpoch
   const modules = await harnessModules()
+  if (openEpoch !== sessionLifecycleEpoch || socket.destroyed || closedSockets.has(socket)) {
+    throw automationError('INVALID_REQUEST', 'Automation connection closed before the browser session opened')
+  }
+  if (target.webContents.isDestroyed()) {
+    throw automationError('WINDOW_NOT_READY', 'Target browser window closed before the browser session opened')
+  }
   const id = randomUUID()
   const controlLease = modules.lease.createBrowserHarnessControlLease({
     requestId: `outside-${id}`,
@@ -205,6 +229,9 @@ async function openTab(
     return errorResult(error)
   }
   if (!tabId) return errorResult(new Error('Radius opened no tab'))
+  if (sessions.get(session.id) !== session) {
+    return errorResult(automationError('INVALID_REQUEST', 'Browser session closed'))
+  }
   const notes = [`Opened ${url} in background tab ${tabId}.`]
   if (!session.groupId) {
     const title = typeof args.groupTitle === 'string' && args.groupTitle.trim()
@@ -264,6 +291,7 @@ export async function closeOutsideBrowserSession(sessionId: string): Promise<voi
 }
 
 export async function closeOutsideBrowserSessionsForSocket(socket: Socket): Promise<void> {
+  closedSockets.add(socket)
   const owned = [...sessions.values()].filter((session) => session.socket === socket)
   await Promise.all(owned.map((session) => closeOutsideBrowserSession(session.id)))
 }
@@ -273,5 +301,6 @@ export async function closeOutsideBrowserSessionOnSocket(socket: Socket, session
 }
 
 export async function closeAllOutsideBrowserSessions(): Promise<void> {
+  sessionLifecycleEpoch += 1
   await Promise.all([...sessions.keys()].map((id) => closeOutsideBrowserSession(id)))
 }

@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, type Server, type Socket } from 'node:net'
 
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, type IpcMainEvent } from 'electron'
 
 import {
   RADIUS_AUTOMATION_CAPABILITIES,
@@ -59,11 +59,12 @@ import {
 type PendingRendererRequest = {
   reject: (error: Error) => void
   resolve: (value: unknown) => void
-  timer: ReturnType<typeof setTimeout>
   windowId: number
 }
 
+const MAX_REQUEST_LINE_BYTES = 16 * 1024 * 1024
 const pendingRendererRequests = new Map<string, PendingRendererRequest>()
+const activeSockets = new Set<Socket>()
 let server: Server | null = null
 let eventBroker: RadiusAutomationEventBroker | null = null
 let endpoint = ''
@@ -97,7 +98,12 @@ function socketEndpoint(): string {
 }
 
 function writeResponse(socket: Socket, response: RadiusAutomationResponse): void {
-  if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`)
+  if (socket.destroyed || socket.writableEnded) return
+  try {
+    socket.write(`${JSON.stringify(response)}\n`)
+  } catch {
+    // Socket closed concurrently; error/close listeners handle cleanup.
+  }
 }
 
 function automationError(code: RadiusAutomationError['code'], message: string, details?: Record<string, unknown>): RadiusAutomationError {
@@ -197,16 +203,44 @@ function routeToRenderer(window: BrowserWindow, command: RadiusAutomationCommand
   }
   const requestId = randomUUID()
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
       pendingRendererRequests.delete(requestId)
-      reject(Object.assign(new Error('Renderer command timed out'), { code: 'COMMAND_TIMEOUT' }))
+      window.off?.('closed', onWindowClosed)
+    }
+    const settleResolve = (value: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+    const settleReject = (error: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+    const onWindowClosed = () => {
+      settleReject(Object.assign(new Error('Target window closed before command completed'), { code: 'WINDOW_NOT_READY' }))
+    }
+    const timer = setTimeout(() => {
+      settleReject(Object.assign(new Error('Renderer command timed out'), { code: 'COMMAND_TIMEOUT' }))
     }, timeoutMs)
-    pendingRendererRequests.set(requestId, { reject, resolve, timer, windowId: window.id })
-    window.webContents.send(RADIUS_AUTOMATION_RENDERER_REQUEST_CHANNEL, {
-      command,
-      requestId,
-      windowId: window.id,
-    })
+    pendingRendererRequests.set(requestId, { reject: settleReject, resolve: settleResolve, windowId: window.id })
+    window.once?.('closed', onWindowClosed)
+    try {
+      window.webContents.send(RADIUS_AUTOMATION_RENDERER_REQUEST_CHANNEL, {
+        command,
+        requestId,
+        windowId: window.id,
+      })
+    } catch (error) {
+      settleReject(Object.assign(
+        error instanceof Error ? error : new Error(String(error)),
+        { code: 'WINDOW_NOT_READY' },
+      ))
+    }
   })
 }
 
@@ -434,21 +468,33 @@ async function handleRequest(socket: Socket, request: RadiusAutomationRequest): 
 }
 
 function acceptConnection(socket: Socket): void {
+  activeSockets.add(socket)
   socket.setEncoding('utf8')
   guardAutomationSocket(socket)
   let buffer = ''
   socket.on('close', () => {
+    activeSockets.delete(socket)
     eventBroker?.removeWriter(socket)
     void closeOutsideBrowserSessionsForSocket(socket)
   })
   socket.on('data', (chunk) => {
     buffer += chunk
+    if (buffer.length > MAX_REQUEST_LINE_BYTES && !buffer.includes('\n')) {
+      buffer = ''
+      writeResponse(socket, { id: 'unknown', ok: false, error: automationError('INVALID_REQUEST', 'Request line exceeds size limit') })
+      socket.destroy()
+      return
+    }
     while (true) {
       const newline = buffer.indexOf('\n')
       if (newline < 0) break
       const raw = buffer.slice(0, newline)
       buffer = buffer.slice(newline + 1)
       if (!raw) continue
+      if (raw.length > MAX_REQUEST_LINE_BYTES) {
+        writeResponse(socket, { id: 'unknown', ok: false, error: automationError('INVALID_REQUEST', 'Request line exceeds size limit') })
+        continue
+      }
       try {
         const request = JSON.parse(raw) as RadiusAutomationRequest
         void handleRequest(socket, request)
@@ -457,6 +503,19 @@ function acceptConnection(socket: Socket): void {
       }
     }
   })
+}
+
+function handleRendererResponse(event: IpcMainEvent, response: RadiusAutomationRendererResponse): void {
+  const pending = pendingRendererRequests.get(response.requestId)
+  if (!pending || event.sender.id !== BrowserWindow.fromId(pending.windowId)?.webContents.id) return
+  if (response.error) pending.reject(Object.assign(new Error(response.error.message), response.error))
+  else pending.resolve(response.value)
+}
+
+function handleRendererEvent(event: IpcMainEvent, automationEvent: RadiusAutomationEventInput): void {
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window || !isBrowserShellWindow(window.id)) return
+  eventBroker?.publishRendererEvent(encodeWindowId(window.id), automationEvent)
 }
 
 export async function startRadiusAutomationServer(
@@ -470,35 +529,36 @@ export async function startRadiusAutomationServer(
   eventBroker = new RadiusAutomationEventBroker(instanceId)
   endpoint = socketEndpoint()
   if (process.platform !== 'win32' && existsSync(endpoint)) rmSync(endpoint, { force: true })
-  server = createServer(acceptConnection)
+  const createdServer = createServer(acceptConnection)
+  server = createdServer
 
-  ipcMain.on(RADIUS_AUTOMATION_RENDERER_RESPONSE_CHANNEL, (event, response: RadiusAutomationRendererResponse) => {
-    const pending = pendingRendererRequests.get(response.requestId)
-    if (!pending || event.sender.id !== BrowserWindow.fromId(pending.windowId)?.webContents.id) return
-    clearTimeout(pending.timer)
-    pendingRendererRequests.delete(response.requestId)
-    if (response.error) pending.reject(Object.assign(new Error(response.error.message), response.error))
-    else pending.resolve(response.value)
-  })
-  ipcMain.on(RADIUS_AUTOMATION_RENDERER_EVENT_CHANNEL, (event, automationEvent: RadiusAutomationEventInput) => {
-    const window = BrowserWindow.fromWebContents(event.sender)
-    if (!window || !isBrowserShellWindow(window.id)) return
-    eventBroker?.publishRendererEvent(encodeWindowId(window.id), automationEvent)
-  })
+  ipcMain.off(RADIUS_AUTOMATION_RENDERER_RESPONSE_CHANNEL, handleRendererResponse)
+  ipcMain.on(RADIUS_AUTOMATION_RENDERER_RESPONSE_CHANNEL, handleRendererResponse)
+  ipcMain.off(RADIUS_AUTOMATION_RENDERER_EVENT_CHANNEL, handleRendererEvent)
+  ipcMain.on(RADIUS_AUTOMATION_RENDERER_EVENT_CHANNEL, handleRendererEvent)
 
   try {
     await new Promise<void>((resolve, reject) => {
-      server?.once('error', reject)
-      server?.listen(endpoint, () => resolve())
+      const onError = (error: Error) => reject(error)
+      createdServer.once('error', onError)
+      createdServer.listen(endpoint, () => {
+        createdServer.off('error', onError)
+        resolve()
+      })
     })
   } catch (error) {
     // Leave the module restartable and let the caller decide; the automation
     // server is not load-bearing for the browser window.
-    server?.close()
+    ipcMain.off(RADIUS_AUTOMATION_RENDERER_RESPONSE_CHANNEL, handleRendererResponse)
+    ipcMain.off(RADIUS_AUTOMATION_RENDERER_EVENT_CHANNEL, handleRendererEvent)
+    createdServer.close()
     server = null
     eventBroker = null
     throw error
   }
+  createdServer.on('error', (error) => {
+    console.warn('[browser-shell:automation] server error:', error instanceof Error ? error.message : String(error))
+  })
   if (process.platform !== 'win32') chmodSync(endpoint, 0o600)
 
   const descriptor: RadiusAutomationInstanceDescriptor = {
@@ -519,12 +579,17 @@ export async function startRadiusAutomationServer(
 }
 
 export function stopRadiusAutomationServer(): void {
+  ipcMain.off(RADIUS_AUTOMATION_RENDERER_RESPONSE_CHANNEL, handleRendererResponse)
+  ipcMain.off(RADIUS_AUTOMATION_RENDERER_EVENT_CHANNEL, handleRendererEvent)
   void closeAllOutsideBrowserSessions()
-  for (const pending of pendingRendererRequests.values()) {
-    clearTimeout(pending.timer)
+  for (const pending of [...pendingRendererRequests.values()]) {
     pending.reject(new Error('Radius automation server stopped'))
   }
   pendingRendererRequests.clear()
+  for (const socket of [...activeSockets]) {
+    try { socket.destroy() } catch { /* ignore */ }
+  }
+  activeSockets.clear()
   eventBroker?.clear()
   eventBroker = null
   server?.close()
