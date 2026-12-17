@@ -28,8 +28,10 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
     // meaningful only with real native focus; do not repair it with DOM focus
     // or selection commands after returning. This runs solely in the isolated
     // Tart guest, never on the user's desktop.
-    await main('e.app.focus({steal:true});w.show();w.focus();return true;')
-    await until('state scenario foreground guest window',()=>main('return w.isFocused();'))
+    result.nativeFocusWindowId=await main(`const p=e.BrowserWindow.fromId(w.getBrowserViewportPresentation().hostWindowId);
+      if(!p)throw Error('Missing native presentation owner');e.app.focus({steal:true});p.show();p.focus();return p.id;`)
+    save()
+    await until('state scenario foreground guest window',()=>main(`return e.BrowserWindow.fromId(${result.nativeFocusWindowId})?.isFocused();`))
     await until('chat seeding bridge',()=>host('Boolean(window.__browserShellBenchmark?.seedChatConversation)'))
     result.runtime = await evaluate(`(${installSyntheticRuntime.toString()})(${JSON.stringify(config)},(${installScopedRuntimeHandler.toString()}))`)
     const modules = await main(`const fs=process.mainModule.require('node:fs'),p=process.mainModule.require('node:path');
