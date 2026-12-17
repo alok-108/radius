@@ -151,6 +151,7 @@
   "e2e": [
     "test/agent-runtime/macho-architecture.test.ts",
     "test/browser-harness/live-cursor-electron.test.mjs",
+    "test/chat-streaming/browser/first-submit-motion.test.ts",
     "test/chat-streaming/worked-disclosure-layout-radius-e2e.test.mjs",
     "test/chat/chat-restoration-radius-e2e.test.mjs",
     "test/chat/chat-storage-asar.test.mjs",

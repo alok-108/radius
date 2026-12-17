@@ -33,6 +33,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
 import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, Menu, dialog, ipcMain, nativeImage, nativeTheme, screen, session, shell, webContents as webContentsModule, type IpcMainEvent, type Rectangle, type SaveDialogOptions, type WebContents } from 'electron'
+import { confirmExtensionPermissionRequest as confirmExtensionPermissionPrompt } from '@main/features/browser-extensions/permission-prompt'
 import { configureDevelopmentKeychain } from '@main/lib/development-keychain'
 import { electronClipboard } from '@main/lib/electron-clipboard'
 import { writeJsonAtomic, writeUtf8File } from '@main/lib/encoding/safe-utf8'
@@ -5845,12 +5846,6 @@ function registerExtensionWindowCreateHandlers(): void {
   }
 }
 
-function stringArrayFromUnknown(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.map((entry) => String(entry || '').trim()).filter(Boolean)
-    : []
-}
-
 function findExtensionPermissionRequestWindow(profileId: string, request: ExtensionPermissionRequest): BrowserWindow | null {
   const requestWindowId = Number(request.windowId)
   if (Number.isFinite(requestWindowId) && requestWindowId > 0) {
@@ -5876,41 +5871,17 @@ function findExtensionPermissionRequestWindow(profileId: string, request: Extens
   return profileWindowManager.getWindowForProfile(profileId) ?? null
 }
 
-async function confirmExtensionPermissionRequest(
+function confirmExtensionPermissionRequest(
   sourceWindow: BrowserWindow | null,
   request: ExtensionPermissionRequest,
 ): Promise<boolean> {
-  if (!app.isPackaged) {
-    const autoConfirm = process.env.BROWSER_SHELL_AUTO_CONFIRM_EXTENSION_PERMISSION?.trim()
-    if (autoConfirm === '1') return true
-    if (autoConfirm === '0') return false
-  }
-
-  const extensionName = String(request.extensionName || '').trim() || 'This extension'
-  const appName = getBrowserDisplayName()
-  const warnings = stringArrayFromUnknown(request.warnings)
-  const permissions = stringArrayFromUnknown(request.permissions)
-  const origins = stringArrayFromUnknown(request.origins)
-  const requestedItems = [
-    ...warnings,
-    ...permissions.map((permission) => `Use ${permission}`),
-    ...origins.map((origin) => `Read and change site data for ${origin}`),
-  ].filter(Boolean)
-  const detail = requestedItems.length > 0
-    ? `${extensionName} wants to:\n${requestedItems.map((item) => `- ${item}`).join('\n')}`
-    : `${extensionName} is requesting additional access.`
-
-  // A Space can own the requesting tab while a different window presents it.
-  const result = await dialog.showMessageBox(sourceWindow ? profileSpaceHost(sourceWindow) : undefined, {
-    type: 'question',
-    message: `Allow "${extensionName}" in ${appName}?`,
-    detail,
-    buttons: ['Allow', 'Cancel'],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true,
+  return confirmExtensionPermissionPrompt(sourceWindow, request, {
+    isPackaged: app.isPackaged,
+    env: process.env,
+    appName: getBrowserDisplayName(),
+    presentingWindow: profileSpaceHost,
+    showMessageBox: (parent, options) => parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options),
   })
-  return result.response === 0
 }
 
 function registerExtensionPermissionRequestHandlers(): void {

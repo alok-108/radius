@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import '../helpers/electron.ts'
+import type { BrowserWindow, MessageBoxOptions } from 'electron'
 import type { ExtensionInstallDialogDeps } from '../../src/main/features/browser-extensions/install-dialog.ts'
+import { confirmExtensionPermissionRequest } from '../../src/main/features/browser-extensions/permission-prompt.ts'
 
 // Dynamic, so the stand-in is in place before the module loads.
 const { showExtensionInstallDialog } = await import('../../src/main/features/browser-extensions/install-dialog.ts')
@@ -76,11 +78,26 @@ test('a missing or destroyed window is asked without a parent and without the na
   }
 })
 
-test('optional extension permission prompts attach to the window presenting the Space', () => {
-  const main = readFileSync(resolve(repoRoot, 'src/main/index.ts'), 'utf8')
-  const prompt = main.slice(
-    main.indexOf('async function confirmExtensionPermissionRequest('),
-    main.indexOf('function registerExtensionPermissionRequestHandlers('),
-  )
-  assert.match(prompt, /dialog\.showMessageBox\(\s*sourceWindow \? profileSpaceHost\(sourceWindow\) : undefined,/)
+test('optional extension permission prompts attach to the window presenting the Space', async () => {
+  const owner = { id: 'owner' } as unknown as BrowserWindow
+  const host = { id: 'space-host' } as unknown as BrowserWindow
+  const asked: Array<{ parent: unknown; message?: string; detail?: string }> = []
+  const deps = (response: number) => ({
+    isPackaged: true, env: {}, appName: 'Radius',
+    presentingWindow: (window: BrowserWindow) => (window === owner ? host : window),
+    showMessageBox: async (parent: BrowserWindow | undefined, options: MessageBoxOptions) => {
+      asked.push({ parent, message: options.message, detail: options.detail })
+      return { response }
+    },
+  })
+  const request = { extensionName: ' Dark Reader ', permissions: ['tabs'], origins: ['https://a.test/*'], warnings: [' ', 'Read history'] }
+
+  assert.equal(await confirmExtensionPermissionRequest(owner, request, deps(0)), true)
+  assert.equal(asked[0].parent, host, 'the prompt goes to the window showing the Space, not the one owning the tab')
+  assert.equal(asked[0].message, 'Allow "Dark Reader" in Radius?')
+  assert.equal(asked[0].detail, 'Dark Reader wants to:\n- Read history\n- Use tabs\n- Read and change site data for https://a.test/*')
+
+  assert.equal(await confirmExtensionPermissionRequest(null, {}, deps(1)), false)
+  assert.equal(asked[1].parent, undefined, 'with no source window the prompt has no parent')
+  assert.equal(asked[1].detail, 'This extension is requesting additional access.')
 })
