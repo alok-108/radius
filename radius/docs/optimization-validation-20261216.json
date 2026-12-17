@@ -469,6 +469,35 @@
     "storage": "Recovered headroom by removing confirmed unused generated dependencies/native outputs, inactive historical browser caches and signed old import-app extractions with recovery archives retained. Both new VM attempts completed without weakening the 8-GiB floor. Source, active apps, profiles, history/drafts, recordings and receipts preserved. Host reserve samples now also record allocated VM disk bytes.",
     "acceptance": "Not merge/release-qualified. Cold-state runtime, complete long combined workload, alternating paired comparisons, physical frames and final CI remain open."
   },
+  "latestMainQualification": {
+    "radiusMain": "62dc5d07d4fa09e8e7625cdc3fb543815f51a747",
+    "radiusMergeAndBuild": "d1e372246bfc3eac45499c1b393d3e0473c2bfaa",
+    "electronProduction": "1eac710b8142b047f5eea69380c306859e66e468",
+    "upstreamChange": "Merged WorkOS token-lifecycle fixes and nightly version bump without conflicts. Earlier runtime receipts are not relabeled.",
+    "checks": {"chatSurfacePassed": 903, "streamingPassed": 217, "upstreamAuthLifecyclePassed": 15},
+    "canonicalBuild": "passed",
+    "packageVerifier": "passed",
+    "packageReceipt": "tmp/validation-package-latest-auth-prewarm-receipt.json",
+    "asarSha256": "e311515beeb95b2d56a04348e575ac8ef9c2c433cd109164492920ab1a2c40cd",
+    "frameworkSha256": "fe6ea7093a492e118a943049f95cd07728b0d06ded6a708878e9dfc58b5e1845",
+    "chatTreeSha256": "37aba8a43a2f8b84ab06c54d8396b01f32207b28be4d7fe18a0e202dc4e7310d",
+    "nativeRegressions": "Exact 1eac710b: 13 prewarm, 12 resource diagnostics, 7 window-surface and 14 selected live-Undo cases pass (46 unique). Four formerly failing prewarm cases pass both focused and full runs, counted once. The six custom-scheme source expressions also pass separately on an exact patched preimage, not counted as native tests. Details and receipts in Electron docs/development/protected-prewarm-review-qualification.json.",
+    "runtime": "Latest-main run CzG2VQ passes 12 warm switches and two cold restores, then reproduces the intermittent third transcript hydration failure. Correct selected conversation and persistence root remain bound; all 130 durable messages, 33,042 draft characters, file card, focus and saved backwards selection survive. The third page renders no message keys. This is a real failed full cold-state gate; another passing run will not erase it.",
+    "coldTranscriptFailure": {
+      "run": "packaged-space-vm-CzG2VQ",
+      "resultSha256": "ae11dbd23bd3815ab2426432be9514444745d90b1733530f3b68e906170120f3",
+      "cleanupSha256": "3e414b5f430a40d602b06f570b88a2510ed2842e208fda8fc542bec885952338",
+      "reserveSha256": "94aa920d9268a2d3896cd2800c7c499d0c9ee750e8afecd2f9cec26c3535fa78",
+      "cleanupVerified": true,
+      "thirdSelectedConversation": "surface-state-b",
+      "thirdDurableMessageCount": 130,
+      "thirdVisibleMessageKeys": 0,
+      "thirdSavedSelection": {"anchor": 201, "head": 101},
+      "next": "Read-only failure attribution adds live session message count/IDs and context identity to distinguish host hydration from page snapshot delivery. No assertion, timeout or post-restore DOM repair changed."
+    },
+    "storage": "Additional unused compiler/SDK downloads and superseded package/extraction cleanup preserved source, Git, profiles, evidence, comparison/public-config reference packages and active apps. Final package/SDK cleanup reclaimed 4.87 GiB, allowing the unchanged 14-GiB canonical build/package guards. Native test VM cleanup verified for all three completed native runs.",
+    "limits": "No full combined/paired/frame/media/live-agent acceptance, blanket clean typecheck, new stable release or dependency publication. Radius CI Linux shard 4 was still running when inspected; Electron WFX pull-request checks remain limited by the 250-commit API. A pinned complete-history audit through 6a2c87aa found zero configured indicators across 289 commits, but does not override CI or qualify later commits."
+  },
   "currentMergedColdStateRetest": {
     "radiusProduction": "11713e0cf4c583d06ee4cc556bde7c655c116dc1",
     "electronProduction": "f3202889fd81b78c3b04996a2c2a57d06897500c",

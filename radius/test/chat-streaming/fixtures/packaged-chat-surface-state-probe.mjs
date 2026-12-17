@@ -217,8 +217,10 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
         .catch(failure=>({error:String(failure)}))
       const sameSession=coldUndo?await main(`return e.webContents.fromId(${target.pageId})?.session===globalThis.__stateFixtureSessions?.get(${JSON.stringify(target.surfaceId)});`).catch(()=>null):null
       const hostObservation=await host(`(async()=>{const h=window.__surfaceHost,s=h.store.getSnapshot(),id=${JSON.stringify(target.conversationId)},scope=${JSON.stringify(target.scope)};
-        const request=h.historyRequests?.get(id),context=h.context(scope,id);
+        const request=h.historyRequests?.get(id),context=h.context(scope,id),session=h.service.getSession(scope,id);
         return {expectedConversationId:id,expectedScope:scope,selectedConversationId:s.activeConversationIdByBrowserTabId[${target.tabId}]??null,
+          liveMessageCount:session?.state?.messages?.length??null,liveIsStreaming:session?.state?.isStreaming??null,
+          liveMessageIds:session?.state?.messages?.map(m=>m.id)??[],contextIdentity:context?.identity??null,
           openConversationIds:(s.conversationsByScopeId[scope]??[]).map(c=>c.id),historyConversationIds:(s.conversationHistoryByScopeId[scope]??[]).map(c=>c.id),
           tabExtras:s.tabExtrasById[${target.tabId}]??null,contextPersistenceRoot:context?.identity?.persistenceRootPath??null,
           durableMessageCount:request?(await window.browserShell.loadChatHistory(request)).messages.length:null};})()`)

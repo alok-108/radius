@@ -4,11 +4,11 @@
   "followUpOn": "2026-12-16",
   "currentTestBase": {
     "updatedOn": "2026-12-16",
-    "radiusMainCommit": "4bfa320b194c9bcceee356dc360f2548325e9c01",
-    "electronStableCommit": "94edb8a1338472aecf323711db83bcd5d238fcd1",
+    "radiusMainCommit": "62dc5d07d4fa09e8e7625cdc3fb543815f51a747",
+    "electronStableCommit": "aede00f8776af54068fb273a263c7daa9a95f661",
     "branches": "Radius 456 integrates main; Electron 284 integrates and targets stable now that 282 (including 283) merged.",
     "historicalEvidence": "Existing receipts retain their original source/artifact identities; they do not qualify the current-main merge or the refreshed fork branch.",
-    "runtimeGate": "Fresh exact-source builds and combined stress requalification are required before any updated performance claim. Unmerged chat-stack PRs are not part of this baseline."
+    "runtimeGate": "Canonical Radius d1e37224 and exact compiled Electron 1eac710b now pass package verification. The corrected fork passes 46 distinct selected native regressions; Radius's latest merge passes 903 chat-surface, 217 streaming and 15 auth tests. Repeated packaged cold-state, combined stress and calibrated paired-frame qualification remain required. Unmerged chat-stack PRs are not part of this baseline. See optimization-validation-20261216.json for identities and limits."
   },
   "followUp": {
     "scope": "New exact-source test evidence and PR-stack recheck only; not a completed re-audit of every historical gate below.",
@@ -22,7 +22,7 @@
     "primaryCombinedProfile": "AIWRP1 failed interaction/replay overlap after 305/421 cycles. New-source zcfnHo was stopped by the host disk guard at 183 cycles before retirement grace; see discard-load-events-combined-storage-abort.json. Neither is a pass. The primary gate is not replaced by focused checks or censored timing comparisons.",
     "longChatOnly": "chat-message-parts-long-control.json: functional subset passed; memory settlement and calibrated UX remain unqualified.",
     "independentPackagedAxes": "packaged-chat-axis-matrix.json: fixture unit-tested; runtime matrix remains open.",
-    "prStackRechecked": "Superseded by currentTestBase above: Electron 282, including 283, has merged to stable; 284 and Radius 456 remain draft. No new production release is asserted."
+    "prStackRechecked": "Electron 282, including 283, has merged to stable. Electron 284 is open, non-draft and targets stable; Radius 456 remains open draft. No new production release is asserted."
   },
   "status": "implementation-and-scoped-runtime-verified-full-acceptance-open",
   "releaseReady": false,
@@ -108,9 +108,9 @@
     { "item": "No production publication without completion and release authorization", "status": "preserved" }
   ],
   "prStack": {
-    "electron282": "Open draft against stable",
-    "electron283": "Merged into the incremental-browser-performance branch, not stable",
-    "electron284": "Open draft, currently based on browser-resource-budgets",
+    "electron282": "Merged to stable on December 16; incorporated into current test base",
+    "electron283": "Merged into the earlier performance branch and subsequently included in stable via 282",
+    "electron284": "Open non-draft against stable; four existing review threads addressed and resolved with explicitly scoped native/source evidence",
     "radius456": "Open draft; requires the paired fork APIs and a subsequently qualified published dependency"
   },
   "environmentGate": {
