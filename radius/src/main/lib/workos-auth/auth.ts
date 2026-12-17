@@ -89,9 +89,10 @@ const workOSAuthStore = new SecureJsonStore<WorkOSAuthStoreSchema>({
     // Reading the session file failed transiently — a slow, stuck, or denying
     // keychain, classically the first launch after an auto-update while macOS
     // re-verifies the bundle signature before honoring the Keychain ACL. The
-    // session is NOT lost: the file stays on disk and the next load retries
-    // the decrypt. Reported here (once per attempt) rather than per-awaiter
-    // in getSession().
+    // session is NOT lost: the file stays on disk and a later load retries
+    // the decrypt. The store calls this for the first failure of a streak
+    // only, so an install whose keychain stays unavailable reports once
+    // rather than on every retry.
     captureMainException(
       new Error(detail.kind === 'timeout'
         ? 'WorkOS auth store read timed out; keeping stored session for retry'
@@ -106,7 +107,24 @@ const workOSAuthStore = new SecureJsonStore<WorkOSAuthStoreSchema>({
       },
     )
   },
+  onReadRecovered: () => {
+    // Callers that were told "unavailable" fell back to signed-out. Nothing
+    // else tells them the saved session is readable again.
+    storeReadRecoveredListener?.()
+  },
 })
+
+let storeReadRecoveredListener: (() => void) | undefined
+
+/** Called when the saved session becomes readable after a keychain failure. */
+export function setWorkOSAuthStoreReadRecoveredListener(listener: (() => void) | undefined): void {
+  storeReadRecoveredListener = listener
+}
+
+/** True while the saved session exists but the keychain will not decrypt it. */
+export function isWorkOSAuthSavedSignInUnreadable(): boolean {
+  return workOSAuthStore.readUnavailable != null
+}
 
 let inflightRefresh: Promise<BrowserShellWorkOSAuthSession> | null = null
 
@@ -162,8 +180,30 @@ async function loadWorkOSAuthStore(): Promise<WorkOSAuthStoreSchema> {
       elapsedMs: Date.now() - startedAt,
       ...describeAuthError(error),
     })
+    if (error instanceof SecureJsonStoreTransientCryptoError) scheduleStoreReadRetry()
     throw error
   }
+}
+
+let storeReadRetryTimer: ReturnType<typeof setTimeout> | undefined
+
+// While the saved session is unreadable, read it again each time the store's
+// cool-down ends. Nothing else is guaranteed to ask: the sign-in screen asked
+// once and is now waiting, and a keychain that recovers by itself (the window
+// after an auto-update) would otherwise leave the user on that screen. The
+// store's cool-down sets the pace, so this is at most one attempt every five
+// minutes once a failure has lasted.
+function scheduleStoreReadRetry(): void {
+  if (storeReadRetryTimer) return
+  const retryAt = workOSAuthStore.readUnavailable?.retryAt
+  if (retryAt == null) return
+  storeReadRetryTimer = setTimeout(() => {
+    storeReadRetryTimer = undefined
+    // A failure reschedules through the catch above; a success reaches
+    // onReadRecovered, which tells the windows.
+    void loadWorkOSAuthStore().catch(() => {})
+  }, Math.max(0, retryAt - Date.now()) + 50)
+  storeReadRetryTimer.unref?.()
 }
 
 async function updateWorkOSAuthStore(
@@ -310,7 +350,7 @@ export async function getAccessToken(): Promise<string | null> {
   try {
     session = (await loadWorkOSAuthStore()).session
   } catch (error) {
-    if (error instanceof SecureJsonStoreTimeoutError) return null
+    if (error instanceof SecureJsonStoreTransientCryptoError) return null
     throw error
   }
   if (!session?.accessToken) return null
@@ -323,7 +363,7 @@ export async function getAccessToken(): Promise<string | null> {
     try {
       session = (await loadWorkOSAuthStore()).session
     } catch (error) {
-      if (error instanceof SecureJsonStoreTimeoutError) return null
+      if (error instanceof SecureJsonStoreTransientCryptoError) return null
       throw error
     }
     if (!session?.accessToken) return null
@@ -867,9 +907,10 @@ export async function getSession(options: { rejectIfUnavailable?: boolean } = {}
       // workos-auth:store-decrypt-blocked, reported by the store hook).
       // Answer "signed out" for THIS call only — nothing is cached or
       // cleared, so a later getSession() retries the decrypt and recovers
-      // the session without the user re-authenticating.
+      // the session without the user re-authenticating. The flag lets the
+      // sign-in screen say what happened instead of asking for credentials.
       authDebug('session:get', { authenticated: false, storeReadTransientFailure: true })
-      return toPublicSession(null)
+      return { ...toPublicSession(null), savedSignInUnreadable: true }
     }
     throw error
   }

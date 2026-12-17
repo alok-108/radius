@@ -546,6 +546,7 @@ import {
 import {
   WORKOS_AUTH_CHANGED_EVENT,
   WORKOS_AUTH_GET_SESSION_CHANNEL,
+  WORKOS_AUTH_RESTART_TO_RECOVER_CHANNEL,
   WORKOS_AUTH_OPEN_LEGAL_DOCUMENT_CHANNEL,
   WORKOS_AUTH_PASSWORD_SIGN_IN_CHANNEL,
   WORKOS_AUTH_PASSWORD_SIGN_UP_CHANNEL,
@@ -2654,6 +2655,10 @@ export const browserShell = {
     },
     signOut: () => {
       return ipcRenderer.invoke(WORKOS_AUTH_SIGN_OUT_CHANNEL) as Promise<BrowserShellWorkOSAuthActionResult>
+    },
+    /** Restart Radius so macOS hands back the keychain key. False if main declined. */
+    restartToRecover: () => {
+      return ipcRenderer.invoke(WORKOS_AUTH_RESTART_TO_RECOVER_CHANNEL) as Promise<boolean>
     },
     onChanged: (callback: (session: BrowserShellWorkOSAuthSession) => void) => {
       const handler = (_event: IpcRendererEvent, session: BrowserShellWorkOSAuthSession) => {
