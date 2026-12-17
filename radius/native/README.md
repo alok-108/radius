@@ -22,7 +22,7 @@ diff. The native build remains the semantic check, especially for
 Do not replace it with Electron `app.getFileIcon`: the macOS implementation groups
 by content type and can return identical generic icons for every `.app` bundle.
 The standard build discovers this addon and packaging includes its `.node` file.
-Run `pnpm build:native:addons && pnpm test:application-icons` to check the IPC path
+Run `pnpm build:native:addons && pnpm test test/chat/application-icon` to check the IPC path
 and real native artwork using temporary red/blue application-bundle fixtures.
 
 ## Testing a local Electron lane

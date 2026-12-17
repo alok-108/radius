@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 
 const timingsUrl = new URL('../../test/ci-timings.json', import.meta.url)
 
-/** Seconds per item for one stage ('linux', 'macos' or 'e2e'); {} when unknown. */
+/** Seconds per item for one stage ('unit' or 'e2e'); {} when unknown. */
 export function stageTimings(stage) {
   try {
     return JSON.parse(readFileSync(timingsUrl, 'utf8'))[stage] ?? {}

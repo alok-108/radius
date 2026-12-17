@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Runs the macOS end-to-end test files (test/macos-only.json "e2e": files no
-// suite script lists). They launch Radius or Electron, so they run only on
-// macOS. RADIUS_TEST_SHARD=i/n runs shard i of n, balanced by the seconds
+// Runs the end-to-end lane (test/macos-only.json "e2e"; see TESTING.md). These
+// files launch Radius or Electron, so they run only on macOS, and by hand: no
+// CI job launches the built app yet. RADIUS_TEST_SHARD=i/n runs shard i of n, balanced by the seconds
 // test/ci-timings.json records for each file. RADIUS_TEST_TIMINGS_FILE=<path>
 // records this run's seconds per file there for later inspection.
 

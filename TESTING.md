@@ -22,27 +22,30 @@ Write no test for what the type checker or a lint rule already guarantees.
 | --- | --- | --- | --- |
 | **Unit** (the default) | Imports product code and calls it | The [Electron stand-in](#seams), fakes passed as arguments | Linux, every pull request |
 | **Contract** | Proves both sides of a process boundary agree | One declared schema or type that both sides are generated from or checked against | Linux, every pull request |
-| **Component** | Renders chat UI and asserts on the DOM | Vitest and jsdom, under `test/chat-surface` | Linux, every pull request |
-| **End to end** | Launches real Electron or the built app | Native addons, the window server | macOS only |
+| **Component** | Renders UI and asserts on the DOM | Vitest and jsdom | Linux, every pull request |
+| **macOS** | Needs the real Electron binary, a native addon or a macOS tool | The pinned fork binary, compiled addons | macOS, every pull request |
+| **End to end** | Launches the built app | The built app, the window server | macOS, by hand for now |
 
-Prefer the lowest kind that can catch the bug. An end-to-end test is for a flow that cannot be checked any lower, and each one is listed under `e2e` in [`radius/test/macos-only.json`](./radius/test/macos-only.json).
+Prefer the lowest kind that can catch the bug. A macOS or end-to-end test is for what cannot be checked any lower, and each one is listed in [`radius/test/macos-only.json`](./radius/test/macos-only.json).
 
 The runner follows from the imports: a file that imports `vitest` is a Vitest test; every other test file uses `node:test`.
 
 ## Never assert on source text
 
-A test must not read a product source file and match its text. Such a test passes while the behavior is broken and fails when someone renames a variable, and it was the cause of most past mass test breakage here. **Checked**: a new test that does this fails the inventory check. The 286 existing ones are listed under `sourceText` in [`radius/test/inventory.json`](./radius/test/inventory.json), and that list may only shrink.
+A test must not read a product source file and match its text. Such a test passes while the behavior is broken and fails when someone renames a variable, and it was the cause of most past mass test breakage here. **Checked**: a new test that does this fails the inventory check. The ones that remain are listed under `sourceText` in [`radius/test/inventory.json`](./radius/test/inventory.json), and that list may only shrink.
 
 | You want to prove | Do this instead |
 | --- | --- |
 | A function or IPC handler behaves correctly | Import it and call it. If it cannot be imported or called, add a [seam](#seams). |
-| A forbidden API or pattern never appears | Add an ESLint rule. It covers every file, not only the one the test named. |
+| A forbidden import or pattern never appears | Add a ban to [`radius/architecture-bans.mjs`](./radius/architecture-bans.mjs). It becomes an ESLint rule, reported in the editor and by `pnpm lint:eslint`. |
 | Two files agree on a channel or a payload shape | Declare the shape once and generate or type-check both sides, as `protocol-schema.json` and `defineInternalPage` do. |
 | A component has the right markup or style | Render it in a Vitest test and assert on the DOM. |
 | Native (Swift, Objective-C++) code behaves correctly | Test it in the native package, or through an end-to-end test of the built app. |
-| The Electron fork provides an API | Check for the API on the real binary in a macOS test. Tests of the fork's C++ belong in the fork. |
+| The Electron fork provides an API | Nothing: [`electron-fork-api-electron.test.ts`](./radius/test/dev/electron-fork-api-electron.test.ts) already asks the pinned binary for every main-process method its typings declare. Tests of the fork's C++ belong in the fork. |
 
 Reading a fixture, a generated file or a build output and checking its contents is fine: that is output, not source.
+
+**A ban is a lint rule, with proof.** Each entry in `architecture-bans.mjs` names the files it covers, an import or a syntax pattern, the message to show, and a small example of the forbidden code. `test/dev/architecture-bans.test.mjs` lints every example and fails if its rule stays silent, so a ban cannot quietly stop matching.
 
 ## Seams
 
@@ -79,46 +82,49 @@ const response = await invoke(PROJECT_SETTINGS_GET_CHANNEL, { projectPath: '/rep
 
 ## Where tests run
 
-A test file is any file under `radius/test`, `radius/src` or `radius/scripts` whose name ends in `.test.` and a JavaScript or TypeScript extension. **Checked**: every test file is collected by a lane, in the lane that matches its runner, and each lane's CI step still exists in the workflow. A test file that no lane collects passes vacuously, so the check fails until it is added to a suite.
+Test files are discovered, never listed. A test file is any file in the repository whose name ends in `.test.` and a JavaScript or TypeScript extension, and it runs as soon as it exists: there is no suite list to add it to. Each file belongs to exactly one lane, decided in this order:
 
-| Lane | Collects | CI job |
-| --- | --- | --- |
-| `linux` | Suites in [`run-test-suites.mjs`](./radius/scripts/run-test-suites.mjs), minus the files in `macos-only.json` | Radius Tests (Linux), four shards |
-| `vitest` | The include list in `test/chat-surface/vitest.config.mjs` | Chat Surface Tests (Vitest) |
-| `macos-build` | A short list of files and suites named in the workflow | Build & Unit Tests (macOS) |
-| `macos` | Suite files listed under `files` in `macos-only.json` | None yet; [#569](https://github.com/sandbox-technologies/radius/pull/569) adds it |
-| `macos-e2e` | Files listed under `e2e` in `macos-only.json` | None; `pnpm test:macos-e2e` by hand |
+| Lane | A file is in it when | Started by | CI job |
+| --- | --- | --- | --- |
+| `vitest` | It imports `vitest` | `pnpm test:chat-surface` | Chat Surface Tests (Vitest) |
+| `e2e` | It is listed under `e2e` in [`radius/test/macos-only.json`](./radius/test/macos-only.json): it needs the built app | `pnpm test:macos-e2e` | None yet; run by hand |
+| `macos` | It is listed under `files` there: it launches the Electron fork, loads a native addon or uses a macOS tool | `pnpm test --lane macos` | Radius Tests (macOS) |
+| `rampart`, `manual` | It is named by that lane's `include` in [`radius/test/inventory.json`](./radius/test/inventory.json), which also says why no CI job can run it | By hand | None |
+| `unit` | Everything else | `pnpm test --lane unit` | Radius Tests (Linux), four shards |
 
-Lanes are declared in [`radius/test/inventory.json`](./radius/test/inventory.json). The rules for including and excluding a test:
+`pnpm test` runs the `unit` lane, plus `macos` on a Mac. Give it a directory name or a path to narrow the run: `pnpm test settings`, `pnpm test test/tabs/tab-order.test.ts`, `pnpm test packages/chat-ui`. A name that matches nothing is an error, not an empty passing run. `pnpm test --changed` runs only the tests the import graph selects for your changes.
 
-- **To add a test**, put the file where a suite's glob finds it, or add it to a suite script in `radius/package.json`. Run `pnpm check:test-inventory` to confirm a lane picked it up.
-- **A test leaves the Linux lane only by joining a macOS one.** List it in `macos-only.json` under `files` when it needs macOS (a native addon, AppKit), or under `e2e` when it launches the app.
-- **Nothing else is excluded.** The only test files outside every lane are the ones listed under `uncollected` in `inventory.json`, each group with its reason. That list may only shrink: an entry for a file that is now collected, or gone, fails the check until it is removed.
-- **A broken test is fixed or deleted**, not left out of a suite. To skip one for a short time, use `test.skip` with a linked issue in the same line.
+The rules for including and excluding a test:
 
-`pnpm check:test-inventory` prints the current counts; `--files` lists every test file with its runner and lanes.
+- **To add a test, create the file.** Nothing else. `pnpm check:test-inventory --files` shows the lane it landed in.
+- **A test leaves the `unit` lane only by joining a macOS one**, by being listed in `macos-only.json`. **Checked**: a test that skips itself off macOS but is not listed there fails the inventory check, because the Linux job would pass it without running it.
+- **Nothing is excluded.** There is no list of tests that run nowhere. A lane without a CI job says so in [`radius/test/inventory.json`](./radius/test/inventory.json), with the reason.
+- **A file that runs no test fails CI.** If every test in a file is skipped, the job fails, because a skipped file looks covered and is not. A test that cannot run in a lane moves to the lane that can run it.
+- **A test never touches your real data.** The runner gives every test process a throwaway home directory and `RADIUS_HOME`, so code that writes under `~/.radius` writes somewhere that is deleted afterwards. A test still creates its own temporary directory for what it needs.
+- **A broken test is fixed or deleted**, not parked. For a known bug that is not yours to fix now, mark the one test `{ todo: '<issue link>' }`: it keeps running, does not fail the job, and reports when the bug is gone.
+
+**Checked** by `pnpm check:test-inventory`: every lane that claims a CI job still has its step in the workflow, and every entry in the two checked-in lists names a file that exists.
+
+Each run prints, per file, what passed and failed and which files ran no test at all (every test skipped), and in CI writes the same to the job summary.
 
 ## Which tests a change runs
 
-CI runs every lane on every pull request today. `pnpm test:plan` shows what a change-based run would select, so the rule can be compared with full runs before any job depends on it:
+CI runs every lane on every pull request. The import graph is used two ways without skipping anything in CI: `pnpm test --changed` runs the selected tests locally, and the Linux job reports on every pull request what the graph would have selected and whether any failing test fell outside it. The selection rule:
 
 1. A change to documentation only selects nothing.
 2. A change to the lockfile, a `package.json`, a `tsconfig`, a workflow, `test/helpers`, `test/lib`, the test runner scripts or the build configuration selects everything.
 3. Otherwise a test is selected when a changed file is one of its inputs: a file it imports, directly or through other imports (path aliases and workspace packages included), or a repository file it names by a literal path.
-4. A test whose inputs cannot be read from its code always runs: it starts a process, reads build output, or builds a file path at run time. Many source-text tests are in this group, which is one more reason to convert them.
+4. A test whose inputs cannot be read from its code always runs: it starts a process, reads build output, or builds a file path at run time.
 5. A changed file that no test names, outside `src`, `test` and `native`, selects everything.
 
-The rule may select too much; it must never select too little. Replayed over the last 150 commits on `main`, it ran everything for 60 and a median of 276 of 1,075 Linux-lane files for the other 90. Of 162 past commits that changed one test together with a few source files, the selection would have run the test in 159; in the other three the test does not import the files that changed with it.
+The rule may select too much; it must never select too little. A "SELECTION MISS" line in a CI run is a failing test the rule would have skipped: fix the rule before trusting it further. CI may start skipping by this rule only after a sustained period with no misses.
 
 ## Current debt
 
-As of this change, 1,546 test files exist and 1,105 run in CI. The rest are named in `inventory.json`:
+What is not yet as this document says. Each number comes from `pnpm check:test-inventory`, and each may only go down.
 
-| Group | Files | Way out |
-| --- | --- | --- |
-| In no suite, passed when run alone | 259 | Add to a suite, or delete if it fails the bar above |
-| In no suite, failed when run alone | 36 | Fix or delete |
-| macOS suite files with no CI job | 37 | [#569](https://github.com/sandbox-technologies/radius/pull/569) |
-| End-to-end files run by hand | 75 | A macOS job that launches the app |
-| Other files outside every lane | 38 | See each group's reason in `inventory.json` |
-| Tests that assert on source text | 286 | Convert with a seam, replace with a lint rule, or delete |
+- **67 test files still assert on source text.** They are listed under `sourceText` in [`radius/test/inventory.json`](./radius/test/inventory.json). 62 of them read `radius/src/main/index.ts`, a file of nearly 10,000 lines whose handlers are written inline and cannot be imported; they convert when those handlers move into feature modules that take their collaborators as an argument. The other five run logic cut out of closures inside `use-contentview-runtime.ts`, `tabs-bar.tsx` and the tab tear-out handlers.
+- **88 end-to-end files run in no CI job.** They launch the built app. Run them with `pnpm test:macos-e2e`.
+- **28 files are run by hand** (the `manual` lane), each for the reason in its header. Five of them are switched on by an environment variable and currently fail when switched on: [#649](https://github.com/sandbox-technologies/radius/issues/649).
+- **Two known bugs are tracked as `todo` tests**: [#641](https://github.com/sandbox-technologies/radius/issues/641) and [#642](https://github.com/sandbox-technologies/radius/issues/642).
+- **Type errors do not fail CI.** `tsc` reports about 200 across the two projects.

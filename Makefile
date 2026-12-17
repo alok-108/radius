@@ -31,7 +31,7 @@ test:
 	cd radius && pnpm test
 
 test-oss:
-	cd radius && pnpm test:oss && pnpm test:observability
+	cd radius && pnpm test test/oss observability
 
 docs:
 	pnpm docs:dev

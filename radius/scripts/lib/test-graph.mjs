@@ -40,8 +40,7 @@ function workspacePackages(repoRoot) {
   return packages
 }
 
-export function createGraph({ radiusRoot, paths = {} }) {
-  const repoRoot = resolve(radiusRoot, '..')
+export function createGraph({ radiusRoot, repoRoot = resolve(radiusRoot, '..'), paths = {} }) {
   const EXTERNAL = Symbol('external')
   const aliases = Object.entries(paths).map(([pattern, [target]]) => ({
     prefix: pattern.replace(/\*$/, ''), wildcard: pattern.endsWith('*'), target: target.replace(/\*$/, ''),
@@ -99,7 +98,7 @@ export function createGraph({ radiusRoot, paths = {} }) {
         }
       }
     }
-    const testSide = /^(?:test|scripts)\//.test(relative(radiusRoot, file).split('\\').join('/'))
+    const testSide = /^(?:radius\/(?:test|scripts)\/|\.github\/|packages\/[\w-]+\/(?:test|scripts)\/)|\/__tests__\//.test(relative(repoRoot, file).split('\\').join('/'))
     const node = {
       imports, reads, unresolved,
       usesBuildOutput: testSide && BUILD_OUTPUT.test(source),
@@ -111,9 +110,9 @@ export function createGraph({ radiusRoot, paths = {} }) {
     return node
   }
 
-  /** Every repository file a test can be affected by, and whether that list is complete. */
+  /** Every repository file a test (named relative to the repository) can be affected by, and whether that list is complete. */
   function inputsOf(testFile) {
-    const absolute = resolve(radiusRoot, testFile)
+    const absolute = resolve(repoRoot, testFile)
     const inputs = new Set([absolute])
     const reasons = new Set()
     const queue = [absolute]
@@ -143,7 +142,7 @@ export const FULL_SUITE = [
   /^pnpm-lock\.yaml$/, /^pnpm-workspace\.yaml$/, /(^|\/)package\.json$/, /(^|\/)tsconfig[\w.-]*\.json$/,
   /^\.github\/(?:workflows|actions)\//, /^turbo\.json$/, /^patches\//,
   /^radius\/test\/(?:helpers|lib)\//, /^radius\/test\/(?:inventory|macos-only|ci-timings)\.json$/,
-  /^radius\/scripts\/(?:run-test-suites|run-macos-e2e)\.mjs$/, /^radius\/scripts\/lib\//,
+  /^radius\/scripts\/(?:run-tests|run-macos-e2e)\.mjs$/, /^radius\/scripts\/lib\//,
   /^radius\/electron\.vite\.config\.ts$/, /^radius\/build\//,
 ]
 // Changes only to these select no test.

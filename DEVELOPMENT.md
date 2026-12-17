@@ -67,18 +67,19 @@ Run the following commands **inside that desktop package**. The first four examp
 
 | Goal | Command |
 | --- | --- |
-| One Node/TypeScript test file | `pnpm exec tsx --tsconfig tsconfig.test.json --test test/oss/default-off.test.ts` |
-| One named suite | `pnpm test:observability` |
+| One test file | `pnpm test test/oss/default-off.test.ts` |
+| One test directory | `pnpm test observability` |
+| The tests your change affects | `pnpm test --changed` |
 | One chat component test file | `pnpm test:chat-surface ime-composition-keys` |
-| All configured chat-surface Vitest tests | `pnpm test:chat-surface` |
+| All Vitest component tests | `pnpm test:chat-surface` |
 | Bundle main, preload and renderer without launching the app | `pnpm exec electron-vite build` |
 | Broad desktop coverage on macOS | `pnpm build:app`, then `pnpm test` and `pnpm test:chat-surface` |
 
-**Writing tests.** [TESTING.md](./TESTING.md) says what counts as a test, how to make code testable without reading its source, and which CI lane runs each file. After adding a test file, run `pnpm check:test-inventory` to confirm a suite collects it.
+**Writing tests.** [TESTING.md](./TESTING.md) says what counts as a test, how to make code testable without reading its source, and which lane runs each file. A new test file needs no registration: it runs as soon as it exists.
 
-**Suite coverage.** `pnpm test` ensures Electron is installed and runs the [registered suites](./radius/scripts/run-test-suites.mjs). Chat-surface Vitest runs separately. Check [package scripts](./radius/package.json) for additional feature-specific suites. A direct suite command can still launch Electron or require compiled addons.
+**What `pnpm test` runs.** It ensures Electron is installed, then runs every test file in the `unit` lane, and on a Mac the `macos` lane too. Those files launch the Electron fork or load compiled native addons. `pnpm test --lane unit` runs only the files that need neither, which is what the Linux CI job runs. Vitest component tests and end-to-end tests have their own commands; [TESTING.md](./TESTING.md#where-tests-run) lists every lane.
 
-**Platform coverage.** [macos-only.json](./radius/test/macos-only.json) lists tests that use the Electron fork, native modules or macOS tools. To run just the portable portion of a mixed suite, use `RADIUS_TEST_SCOPE=portable node scripts/run-test-suites.mjs dev-launch`. Use `macos` instead to select the listed files on a prepared Mac. The scope applies through the runner. Skipped files remain unverified. For Linux workspace preparation, see the [CI workflow](./.github/workflows/ci.yml).
+**Platform coverage.** [macos-only.json](./radius/test/macos-only.json) lists the tests that use the Electron fork, native modules or macOS tools. The Linux job never runs them; the macOS job does. For Linux workspace preparation, see the [CI workflow](./.github/workflows/ci.yml).
 
 **Interactive coverage.** Component tests can check rendered text and event handlers. They cannot confirm real macOS input, native focus, clipboard contents or window behavior. For those, run `pnpm dev`, repeat the original action and check a related case. Record the observed results in the [PR verification section](./CONTRIBUTING.md#before-opening-a-pr).
 

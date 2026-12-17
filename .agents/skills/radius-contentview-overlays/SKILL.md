@@ -134,7 +134,7 @@ Run focused checks appropriate to the touched files:
 ```sh
 cd radius && pnpm lint:native --changed
 cd radius && pnpm build:native:addons
-cd radius && pnpm test:worktrees
+cd radius && pnpm test worktrees
 git diff --check
 ```
 

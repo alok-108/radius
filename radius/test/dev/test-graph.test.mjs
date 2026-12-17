@@ -29,7 +29,7 @@ function repository(t) {
     writeFileSync(join(repoRoot, path), content)
   }
   const graph = createGraph({ radiusRoot: join(repoRoot, 'radius'), paths: { '@main/*': ['src/main/*'] } })
-  const names = ['test/unit/imports.test.ts', 'test/unit/reads.test.ts', 'test/unit/spawns.test.ts']
+  const names = ['radius/test/unit/imports.test.ts', 'radius/test/unit/reads.test.ts', 'radius/test/unit/spawns.test.ts']
   return Object.fromEntries(names.map(name => [name, graph.inputsOf(name)]))
 }
 
@@ -37,24 +37,24 @@ const select = (tests, ...changed) => {
   const plan = selectTests(changed, tests)
   return plan.mode === 'full' ? 'full' : plan.selected.sort()
 }
-const ALWAYS = 'test/unit/spawns.test.ts'
+const ALWAYS = 'radius/test/unit/spawns.test.ts'
 
 test('a test owns its import closure, through path aliases and workspace packages', (t) => {
   const tests = repository(t)
-  assert.deepEqual(tests['test/unit/imports.test.ts'].inputs.sort(), [
+  assert.deepEqual(tests['radius/test/unit/imports.test.ts'].inputs.sort(), [
     'packages/kit/src/extra.ts', 'radius/src/main/a.ts', 'radius/src/main/b.ts', 'radius/test/unit/imports.test.ts',
   ])
-  assert.deepEqual(tests['test/unit/imports.test.ts'].opaque, [])
+  assert.deepEqual(tests['radius/test/unit/imports.test.ts'].opaque, [])
   // A change two imports away, and one in a workspace package, both select it.
-  assert.deepEqual(select(tests, 'radius/src/main/b.ts'), ['test/unit/imports.test.ts', ALWAYS])
-  assert.deepEqual(select(tests, 'packages/kit/src/extra.ts'), ['test/unit/imports.test.ts', ALWAYS])
+  assert.deepEqual(select(tests, 'radius/src/main/b.ts'), ['radius/test/unit/imports.test.ts', ALWAYS])
+  assert.deepEqual(select(tests, 'packages/kit/src/extra.ts'), ['radius/test/unit/imports.test.ts', ALWAYS])
   // The package's other entry point is not an input.
   assert.deepEqual(select(tests, 'packages/kit/src/index.ts'), [ALWAYS])
 })
 
 test('a file a test reads by a literal path is its input', (t) => {
   const tests = repository(t)
-  assert.deepEqual(select(tests, 'radius/src/shared/data.json'), ['test/unit/reads.test.ts', ALWAYS])
+  assert.deepEqual(select(tests, 'radius/src/shared/data.json'), ['radius/test/unit/reads.test.ts', ALWAYS])
 })
 
 test('a test whose inputs cannot be read statically always runs', (t) => {

@@ -343,7 +343,7 @@ From `radius/`:
 
 ```sh
 pnpm build:native:addons
-pnpm test:native-shell
+pnpm check:native-shell-protocol && pnpm test native-shell
 RADIUS_ELECTRON_EXEC_PATH=/absolute/path/to/Electron pnpm test:native-downloads-popover-virtual-display
 RADIUS_ELECTRON_EXEC_PATH=/absolute/path/to/Electron pnpm test:native-password-save-prompt-virtual-display
 RADIUS_ELECTRON_EXEC_PATH=/absolute/path/to/Electron pnpm test:native-chooser-dialog-virtual-display

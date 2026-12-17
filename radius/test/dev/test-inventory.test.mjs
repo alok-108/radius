@@ -1,103 +1,125 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
 import test from 'node:test'
 
-import { buildInventory, loadContext } from '../../scripts/lib/test-inventory.mjs'
+import { buildInventory, frameworkOf, groupOf, runnerOf } from '../../scripts/lib/test-inventory.mjs'
 
-const NODE_TEST = "import test from 'node:test'\ntest('works', () => {})\n"
-const VITEST_TEST = "import { it } from 'vitest'\nit('works', () => {})\n"
-const WORKFLOW = 'env:\n  RADIUS_TEST_SCOPE: portable\nrun: node scripts/run-test-suites.mjs\nrun: vitest --config test/ui/vitest.config.mjs\n'
+// A small repository described in memory: sources by path, the two checked-in
+// lists, and the workflow text.
+const NODE_TEST = "import test from 'node:test'\ntest('x', () => {})\n"
+const WORKFLOW = 'run: node scripts/run-tests.mjs --lane unit\nrun: vitest --config test/chat-surface/vitest.config.mjs\nrun: node scripts/run-tests.mjs --lane macos\n'
 
-// A small repository shaped like Radius: one suite, one Vitest config, one
-// macOS-only file, and the inventory that describes them.
-function repository(t, { files = {}, inventory = {}, workflow = WORKFLOW } = {}) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'test-inventory-'))
-  t.after(() => rmSync(repoRoot, { recursive: true, force: true }))
-  const all = {
-    'radius/package.json': JSON.stringify({ scripts: { 'test:unit': 'node --test test/unit/*.test.mjs' } }),
-    'radius/scripts/run-test-suites.mjs': "export const SUITES = [\n  'unit',\n]\n",
-    'radius/test/macos-only.json': JSON.stringify({ files: ['test/unit/mac.test.mjs'], e2e: [] }),
-    'radius/test/ui/vitest.config.mjs': "export default { test: { include: ['radius/test/ui/button.test.tsx'] } }\n",
-    'radius/test/unit/a.test.mjs': NODE_TEST,
-    'radius/test/unit/mac.test.mjs': NODE_TEST,
-    'radius/test/ui/button.test.tsx': VITEST_TEST,
-    '.github/workflows/ci.yml': workflow,
-    ...files,
-  }
-  all['radius/test/inventory.json'] = JSON.stringify({
-    lanes: {
-      linux: { kind: 'suites', scope: 'portable', workflow: '.github/workflows/ci.yml', mirrors: ['RADIUS_TEST_SCOPE: portable', 'run: node scripts/run-test-suites.mjs'] },
-      vitest: { kind: 'vitest', config: 'test/ui/vitest.config.mjs', workflow: '.github/workflows/ci.yml', mirrors: ['vitest --config test/ui/vitest.config.mjs'] },
-      macos: { kind: 'suites', scope: 'macos', manual: 'no macOS job yet' },
+function inventory({ sources, macos = [], e2e = [], sourceText = [], workflow = WORKFLOW, lanes } = {}) {
+  const manifest = {
+    lanes: lanes ?? {
+      unit: { workflow: 'ci.yml', mirrors: ['node scripts/run-tests.mjs --lane unit'] },
+      vitest: { workflow: 'ci.yml', mirrors: ['vitest --config test/chat-surface/vitest.config.mjs'] },
+      macos: { workflow: 'ci.yml', mirrors: ['node scripts/run-tests.mjs --lane macos'] },
+      e2e: { manual: 'run by hand' },
+      rampart: { include: ['radius/test/rampart/'], manual: 'on demand' },
     },
-    uncollected: [],
-    sourceText: { files: [] },
-    ...inventory,
-  })
-  for (const [path, content] of Object.entries(all)) {
-    mkdirSync(dirname(join(repoRoot, path)), { recursive: true })
-    writeFileSync(join(repoRoot, path), content)
+    sourceText,
+    macos: new Set(macos),
+    e2e: new Set(e2e),
   }
-  const radiusRoot = join(repoRoot, 'radius')
-  // The temporary repository is not a git checkout, so name its test files.
-  const testFiles = Object.keys(all).filter(path => /^radius\/.*\.test\.[cm]?[jt]sx?$/.test(path)).map(path => path.slice('radius/'.length)).sort()
-  return buildInventory(loadContext(radiusRoot), { files: testFiles })
+  return buildInventory('/repo', { files: Object.keys(sources).sort(), manifest, readSource: file => sources[file], readWorkflow: () => workflow })
 }
+const lanesOf = result => Object.fromEntries(result.rows.map(row => [row.file, row.lane]))
+const kinds = result => result.problems.map(problem => problem.kind)
 
-const messages = result => result.problems.map(problem => `${problem.kind}: ${problem.message}`)
-
-test('a collected repository passes, and a manual lane counts as collected but not as CI', (t) => {
-  const result = repository(t)
-  assert.deepEqual(messages(result), [])
-  const byFile = Object.fromEntries(result.rows.map(row => [row.file, row]))
-  assert.deepEqual(byFile['test/unit/a.test.mjs'].lanes, ['linux'])
-  assert.equal(byFile['test/unit/mac.test.mjs'].inCi, false)
-  assert.deepEqual(byFile['test/ui/button.test.tsx'].lanes, ['vitest'])
-})
-
-test('a test file no lane collects fails, until a suite picks it up', (t) => {
-  const orphan = repository(t, { files: { 'radius/test/other/lost.test.mjs': NODE_TEST } })
-  assert.deepEqual(messages(orphan), ['uncollected: test/other/lost.test.mjs is collected by no lane, so nothing runs it'])
-
-  const baselined = repository(t, {
-    files: { 'radius/test/other/lost.test.mjs': NODE_TEST },
-    inventory: { uncollected: [{ reason: 'predates the check', files: ['test/other/lost.test.mjs'] }] },
-  })
-  assert.deepEqual(messages(baselined), [])
-})
-
-test('baselines only shrink: an entry for a file that is collected, fixed or gone fails', (t) => {
-  const result = repository(t, {
-    inventory: {
-      uncollected: [{ reason: 'old', files: ['test/unit/a.test.mjs', 'test/unit/deleted.test.mjs'] }],
-      sourceText: { files: ['test/unit/a.test.mjs'] },
+test('a new test file is collected by its lane with nothing to register', () => {
+  const result = inventory({
+    sources: {
+      'radius/test/tabs/a.test.ts': NODE_TEST,
+      'radius/src/main/b.test.ts': NODE_TEST,
+      'packages/chat-ui/src/__tests__/c.test.tsx': "import { expect, test } from 'vitest'\n",
+      '.github/scripts/d.test.mjs': NODE_TEST,
+      'radius/test/tabs/e-electron.test.mjs': NODE_TEST,
+      'radius/test/tabs/f-radius-e2e.test.mjs': NODE_TEST,
+      'radius/test/rampart/g.test.ts': NODE_TEST,
     },
+    macos: ['radius/test/tabs/e-electron.test.mjs', 'radius/test/tabs/f-radius-e2e.test.mjs'],
+    e2e: ['radius/test/tabs/f-radius-e2e.test.mjs'],
   })
-  assert.deepEqual(messages(result).sort(), [
-    'stale: test/unit/a.test.mjs is collected by lane "linux" now; remove it from the uncollected baseline',
-    'stale: test/unit/a.test.mjs no longer asserts on source text (or is gone); remove it from the sourceText baseline',
-    'stale: test/unit/deleted.test.mjs is in the uncollected baseline but no longer exists; remove the entry',
-  ])
+  assert.deepEqual(result.problems, [])
+  assert.deepEqual(lanesOf(result), {
+    '.github/scripts/d.test.mjs': 'unit',
+    'packages/chat-ui/src/__tests__/c.test.tsx': 'vitest',
+    'radius/src/main/b.test.ts': 'unit',
+    'radius/test/rampart/g.test.ts': 'rampart',
+    'radius/test/tabs/a.test.ts': 'unit',
+    'radius/test/tabs/e-electron.test.mjs': 'macos',
+    'radius/test/tabs/f-radius-e2e.test.mjs': 'e2e',
+  })
+  // A manual lane is collected but does not count as running in CI.
+  assert.deepEqual(result.rows.filter(row => !row.inCi).map(row => row.lane).sort(), ['e2e', 'rampart'])
 })
 
-test('a file must sit in the lane of the runner it imports', (t) => {
-  const result = repository(t, { files: { 'radius/test/unit/widget.test.mjs': VITEST_TEST } })
-  assert.deepEqual(messages(result), ['framework: test/unit/widget.test.mjs imports vitest but lane "linux" runs it with node --test'])
+test('the runner follows from the file: vitest by import, tsx for TypeScript, node otherwise', () => {
+  assert.equal(runnerOf('a.test.ts', NODE_TEST), 'tsx')
+  assert.equal(runnerOf('a.test.mjs', NODE_TEST), 'node')
+  assert.equal(runnerOf('a.test.mjs', "import { x } from '../../src/main/x.ts'\n"), 'tsx')
+  assert.equal(runnerOf('a.test.mjs', "const { x } = await import('@shared/x')\n"), 'tsx')
+  assert.equal(runnerOf('a.test.tsx', "import { test } from 'vitest'\n"), 'vitest')
+  // The word inside a fixture string is not an import.
+  assert.equal(frameworkOf("const fixture = \"import { test } from 'vitest'\"\n"), 'node')
 })
 
-test('a lane whose workflow step is gone fails, so a dropped CI job cannot go unnoticed', (t) => {
-  const result = repository(t, { workflow: 'run: vitest --config test/ui/vitest.config.mjs\n' })
-  assert.deepEqual(messages(result), [
-    'lane: .github/workflows/ci.yml no longer contains `RADIUS_TEST_SCOPE: portable`, so lane "linux" does not run in CI',
-    'lane: .github/workflows/ci.yml no longer contains `run: node scripts/run-test-suites.mjs`, so lane "linux" does not run in CI',
-  ])
+test('files are grouped by test directory, or by package', () => {
+  assert.equal(groupOf('radius/test/settings/a.test.ts'), 'radius/test/settings')
+  assert.equal(groupOf('radius/test/settings/deep/a.test.ts'), 'radius/test/settings')
+  assert.equal(groupOf('radius/src/main/features/x/a.test.ts'), 'radius/src')
+  assert.equal(groupOf('packages/chat-ui/src/__tests__/a.test.tsx'), 'packages/chat-ui')
+  assert.equal(groupOf('.github/scripts/a.test.mjs'), '.github/scripts')
 })
 
-test('a new test that asserts on product source text fails; importing the code does not', (t) => {
-  const grep = "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { readFileSync } from 'node:fs'\nconst source = readFileSync('src/main/index.ts', 'utf8')\ntest('wired', () => assert.match(source, /registerTabs\\(/))\n"
-  const behavior = "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { readFileSync } from 'node:fs'\nimport { parse } from '../../src/main/lib/parse.ts'\ntest('parses', () => assert.match(parse(readFileSync('test/fixtures/in.txt', 'utf8')), /ok/))\n"
-  const result = repository(t, { files: { 'radius/test/unit/grep.test.mjs': grep, 'radius/test/unit/behavior.test.mjs': behavior } })
-  assert.deepEqual(messages(result), ['source-text: test/unit/grep.test.mjs asserts on product source text; test the behavior instead (TESTING.md, "Never assert on source text")'])
+test('a lane whose CI step is gone fails, so a dropped job cannot go unnoticed', () => {
+  const result = inventory({ sources: { 'radius/test/tabs/a.test.ts': NODE_TEST }, workflow: WORKFLOW.replace('--lane macos', '--lane mac') })
+  assert.deepEqual(kinds(result), ['lane'])
+  assert.match(result.problems[0].message, /lane "macos" does not run in CI/)
+})
+
+test('a lane with files but no declaration fails', () => {
+  const result = inventory({
+    sources: { 'radius/test/tabs/a.test.ts': NODE_TEST },
+    lanes: { vitest: { manual: 'x' }, macos: { manual: 'x' }, e2e: { manual: 'x' } },
+  })
+  assert.deepEqual(kinds(result), ['lane'])
+  assert.match(result.problems[0].message, /lane "unit" has test files but no entry/)
+})
+
+test('a test that skips itself off macOS must be in the macOS lane', () => {
+  // Assembled so that this file does not itself look like a test that skips off macOS.
+  const source = `import test from 'node:test'\ntest('native', { skip: process.platform ${'!=='} 'darwin' }, () => {})\n`
+  const file = 'radius/test/tabs/native.test.ts'
+  assert.deepEqual(kinds(inventory({ sources: { [file]: source } })), ['platform'])
+  assert.deepEqual(kinds(inventory({ sources: { [file]: source }, macos: [file] })), [])
+})
+
+test('the checked-in lists must match the files that exist', () => {
+  const result = inventory({
+    sources: { 'radius/test/tabs/a.test.ts': NODE_TEST },
+    macos: ['radius/test/tabs/gone.test.ts'],
+    sourceText: ['radius/test/tabs/a.test.ts'],
+  })
+  assert.deepEqual(kinds(result).sort(), ['stale', 'stale'])
+})
+
+test('a new test that asserts on product source text fails; importing the code does not', () => {
+  const grep = "import assert from 'node:assert/strict'\nimport { readFileSync } from 'node:fs'\nconst source = readFileSync('src/main/thing.ts', 'utf8')\nassert.match(source, /registerThing\\(/)\n"
+  const behavior = "import assert from 'node:assert/strict'\nimport { readFileSync } from 'node:fs'\nimport { thing } from '../../src/main/thing.ts'\nassert.equal(thing(readFileSync('test/fixtures/in.txt', 'utf8')), 1)\n"
+  const result = inventory({ sources: { 'radius/test/tabs/grep.test.ts': grep, 'radius/test/tabs/behavior.test.ts': behavior } })
+  assert.deepEqual(result.problems.map(problem => [problem.kind, problem.file]), [['source-text', 'radius/test/tabs/grep.test.ts']])
+  // Listed in the shrink-only baseline, the same file is tolerated.
+  assert.deepEqual(inventory({ sources: { 'radius/test/tabs/grep.test.ts': grep }, sourceText: ['radius/test/tabs/grep.test.ts'] }).problems, [])
+})
+
+test('a file removed between the listing and the read is left out, not a crash', () => {
+  const gone = Object.assign(new Error('no such file'), { code: 'ENOENT' })
+  const result = buildInventory('/repo', {
+    files: ['radius/test/a/kept.test.mjs', 'radius/test/a/removed.test.mjs'],
+    manifest: { lanes: { unit: { workflow: 'ci.yml', mirrors: ['node scripts/run-tests.mjs --lane unit'] } }, sourceText: [], macos: new Set(), e2e: new Set() },
+    readSource: (file) => { if (file.includes('removed')) throw gone; return NODE_TEST },
+    readWorkflow: () => WORKFLOW,
+  })
+  assert.deepEqual(result.rows.map(row => row.file), ['radius/test/a/kept.test.mjs'])
 })

@@ -1,36 +1,46 @@
 #!/usr/bin/env node
-// Fails when a Radius test file is collected by no CI lane, when a lane is no
-// longer wired to its workflow, or when a new test asserts on source text.
-// Prints the inventory on every run, so the files that run in no CI job stay
-// visible. See TESTING.md and scripts/lib/test-inventory.mjs.
+// Prints the test inventory and fails when it is unsound: a lane with no CI
+// step, a test that skips itself in the only job that runs it, a stale entry
+// in a checked-in list, or a new test that asserts on source text. See
+// TESTING.md and scripts/lib/test-inventory.mjs.
 //
 //   node scripts/check-test-inventory.mjs           check (CI)
 //   node scripts/check-test-inventory.mjs --json    the full inventory as JSON
-//   node scripts/check-test-inventory.mjs --files   one line per file: lanes, runner
+//   node scripts/check-test-inventory.mjs --files   one line per file: lane, runner
+//   node scripts/check-test-inventory.mjs --source-text <file>...
+//                                                    which of these files still assert on source text
 
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-import { buildInventory, loadContext, summarize } from './lib/test-inventory.mjs'
+import { assertsOnSourceText, buildInventory, summarize } from './lib/test-inventory.mjs'
 
-const radiusRoot = fileURLToPath(new URL('..', import.meta.url))
-const result = buildInventory(loadContext(radiusRoot))
+if (process.argv[2] === '--source-text') {
+  const files = process.argv.slice(3).filter(file => existsSync(file))
+  const still = files.filter(file => assertsOnSourceText(readFileSync(file, 'utf8')))
+  for (const file of still) console.log(file)
+  console.error(`${still.length} of ${files.length} file${files.length === 1 ? '' : 's'} assert on source text`)
+  process.exit(still.length ? 1 : 0)
+}
+
+const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+const result = buildInventory(repoRoot)
 const args = new Set(process.argv.slice(2))
 
 if (args.has('--json')) {
-  console.log(JSON.stringify({ files: result.rows, problems: result.problems }, null, 2))
+  console.log(JSON.stringify({ files: result.rows, lanes: result.lanes, problems: result.problems }, null, 2))
 } else if (args.has('--files')) {
-  for (const row of result.rows) console.log(`${row.inCi ? 'ci   ' : 'no-ci'}\t${row.framework}\t${row.lanes.join(',') || '-'}\t${row.file}`)
+  for (const row of result.rows) console.log(`${row.inCi ? 'ci   ' : 'no-ci'}\t${row.lane}\t${row.runner}\t${row.file}`)
 } else {
   console.log(summarize(result))
 }
 
 if (result.problems.length) {
   const fixes = {
-    uncollected: 'Add the file to a suite in package.json that scripts/run-test-suites.mjs runs (or to the Vitest include list if it imports vitest).',
-    framework: 'Move the file to the lane that matches the runner it imports.',
+    lane: 'Restore the workflow step, or update the lane in radius/test/inventory.json to match what CI runs.',
+    platform: 'A test that needs macOS belongs to the macOS lane.',
     'source-text': 'Import the code and assert on what it does. If a rule about how code is written is really needed, make it a lint rule.',
-    stale: 'Delete the entry from test/inventory.json. Baselines only shrink.',
-    lane: 'Restore the workflow step, or update the lane in test/inventory.json to match what CI runs.',
+    stale: 'Remove the entry. These lists must match the files that exist.',
   }
   console.error(`\n${result.problems.length} test inventory problem${result.problems.length === 1 ? '' : 's'}:`)
   for (const kind of Object.keys(fixes)) {

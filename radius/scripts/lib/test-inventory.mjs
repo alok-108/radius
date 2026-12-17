@@ -1,30 +1,41 @@
-// The Radius test inventory: every test file, the runner it is written for,
-// and the CI lane that collects it. scripts/check-test-inventory.mjs fails
-// when a test file is collected by no lane, because such a file passes
-// vacuously: nothing runs it, so nothing can fail. See TESTING.md.
+// The test inventory: every test file in the repository, the runner it is
+// written for and the lane that runs it. Nothing lists test files by hand:
+// scripts/run-tests.mjs runs what this module discovers, so a new test file
+// is collected the moment it exists. See TESTING.md.
 //
-// Lanes and the two shrink-only baselines live in test/inventory.json.
+// The few facts that cannot be read from a file live in two checked-in lists:
+// test/macos-only.json (files that need macOS, and end-to-end files) and
+// test/inventory.json (which CI step runs each lane).
 
 import { execFileSync } from 'node:child_process'
-import { globSync, readFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 export const TEST_FILE = /\.test\.[cm]?[jt]sx?$/
 
-/** Every test file under radius/, tracked or new, relative to radius/. */
-export function listTestFiles(radiusRoot) {
-  const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'test', 'src', 'scripts'], {
-    cwd: radiusRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+/** Every test file in the repository, tracked or new, relative to its root. */
+export function listTestFiles(repoRoot) {
+  const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
   })
-  return out.split('\0').filter(file => TEST_FILE.test(file)).sort()
+  // A file deleted but not yet staged is still in the index.
+  return [...new Set(out.split('\0'))].filter(file => TEST_FILE.test(file) && existsSync(join(repoRoot, file))).sort()
 }
 
 /**
- * The runner a test file is written for, read from what it imports. Only an
- * import statement counts, not the word inside a fixture string.
+ * The framework a test file is written for, read from what it imports. Only
+ * an import statement counts, not the word inside a fixture string.
  */
 export function frameworkOf(source) {
   return /^\s*import\s[^'"\n]*?\bfrom\s+['"]vitest['"]|^\s*(?:const|let|var)\s[^\n]*=\s*require\(\s*['"]vitest['"]\s*\)/m.test(source) ? 'vitest' : 'node'
+}
+
+const TYPESCRIPT_IMPORT = /\b(?:from\s+|import\(\s*|require\(\s*)['"](?:[^'"\n]+\.[cm]?tsx?|@(?:main|preload|renderer|shared)\/[^'"\n]*)['"]/
+
+/** How a file is started: Vitest, plain Node, or tsx when it or its imports are TypeScript. */
+export function runnerOf(file, source) {
+  if (frameworkOf(source) === 'vitest') return 'vitest'
+  return /\.[cm]?tsx?$/.test(file) || TYPESCRIPT_IMPORT.test(source) ? 'tsx' : 'node'
 }
 
 const withoutImports = source => source.replace(/^.*\b(?:from\s+['"][^'"\n]+['"]|import\(\s*['"][^'"\n]+['"]\s*\)|require\(\s*['"][^'"\n]+['"]\s*\)).*$/gm, '')
@@ -36,8 +47,7 @@ const TEXT_ASSERTION = /\bassert\.(?:match|doesNotMatch)\(|\.includes\(|\.toMatc
 /**
  * True when a test asserts on product source text (reads a file under src/,
  * native/ or a package's src/ and matches it) instead of running the code.
- * A heuristic: it decides only whether a file belongs in the shrink-only
- * `sourceText` baseline.
+ * A heuristic, used to refuse new tests of that kind.
  */
 export function assertsOnSourceText(source) {
   if (SOURCE_HELPER.test(source)) return true
@@ -45,177 +55,135 @@ export function assertsOnSourceText(source) {
   return READS_FILE.test(body) && PRODUCT_PATH.test(body) && TEXT_ASSERTION.test(body)
 }
 
-const SCRIPT_PATH = /(?:^|[\s"'=])((?:test|src|scripts)\/[^\s&|;"']+)/g
-const SCRIPT_CALL = /\bpnpm\s+(?:run\s+)?((?:test|check)[\w:-]*)/g
-
-/** The test files a package.json script runs, following the scripts it calls. */
-export function scriptTestFiles(name, scripts, radiusRoot, seen = new Set()) {
-  const files = new Set()
-  if (seen.has(name) || typeof scripts[name] !== 'string') return files
-  seen.add(name)
-  const command = scripts[name]
-  for (const [, called] of command.matchAll(SCRIPT_CALL)) {
-    for (const file of scriptTestFiles(called, scripts, radiusRoot, seen)) files.add(file)
+/** The directory of the nearest package.json: the directory a test file runs in. */
+export function packageRootOf(file, repoRoot) {
+  for (let dir = dirname(file); dir !== '.'; dir = dirname(dir)) {
+    if (existsSync(join(repoRoot, dir, 'package.json'))) return dir
   }
-  for (const [, pattern] of command.matchAll(SCRIPT_PATH)) {
-    for (const file of expand([pattern], radiusRoot)) files.add(file)
-  }
-  return files
-}
-
-function expand(patterns, cwd) {
-  return patterns.flatMap(pattern => globSync(pattern, { cwd })).map(file => file.split('\\').join('/')).filter(file => TEST_FILE.test(file))
-}
-
-/** The suite names scripts/run-test-suites.mjs runs by default. */
-export function defaultSuites(radiusRoot) {
-  const source = readFileSync(join(radiusRoot, 'scripts/run-test-suites.mjs'), 'utf8')
-  const list = /export const SUITES = \[([\s\S]*?)\]/.exec(source)
-  if (!list) throw new Error('scripts/run-test-suites.mjs no longer declares `export const SUITES = [...]`')
-  return [...list[1].matchAll(/'([^']+)'/g)].map(match => match[1])
-}
-
-/** The radius/ test files a Vitest config includes (its paths are relative to the repository root). */
-export function vitestConfigFiles(configPath, radiusRoot) {
-  const source = readFileSync(join(radiusRoot, configPath), 'utf8')
-  const repoRoot = resolve(radiusRoot, '..')
-  const patterns = [...source.matchAll(/['"]([^'"\n]+\.test\.[cm]?[jt]sx?)['"]/g)].map(match => match[1])
-  return expand(patterns, repoRoot)
-    .map(file => relative(radiusRoot, join(repoRoot, file)).split('\\').join('/'))
-    .filter(file => !file.startsWith('..'))
+  return '.'
 }
 
 /**
- * The files each lane collects. Lane kinds:
- * - suites: the default suites, split by scope (portable skips the
- *   macOS-only files, macos runs only them), minus `excludeSuites`.
- * - vitest: the files a Vitest config includes.
- * - files: explicit globs and package.json scripts a workflow step names.
- * - manifest: a list in test/macos-only.json.
+ * The group a file is run and timed with: its directory under test/ for a
+ * Radius test (radius/test/settings), otherwise its package (packages/chat-ui).
  */
-export function laneFiles(lane, context) {
-  const { radiusRoot, scripts, suites, macosOnly } = context
-  if (lane.kind === 'suites') {
-    const excluded = new Set(lane.excludeSuites ?? [])
-    const files = new Set()
-    for (const suite of suites) {
-      if (excluded.has(suite)) continue
-      for (const file of scriptTestFiles(`test:${suite}`, scripts, radiusRoot)) files.add(file)
-    }
-    const needsMacos = new Set(macosOnly.files)
-    return [...files].filter(file => (lane.scope === 'macos' ? needsMacos.has(file) : !needsMacos.has(file)))
-  }
-  if (lane.kind === 'vitest') return vitestConfigFiles(lane.config, radiusRoot)
-  if (lane.kind === 'files') {
-    const files = new Set(expand(lane.include ?? [], radiusRoot))
-    for (const script of lane.scripts ?? []) {
-      for (const file of scriptTestFiles(script, scripts, radiusRoot)) files.add(file)
-    }
-    return [...files]
-  }
-  if (lane.kind === 'manifest') return [...(macosOnly[lane.key] ?? [])]
-  throw new Error(`unknown lane kind: ${lane.kind}`)
+export function groupOf(file) {
+  const parts = file.split('/')
+  if (parts[0] === 'radius' && parts[1] === 'test' && parts.length > 3) return parts.slice(0, 3).join('/')
+  return parts.slice(0, Math.min(2, parts.length - 1)).join('/') || '.'
 }
 
-export function loadContext(radiusRoot) {
-  const read = path => JSON.parse(readFileSync(join(radiusRoot, path), 'utf8'))
+/** test/inventory.json and test/macos-only.json, with every path relative to the repository. */
+export function loadManifest(repoRoot) {
+  const read = path => JSON.parse(readFileSync(join(repoRoot, path), 'utf8'))
+  const inventory = read('radius/test/inventory.json')
+  const macosOnly = read('radius/test/macos-only.json')
+  // Entries are relative to radius/; a package's file is named from the repository root.
+  const inRadius = files => files.map(file => (file.startsWith('packages/') ? file : `radius/${file}`))
   return {
-    radiusRoot,
-    scripts: read('package.json').scripts,
-    suites: defaultSuites(radiusRoot),
-    macosOnly: read('test/macos-only.json'),
-    inventory: read('test/inventory.json'),
+    lanes: inventory.lanes,
+    sourceText: inventory.sourceText?.files ?? [],
+    macos: new Set(inRadius(macosOnly.files)),
+    e2e: new Set(inRadius(macosOnly.e2e)),
   }
 }
 
-const baselineFiles = groups => new Map((groups ?? []).flatMap(group => group.files.map(file => [file, group.reason])))
+/**
+ * The lane that runs a file. In order: Vitest files; end-to-end files;
+ * macOS-only files; a lane that claims the file's directory in
+ * test/inventory.json (`include`); everything else is `unit`.
+ */
+export function laneOf(file, framework, manifest) {
+  if (framework === 'vitest') return 'vitest'
+  if (manifest.e2e.has(file)) return 'e2e'
+  if (manifest.macos.has(file)) return 'macos'
+  for (const [name, lane] of Object.entries(manifest.lanes)) {
+    if (lane.include?.some(prefix => file.startsWith(prefix))) return name
+  }
+  return 'unit'
+}
+
+// A node:test file that skips itself off macOS, or without the Electron
+// binary, passes in the Linux job without running. It must be listed as
+// macOS-only so the macOS job runs it.
+const SELF_SKIPS = /\belectronBinarySkipReason\b|\bskip:\s*process\.platform\s*!==\s*['"]darwin['"]/
 
 /**
- * Builds the inventory and the problems that fail the check.
- * `readSource(file)` and `readWorkflow(path)` are injectable for tests.
+ * Every test file with its framework, runner, lane and group, and the
+ * problems scripts/check-test-inventory.mjs fails on.
  */
-export function buildInventory(context, {
-  files = listTestFiles(context.radiusRoot),
-  readSource = file => readFileSync(join(context.radiusRoot, file), 'utf8'),
-  readWorkflow = path => readFileSync(resolve(context.radiusRoot, '..', path), 'utf8'),
+export function buildInventory(repoRoot, {
+  files: listed = listTestFiles(repoRoot),
+  manifest = loadManifest(repoRoot),
+  readSource = file => readFileSync(join(repoRoot, file), 'utf8'),
+  readWorkflow = path => (existsSync(join(repoRoot, path)) ? readFileSync(join(repoRoot, path), 'utf8') : null),
 } = {}) {
-  const { inventory } = context
   const problems = []
-  const lanes = Object.entries(inventory.lanes).map(([name, lane]) => ({ name, ...lane, files: laneFiles(lane, context).sort() }))
-  const known = new Set(files)
-
-  // A lane that claims a CI job must still be wired to it: each mirror is a
-  // literal the workflow has to contain. A lane with `manual` runs in no job,
-  // and says why.
-  for (const lane of lanes) {
-    if (lane.manual) continue
-    if (!lane.workflow || !lane.mirrors?.length) {
-      problems.push({ kind: 'lane', lane: lane.name, message: `lane "${lane.name}" needs a workflow and mirrors, or a "manual" reason` })
-      continue
-    }
-    const workflow = readWorkflow(lane.workflow)
-    for (const mirror of lane.mirrors) {
-      if (!workflow.includes(mirror)) {
-        problems.push({ kind: 'lane', lane: lane.name, message: `${lane.workflow} no longer contains \`${mirror}\`, so lane "${lane.name}" does not run in CI` })
-      }
+  const baseline = new Set(manifest.sourceText)
+  // A test that writes temporary test files can remove one between the
+  // listing and this read; a file that is gone is not part of the inventory.
+  const sources = new Map()
+  for (const file of listed) {
+    try {
+      sources.set(file, readSource(file))
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
     }
   }
-
-  const collectedBy = new Map()
-  for (const lane of lanes) {
-    for (const file of lane.files) {
-      if (!known.has(file)) continue
-      collectedBy.set(file, [...(collectedBy.get(file) ?? []), lane.name])
-    }
-  }
-  const laneByName = new Map(lanes.map(lane => [lane.name, lane]))
-  const runsInCi = file => (collectedBy.get(file) ?? []).some(name => !laneByName.get(name).manual)
-
-  const uncollected = baselineFiles(inventory.uncollected)
-  const sourceText = new Set(inventory.sourceText?.files ?? [])
-  const rows = []
-  for (const file of files) {
-    const source = readSource(file)
+  const files = [...sources.keys()]
+  const rows = files.map((file) => {
+    const source = sources.get(file)
     const framework = frameworkOf(source)
-    const laneNames = collectedBy.get(file) ?? []
-    rows.push({ file, framework, lanes: laneNames, inCi: runsInCi(file), sourceText: assertsOnSourceText(source) })
-
-    if (!laneNames.length && !uncollected.has(file)) {
-      problems.push({ kind: 'uncollected', file, message: `${file} is collected by no lane, so nothing runs it` })
-    }
-    for (const name of laneNames) {
-      const expects = laneByName.get(name).kind === 'vitest' ? 'vitest' : 'node'
-      if (expects !== framework) {
-        problems.push({ kind: 'framework', file, message: `${file} imports ${framework === 'vitest' ? 'vitest' : 'node:test'} but lane "${name}" runs it with ${expects === 'vitest' ? 'Vitest' : 'node --test'}` })
-      }
-    }
-    if (assertsOnSourceText(source) && !sourceText.has(file)) {
+    const lane = laneOf(file, framework, manifest)
+    const sourceText = assertsOnSourceText(source)
+    if (sourceText && !baseline.has(file)) {
       problems.push({ kind: 'source-text', file, message: `${file} asserts on product source text; test the behavior instead (TESTING.md, "Never assert on source text")` })
     }
+    if (lane === 'unit' && SELF_SKIPS.test(source)) {
+      problems.push({ kind: 'platform', file, message: `${file} skips itself off macOS, so the Linux job passes it without running it; list it in radius/test/macos-only.json` })
+    }
+    return { file, framework, runner: runnerOf(file, source), lane, group: groupOf(file), sourceText }
+  })
+
+  const known = new Set(files)
+  const isSourceText = new Set(rows.filter(row => row.sourceText).map(row => row.file))
+  for (const file of manifest.sourceText) {
+    if (!isSourceText.has(file)) problems.push({ kind: 'stale', file, message: `${file} no longer asserts on source text (or is gone); remove it from sourceText in radius/test/inventory.json` })
+  }
+  for (const [list, entries] of [['files', manifest.macos], ['e2e', manifest.e2e]]) {
+    for (const file of entries) {
+      if (!known.has(file)) problems.push({ kind: 'stale', file, message: `${file} is listed under "${list}" in radius/test/macos-only.json but does not exist` })
+    }
   }
 
-  // Both baselines only shrink: an entry that no longer applies must go.
-  for (const file of uncollected.keys()) {
-    if (!known.has(file)) problems.push({ kind: 'stale', file, message: `${file} is in the uncollected baseline but no longer exists; remove the entry` })
-    else if (collectedBy.has(file)) problems.push({ kind: 'stale', file, message: `${file} is collected by lane "${collectedBy.get(file)[0]}" now; remove it from the uncollected baseline` })
+  const lanes = Object.entries(manifest.lanes).map(([name, lane]) => {
+    const inCi = !lane.manual
+    if (inCi) {
+      const workflow = lane.workflow ? readWorkflow(lane.workflow) : null
+      if (workflow === null || !lane.mirrors?.length) {
+        problems.push({ kind: 'lane', message: `lane "${name}" names no CI step (workflow and mirrors) and is not marked manual` })
+      } else {
+        for (const mirror of lane.mirrors) {
+          if (!workflow.includes(mirror)) problems.push({ kind: 'lane', message: `${lane.workflow} no longer contains \`${mirror}\`, so lane "${name}" does not run in CI` })
+        }
+      }
+    }
+    return { name, inCi, manual: lane.manual ?? null, files: rows.filter(row => row.lane === name).length }
+  })
+  for (const lane of new Set(rows.map(row => row.lane))) {
+    if (!manifest.lanes[lane]) problems.push({ kind: 'lane', message: `lane "${lane}" has test files but no entry in radius/test/inventory.json` })
   }
-  const flagged = new Set(rows.filter(row => row.sourceText).map(row => row.file))
-  for (const file of sourceText) {
-    if (!flagged.has(file)) problems.push({ kind: 'stale', file, message: `${file} no longer asserts on source text (or is gone); remove it from the sourceText baseline` })
-  }
-
-  return { rows, lanes, problems, uncollected, sourceText }
+  const ciLanes = new Set(lanes.filter(lane => lane.inCi).map(lane => lane.name))
+  for (const row of rows) row.inCi = ciLanes.has(row.lane)
+  return { rows, lanes, problems }
 }
 
-export function summarize({ rows, lanes, uncollected, sourceText }) {
-  const lines = [`Radius test inventory: ${rows.length} test files`]
-  const inCi = rows.filter(row => row.inCi).length
-  lines.push(`  run in CI            ${String(inCi).padStart(5)}`)
+export function summarize({ rows, lanes }) {
+  const lines = [`Test inventory: ${rows.length} test files, ${rows.filter(row => row.inCi).length} run in CI`]
   for (const lane of lanes) {
-    const count = rows.filter(row => row.lanes.includes(lane.name)).length
-    lines.push(`    ${lane.name.padEnd(18)} ${String(count).padStart(5)}${lane.manual ? `  NOT IN CI: ${lane.manual}` : ''}`)
+    lines.push(`  ${lane.name.padEnd(10)}${String(lane.files).padStart(6)}${lane.inCi ? '' : `  NOT IN CI: ${lane.manual}`}`)
   }
-  lines.push(`  run nowhere          ${String(rows.length - inCi).padStart(5)}  (${uncollected.size} in the uncollected baseline, the rest in lanes with no CI job)`)
-  lines.push(`  assert on source text ${String(sourceText.size).padStart(4)}  (baseline; shrink-only)`)
+  const sourceText = rows.filter(row => row.sourceText).length
+  if (sourceText) lines.push(`  assert on source text: ${sourceText} (listed in radius/test/inventory.json; the list may only shrink)`)
   return lines.join('\n')
 }
