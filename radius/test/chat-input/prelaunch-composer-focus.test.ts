@@ -12,6 +12,53 @@ assert.ok(start >= 0 && end > start)
 const handoffSource = chatSource.slice(start, chatSource.indexOf('])', end) + 2)
   .replaceAll(' as BrowserShellRichEditorHandle | null', '')
 
+const focusSource = readFileSync(new URL('../../src/renderer/internal-pages/chat/use-chat-focus.ts', import.meta.url), 'utf8')
+const inputFocusStart = focusSource.indexOf('  const restorePageInputFocus = usePageInputFocus(')
+const inputFocusEnd = focusSource.indexOf('\n  const focusComposerFromShortcut', inputFocusStart)
+assert.ok(inputFocusStart >= 0 && inputFocusEnd > inputFocusStart)
+function captureDefaultFocus(controller: PageFocusController, focus: () => boolean) {
+  let restore!: () => void
+  vm.runInNewContext(focusSource.slice(inputFocusStart, inputFocusEnd), {
+    usePageInputFocus: (options: { focusDefault: () => void }) => { restore = options.focusDefault },
+    focusChatInput: focus, pageFocus: controller,
+    omnibarFocusLeaseRef: { current: { isActive: () => false } },
+    pendingChatInputFocusRef: { current: false }, cancelTerminalFocus() {},
+  })
+  return restore
+}
+
+test('native focus arriving before a cold chat editor mounts is delivered at editor readiness', () => {
+  const controller = new PageFocusController(() => true)
+  let mounted = false, focused = 0
+  const focus = () => { if (!mounted) return false; focused++; return true }
+  captureDefaultFocus(controller, focus)()
+  mounted = true
+  controller.bind(focus)
+  controller.flush()
+  assert.equal(focused, 1)
+})
+
+for (const superseding of ['address-bar', 'browser-chrome', 'pointer', 'blur'] as const) {
+  test(`cold editor readiness cannot override newer ${superseding} ownership`, () => {
+    let documentFocused = true, mounted = false, focused = 0
+    const controller = new PageFocusController(() => documentFocused)
+    const focus = () => { if (!mounted || !controller.canFocus()) return false; focused++; return true }
+    const restore = captureDefaultFocus(controller, focus)
+    restore()
+    if (superseding === 'pointer') controller.cancelPending()
+    else if (superseding === 'blur') documentFocused = false
+    else controller.update({ requestId: 1, targetTabId: 42, target: superseding })
+    mounted = true
+    controller.bind(focus)
+    controller.flush()
+    assert.equal(focused, 0)
+    if (superseding === 'address-bar' || superseding === 'browser-chrome') {
+      restore()
+      assert.equal(focused, 0, 'default restoration must not manufacture a new explicit composer intent')
+    }
+  })
+}
+
 function prepareHandoff(snapshot: PrelaunchComposerSnapshot | null, controller: PageFocusController, composing = false, leaseActive = false, savedSelection = false) {
   let focusCalls = 0
   let nativeFocusCalls = 0

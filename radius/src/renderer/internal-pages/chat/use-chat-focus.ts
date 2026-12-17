@@ -91,7 +91,13 @@ export function useChatFocus({ chatId, surfaceId }: { chatId: string | null; sur
   const closeMenuRef = useLatestValue(closeMenu)
   const focusChatInputRef = useLatestValue(focusChatInput)
   const restorePageInputFocus = usePageInputFocus({
-    focusDefault: focusChatInput,
+    focusDefault: () => {
+      // Cold Undo can grant native focus before the editor mounts. Retain the
+      // authorized request in the existing readiness controller; a direct
+      // focusChatInput call would fail once and lose it. Unlike Cmd+E, this
+      // default restoration must not override newer chrome/omnibar ownership.
+      if (pageFocus.canFocus()) pageFocus.requestInitialComposerFocus()
+    },
     isBlocked: () => omnibarFocusLeaseRef.current.isActive(),
     cancelPendingFocus: () => {
       pendingChatInputFocusRef.current = false

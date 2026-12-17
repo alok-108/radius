@@ -387,7 +387,54 @@
       "outcome": "Fixture targeted the hidden native-model BrowserWindow, not its visible viewport presentation owner; foreground precondition timed out. Corrected to the same hostWindowId lookup used by existing native visual tests. Not a product acceptance failure."
     },
     "policy": "Separate small surface/conversation metadata. No full draft serialization per caret change, no full-history scan per scroll, no independent competing scroll loop, no selection-forced focus; new input cancels pending selection restoration and user scroll cancels cold anchor restoration.",
-    "next": "Complete the actual-foreground packaged run on the rebuilt source, preserving all original exact-state assertions. No full cold-state acceptance yet."
+    "foregroundSelectionFixtureAttempt": {
+      "run": "packaged-space-vm-1gisJJ",
+      "resultSha256": "2b31f725b99d5632303a397e1b01955964894eae9c650d3490d71b06ef039ed3",
+      "cleanupSha256": "db69a57abfd9326d90b1d47f2a1f0248bd7234a49916df89c62c06472ac8d453",
+      "cleanupVerified": true,
+      "outcome": "Low-level tab creation bypassed the application's focus policy. Setup failed on the second surface before warm or cold acceptance. Fixture cc9289e455a577670488b48ba145a6cd9e4840aa uses the main-owned select command and requires document.hasFocus(). No extra select/focus repair after Undo."
+    },
+    "foregroundColdUndoBeforeFocusFix": {
+      "run": "packaged-space-vm-jesGov",
+      "resultSha256": "b36847e9cdd93a82f41ddb4a95a76afae8585947ad52bbc7bbf5ea30935641fb",
+      "cleanupSha256": "df39668d874f03db2bf4c5891b8125704ce143b5b8f441b92cfb96af62ed5dea",
+      "cleanupVerified": true,
+      "warmSwitchesPassed": 12,
+      "exactReplayStreams": 2,
+      "replayTicks": 1200,
+      "outcome": "Real product failure: after normal close and pressure-driven cold Undo, document.hasFocus() never becomes true. Native restore commits membership/selection but does not request the application's viewport-ready focus handoff."
+    },
+    "nativeUndoFocusFix": {
+      "implementationCommit": "e504965a2f09495037b1fdd2aa3f261f04fe7d57",
+      "policy": "Complete successful tab/group restore uses the existing main-owned selection-focus handoff before asynchronous ledger consumption, fenced by authorization and current active restored tab. Partial restores never focus. Focus failure reports without making a committed restore replayable.",
+      "nativeUndoTests": { "passed": 43, "failed": 0 },
+      "adjacentFocusAndUndoTests": { "passed": 95, "failed": 0 },
+      "scopedLint": "passed",
+      "nodeTypecheck": "Not green: 206 lines of diagnostics outside the new focus handoff and native Undo service. Build success is not a full typecheck pass.",
+      "canonicalBuildAndCompletePackageVerifier": "passed",
+      "packageReceipt": "tmp/validation-package-cold-undo-focus-receipt.json",
+      "electronCommit": "a5b0d5947e4a4539fa1cc5b9494863351c040527",
+      "foregroundRetest": {
+        "run": "packaged-space-vm-ZTBtgr",
+        "resultSha256": "af039dc87216367befe091e89244b401a587587bb49c347e753d84804be70196",
+        "cleanupSha256": "4e27c74223eb85cc52326590168652c8591282b9b3bf4cf37d5dfa0d82f67315",
+        "cleanupVerified": true,
+        "fixtureAndElectronHashesMatchBefore": true,
+        "warmSwitchesPassed": 12,
+        "exactReplayStreams": 2,
+        "replayTicks": 1200,
+        "outcome": "Native page focus restored; exact draft, attachment bytes and historical anchor/offset preserved. First cold selection still absent: editorFocused false despite documentFocused true. Main focus handoff fixed one real gap, but not complete cold-state acceptance.",
+        "diagnosis": "PageInputFocus can request default focus before the editor mounts. Direct focusChatInput returns false without retaining a readiness request. Route fallback through the existing PageFocusController, preserving newer chrome/omnibar intent and pointer cancellation. Regression fails before the fix; 52 adjacent focus/readiness tests pass after."
+      },
+      "firstPackagedAttempt": {
+        "run": "packaged-space-vm-KHAijI",
+        "resultSha256": "13ac3e57dd65686b63a782675d2e0d7a3d745dda755e3ef130c0580cb8a4c7bc",
+        "cleanupSha256": "3be030b801c29fc289b8b506f58666ff024f39456032c3e609626ecad38d0129",
+        "cleanupVerified": true,
+        "outcome": "Aborted before workload startup: host free space dropped below the unchanged 8-GiB safety reserve. Zero workload samples; no product pass/fail inference."
+      }
+    },
+    "next": "Complete the actual-foreground packaged run on the rebuilt focus-fix source, preserving all original exact-state assertions. No full cold-state acceptance yet."
   },
   "limitations": [
     "Previous 15-minute candidate-only results do not prove a whole-app speedup or establish whether stress failures are regressions.",
