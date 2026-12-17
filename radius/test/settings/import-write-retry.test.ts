@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import '../helpers/electron.ts'
+import { app } from '../helpers/electron.ts'
 import { ImportProgress } from '../../src/main/features/settings/import-data/progress'
 import type { ImportBatch } from '../../src/main/features/settings/import-data/models'
 import type { SettingsImportRuntimeDeps } from '../../src/main/features/settings/import-data/runtime'
@@ -268,6 +268,39 @@ test('refused cookies are a terminal partial result; an unfinished save can be r
   assert.match(retry.warnings.join(' '), /Try again/)
   const unreadable = { cookies: { async get() { throw new Error('store closed') }, async set() { assert.fail('never write blind') }, async flushStore() {} } }
   await assert.rejects(writerFor(unreadable).write({ kind: 'cookies', entries: [cookie('good')] } as ImportBatch), /store closed/)
+})
+
+test('each cookie store call listens for a network service crash only while it waits', async () => {
+  // One listener left behind per cookie would be thousands on the app per import.
+  const listening: number[] = []
+  const session = { cookies: {
+    async get() { listening.push(app.listenerCount('child-process-gone')); return [] },
+    async set(details: { name: string }) {
+      listening.push(app.listenerCount('child-process-gone'))
+      if (details.name === 'bad') throw new Error('Failed to parse cookie')
+    },
+    async flushStore() { listening.push(app.listenerCount('child-process-gone')) },
+  } }
+  const result = await writerFor(session).write({ kind: 'cookies', entries: [cookie('good'), cookie('bad')] } as ImportBatch)
+  assert.equal(result.count, 1)
+  assert.deepEqual(listening, [1, 1, 1, 1])
+  assert.equal(app.listenerCount('child-process-gone'), 0)
+
+  // The listener is what turns a network service crash into a retryable stop.
+  let crashed = false
+  const crashing = { cookies: {
+    async get() { return [] },
+    set() {
+      crashed = true
+      app.emit('child-process-gone', {}, { type: 'Utility', serviceName: 'network.mojom.NetworkService' })
+      return new Promise<void>(() => {})
+    },
+    async flushStore() {},
+  } }
+  const stopped = await writerFor(crashing).write({ kind: 'cookies', entries: [cookie('good')] } as ImportBatch)
+  assert.ok(crashed)
+  assert.match(stopped.warnings.join(' '), /stopped responding.*Try again/)
+  assert.equal(app.listenerCount('child-process-gone'), 0)
 })
 
 test('the two partitions of one top-level site are different sign-ins', async () => {
