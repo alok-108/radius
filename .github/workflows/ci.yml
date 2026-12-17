@@ -303,11 +303,12 @@ jobs:
 
   radius-tests-linux:
     name: Radius Tests (Linux ${{ matrix.shard }}/4)
-    if: >-
-      !(github.event_name == 'pull_request' &&
+    needs: [turnstile]
+    if: |-
+      ${{ !cancelled() && (!(github.event_name == 'pull_request' &&
         github.event.pull_request.user.login == 'releasekit-cloud[bot]' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        startsWith(github.head_ref, 'release-kit/version/'))
+        startsWith(github.head_ref, 'release-kit/version/'))) && !contains(fromJSON(needs.turnstile.outputs.skip || '[]'), 'radius-tests-linux') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:

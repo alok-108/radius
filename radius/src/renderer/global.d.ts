@@ -2770,6 +2770,7 @@ declare global {
         passwordSignUp: (request: BrowserShellWorkOSAuthPasswordRequest) => Promise<BrowserShellWorkOSAuthPasswordResult>
         verifyEmail: (request: BrowserShellWorkOSAuthVerifyEmailRequest) => Promise<BrowserShellWorkOSAuthPasswordResult>
         signOut: () => Promise<BrowserShellWorkOSAuthActionResult>
+        restartToRecover: () => Promise<boolean>
         onChanged: (callback: (session: BrowserShellWorkOSAuthSession) => void) => () => void
       }
       isAgentHarnessEnabled: boolean
