@@ -915,6 +915,26 @@ test('cursor auto-review follows the session permission mode', async () => {
   assert.equal(cursorAutoReview(undefined), true)
 })
 
+test('the Cursor agent is created with auto-review set from the chat permission mode', async () => {
+  // Hard-coding false would drop the command-review gate for ask/default
+  // chats; hard-coding true would reject shell commands under bypass.
+  const { buildCursorAgentOptions } = await import('../../src/main/lib/cursor/cursor-agent-runner.ts')
+  const optionsFor = (permissionMode: string | undefined) => buildCursorAgentOptions({
+    apiKey: 'key',
+    cwd: '/project',
+    request: { context: { runtime: { permissionMode } } } as unknown as Parameters<typeof buildCursorAgentOptions>[0]['request'],
+    model: { id: 'model-1' },
+    customTools: {},
+    mode: 'agent',
+    store: {} as Parameters<typeof buildCursorAgentOptions>[0]['store'],
+  })
+  assert.equal(optionsFor('bypass').local.autoReview, false)
+  assert.equal(optionsFor('auto-approve').local.autoReview, false)
+  assert.equal(optionsFor('ask').local.autoReview, true)
+  assert.equal(optionsFor('default').local.autoReview, true)
+  assert.equal(optionsFor(undefined).local.autoReview, true)
+})
+
 test('cursor steer throws instead of dropping the message', async () => {
   // turn.steer contract: Cursor has no steer API, so the runner must throw —
   // the chat turn service then re-delivers the message as the next turn. The
