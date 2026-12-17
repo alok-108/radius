@@ -4,6 +4,7 @@ import console from 'node:console'
 import process from 'node:process'
 import { clearTimeout, setTimeout } from 'node:timers'
 
+app.commandLine.appendSwitch('use-mock-keychain')
 app.setPath('userData', process.argv[3])
 const timeout = setTimeout(() => app.exit(1), 30000)
 app.whenReady().then(async () => {
