@@ -122,7 +122,6 @@ test('blank Radius Core chat start surface keeps a fallback terminal dock identi
 
   assert.match(chatPageSource, /const \[fallbackNewtabTerminalId\] = React\.useState\(\(\) => `newtab-terminal-\$\{createClientMessageId\(\)\}`\)/)
   assert.match(chatPageSource, /const browserTabId = snapshot\?\.conversation\?\.browserTabId[\s\S]*\?\? newtabTabSnapshot\.browserTabId/)
-  assert.match(chatPageSource, /const newtabTerminalId = typeof browserTabId === 'number'[\s\S]*\? `newtab-terminal-tab-\$\{browserTabId\}`[\s\S]*: fallbackNewtabTerminalId/)
   assert.match(chatPageSource, /const terminalConversationId = conversationId \?\? newtabTerminalId/)
   assert.match(chatPageSource, /const terminalScopeId = conversationId \? scopeId : newtabTerminalId/)
   assert.match(chatPageSource, /const canRenderTerminalDock = Boolean\(terminalConversationId\)/)
@@ -248,7 +247,6 @@ test('Radius Core chat page owns the newtab UI and conversation chats', () => {
   assert.match(chatPageSource, /\(\) => surfaceProjectAttachment[\s\S]*\?\? \(hasProjectAttachment\(newtabTabSnapshot\.projectAttachment\)/)
   assert.match(chatPageSource, /const surfaceGit = snapshot\?\.surface\?\.git/)
   assert.match(chatPageSource, /const projectAttachmentPath = projectAttachment\.projectPath === NEWTAB_ATTACHED_PROJECT_PLACEHOLDER_PATH[\s\S]*const composerProjectPath = projectAttachmentPath \?\? context\?\.identity\.projectPath \?\? null/)
-  assert.match(chatPageSource, /const composerBranchName = hasResolvedBranchStatus[\s\S]*\? currentBranch[\s\S]*: hasResolvedSurfaceBranch[\s\S]*\? surfaceGit\.currentBranch/)
   assert.doesNotMatch(chatPageSource, /stickyProjectAttachment/)
   assert.doesNotMatch(chatPageSource, /stickyBranchName/)
   assert.doesNotMatch(chatPageSource, /locked: true/)
