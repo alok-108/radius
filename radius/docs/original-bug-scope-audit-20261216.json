@@ -143,8 +143,20 @@
           "listedVideoAttachments": []
         }
       ],
-      "reportedEvidence": "PR 453 describes failing-before/passing-after lifecycle regression and 14 tests. Electron 45 integration notes PDF reload smoke, explicitly not complete original crash sequence.",
-      "remaining": "Check original Sentry RADIUS-C1 resolution, reproduce exact split/refresh lifecycle, and locate or produce qualified before/after videos. No completion inferred from resolved tag or unit tests."
+      "reportedEvidence": "Current source contains two distinct corrections: 7fed85a3715f2b89457057e61901d15dede4919d added disposed-frame guards on November 27, 2026 at 22:19 PST; PR 453 later skips null child-frame entries. The 14 current PDF tests pass with mocked Electron frame/event objects, not a live native crash reproduction. Electron 45 integration notes PDF reload smoke, explicitly not the complete original crash sequence.",
+      "sourceChronology": {
+        "disposedFrameCorrection": "7fed85a3715f2b89457057e61901d15dede4919d",
+        "disposedFrameBefore": "7fed85a3715f2b89457057e61901d15dede4919d^",
+        "nullChildCorrection": "8b965d878ab03a44f7de4853702a874b19ea3710",
+        "associatedPrLookupForDisposedCorrection": "GitHub commit-to-PR lookup returned no associated PR in sandbox-technologies/radius; do not infer that PR 453 originally introduced the disposed-frame guard.",
+        "liveEvidenceRequirements": [
+          "Use actual native PDF viewer frames in a split and capture the real reload/disposal sequence, with exact app/fork hashes.",
+          "Before footage must visibly reproduce the original failure; an injected throwing accessor or synthetic error dialog is only a fault-injection control.",
+          "After footage must show reload completion, responsive split panes, current fit policy and no main-process exception; include unsplit/close/reload races.",
+          "Check Sentry RADIUS-C1 separately; a version resolved tag is not proof that this exact sequence has been exercised."
+        ]
+      },
+      "remaining": "Check original Sentry RADIUS-C1 resolution, reproduce exact split/refresh lifecycle, and locate or produce qualified before/after videos for the correct source change. No completion inferred from resolved tag, unrelated null-frame PR or unit tests."
     },
     {
       "id": "microphone-pip-meet-youtube",

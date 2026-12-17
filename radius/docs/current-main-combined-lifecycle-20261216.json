@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "status": "failed-interaction-overlap-deadline-with-observed-native-retirement",
+  "releaseReady": false,
+  "run": "packaged-space-vm-urYaqg",
+  "startedAt": "2026-12-17T02:10:02.883Z",
+  "finishedAt": "2026-12-17T02:26:04.720Z",
+  "radiusMain": "62dc5d07d4fa09e8e7625cdc3fb543815f51a747",
+  "radiusProduction": "5d323abc398231b4b92c419989ae002bb647b02e",
+  "electronProduction": "1eac710b8142b047f5eea69380c306859e66e468",
+  "identity": {
+    "asarSha256": "91bff4bdddcbaf8ce5a76feb281d8e485800b09c6019cd592cc8e912795273a0",
+    "frameworkSha256": "fe6ea7093a492e118a943049f95cd07728b0d06ded6a708878e9dfc58b5e1845",
+    "heavyFixtureSha256": "f1aba6ad657e2c3c05679b1f4fe3885b787a2a78f4c620b85d39994358d79646",
+    "browserFixtureSha256": "058847dbe18d251ff250d5550008972e5a27bee3c5bd6d571d4f5282f63409bc",
+    "guestHarnessSha256": "24a30e78341c69689d92ca6331a1ec96353fd71e920f722e1f1fea7fead194ff"
+  },
+  "workload": {
+    "cpus": 2,
+    "memoryGiB": 4,
+    "historyTurns": 5000,
+    "streams": 8,
+    "updatesPerSecondPerStream": 60,
+    "durationSeconds": 900,
+    "requestedInteractionCycles": 421,
+    "tabs": 70,
+    "spaces": 7,
+    "unchangedControls": "Original combined primary configuration and interaction schedule, 600-second native visibility grace, automatic budget, exact documents/download/synthetic WebRTC/PiP. No forced GC, native pressure injection, post-failure execution override, shorter workload or extended stream."
+  },
+  "result": {
+    "passed": false,
+    "failure": "Typing must overlap every configured stream",
+    "typingCycles": 338,
+    "scrollingCycles": 338,
+    "tabSelections": 339,
+    "spaceSelectionsIncludingSetup": 686,
+    "producerAtFailure": {"tick": 54000, "active": 0, "streams": 8},
+    "interpretation": "The normal replay finished before the interaction loop completed. Not a crash, disk abort or proof of lost output. Full journal digest, final output/draft and document verification were not reached."
+  },
+  "observedRetirement": {
+    "streamsActiveBeyondGrace": true,
+    "stableCheckpointObserved": true,
+    "checkpointedHosts": 3,
+    "discardedTabs": 21,
+    "unexpectedColdHostObservations": 0,
+    "qualification": "Native observations during the failed primary run; final lifecycle verifier was not reached. No claim that all retirement or workload acceptance gates passed."
+  },
+  "automationRoundTripsMs": {
+    "typing": {"count": 338, "p50": 66.17, "p95": 191.69, "maximum": 723.56},
+    "tabSelection": {"count": 339, "p50": 680.35, "p95": 1357.83, "maximum": 4550.33},
+    "spaceSelectionIncludingSetup": {"count": 686, "p50": 64.00, "p95": 151.48, "maximum": 806.20},
+    "limit": "Inspector transport, polling and evidence persistence are included; tab selection includes two full-report saves. These are not physical input-to-frame timings and cannot assign the delay entirely to product code."
+  },
+  "memory": {
+    "completeOwnedProcessSamples": 48,
+    "incompleteSamples": 0,
+    "initialPhysicalFootprintMiB": 262.60,
+    "peakSampledPhysicalFootprintMiB": 8987.23,
+    "finalPhysicalFootprintMiB": 8972.90,
+    "finalGuestSwapMiB": 1810.94,
+    "qualification": "Sum of owned-process OS physical-footprint counters, not unique resident RAM. Sampled peak, not continuous peak. No after-close settlement or leak-freedom claim."
+  },
+  "syntheticMedia": {
+    "observations": 87,
+    "allObservedConnected": true,
+    "allObservedAudioRunning": true,
+    "allObservedVideoPlaying": true,
+    "allObservedPiP": true,
+    "maximumVideoCallbackGapMs": 464.57,
+    "audioSamplesReceivedDelta": 43535520,
+    "audioConcealedSamplesDelta": 13080,
+    "audioConcealedFraction": 0.0003004443268393257,
+    "qualification": "Same-VM synthetic media, not hardware microphone, audible-quality or real Meet verification. Nonzero concealment is retained; no zero-dropout claim."
+  },
+  "download": {
+    "statusObserved": "completed",
+    "bytes": 4194304,
+    "sha256": "bce1be3c908a66e4ef845efaf81763bb1549f635ca4e9f212ab3026562c3c810",
+    "qualification": "Read from native snapshot during failure diagnosis; full final browser verification was not reached."
+  },
+  "evidence": {
+    "resultSha256": "e6009a7688cc238e0c40b2e40ad620ce7ec4e08db25146b2657e62147d2892a1",
+    "cleanupSha256": "1a90674b72d7f5b195e9256c28f764a931978b4c8e3fa7cfc305a34411e55bff",
+    "cleanupVerified": true,
+    "vmStopped": true,
+    "storageAborted": false,
+    "minimumHostFreeBytes": 50847490048
+  },
+  "next": "Use a separately labeled stage-attribution diagnostic on these exact binaries to distinguish native selection, renderer work, transport, report persistence and memory sampling. Profile remaining chat retention without changing this failed acceptance run. Preserve primary timing and integrity gates for the next uninstrumented acceptance run.",
+  "comparisonLimit": "Earlier 249-cycle and other historical runs use different Radius/fork revisions and harness versions. Do not convert unequal completed counts or single-run p95s into a causal speedup claim. Repeated matched comparisons remain required."
+}
