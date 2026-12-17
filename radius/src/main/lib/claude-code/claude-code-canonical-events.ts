@@ -117,6 +117,7 @@ interface ClaudeTaskMessage {
 interface ClaudeSystemInfoMessage {
   type?: 'system'
   subtype?: string
+  uuid?: string
   hook_id?: string
   hook_name?: string
   hook_event?: string
@@ -192,7 +193,7 @@ interface ClaudeStreamEventMessage {
     index?: number
     message?: { id?: string }
     content_block?: { type?: string; id?: string; name?: string; input?: Record<string, unknown> }
-    delta?: { type?: string; text?: string; thinking?: string; partial_json?: string }
+    delta?: { type?: string; text?: string; partial_json?: string }
   }
 }
 
@@ -793,7 +794,7 @@ export class ClaudeCodeCanonicalEventNormalizer {
    */
   private backgroundWaitRow: { toolId: string } | null = null
   private backgroundWaitSeq = 0
-  private reasoningOpen = false
+  private activeReasoningId: string | undefined
   /** Streaming (`stream_event`) state: the id of the message currently streaming. */
   private streamMessageId: string | undefined
   private readonly streamFinalizedBlocks = new Set<number>()
@@ -821,7 +822,7 @@ export class ClaudeCodeCanonicalEventNormalizer {
 
   /**
    * @param streamText when true the SDK is emitting `stream_event` partial
-   *   messages, so assistant text/reasoning stream as deltas and the completed
+   *   messages, so assistant text streams as deltas and the completed
    *   `assistant` message is used only to finalize (not re-emit) that text.
    */
   constructor(
@@ -838,6 +839,9 @@ export class ClaudeCodeCanonicalEventNormalizer {
    */
   setRunId(runId: string): void {
     this.runId = runId
+    // An interrupted turn can leave without a final SDK result.
+    this.activeReasoningId = undefined
+    this.streamMessageId = undefined
     // Deduplicate within a turn, but explain the same limit again on a new turn.
     this.lastRateLimitNotice = undefined
     // A new turn is attaching; any wait row belonged to the previous turn and
@@ -957,6 +961,10 @@ export class ClaudeCodeCanonicalEventNormalizer {
       this.retractedMessageUuids.add(uuid)
       return this.messageTargets.get(uuid) ?? []
     })
+    if (targets.some(target => target.kind === 'reasoning' && target.id === this.activeReasoningId)) {
+      this.activeReasoningId = undefined
+    }
+    const reasoningId = this.activeReasoningId
     const events: RuntimeAgentCanonicalEventInput[] = [
       ...(targets.length ? [{ kind: 'transcript.retracted' as const, source: CLAUDE_CODE_EVENT_SOURCE, payload: { targets } }] : []),
       ...this.routeMessage(message),
@@ -969,13 +977,14 @@ export class ClaudeCodeCanonicalEventNormalizer {
         const id = kind === 'tool' ? event.payload?.toolId : event.payload?.itemId
         return kind && typeof id === 'string' ? [{ kind, id }] : []
       })
-      // Thinking aggregates do not repeat streamed deltas. Still retain their
+      // Thinking aggregates do not repeat the streamed marker. Still retain their
       // native UUID association so withdrawing a thinking-only partial works.
       if (message.type === 'assistant' && this.streamText) {
         for (const block of message.message.content) {
           if (block.type !== 'thinking') continue
           const index = this.takeStreamBlockIndex(message.message.id, 'thinking', 0)
-          targets.push({ kind: 'reasoning', id: this.blockItemId(message.message.id, index) })
+          // A request can open the marker before the SDK assigns a message ID.
+          targets.push({ kind: 'reasoning', id: reasoningId ?? this.blockItemId(message.message.id, index) })
         }
       }
       if (message.type === 'assistant') {
@@ -1027,6 +1036,9 @@ export class ClaudeCodeCanonicalEventNormalizer {
     if (typeof parentToolUseId === 'string' && parentToolUseId.trim()) {
       return this.normalizeSubagentMessage(parentToolUseId, evt, raw)
     }
+    if (message.type === 'system' && message.subtype === 'thinking_tokens') {
+      return message.estimated_tokens_delta > 0 ? this.startReasoning(this.blockItemId(this.streamMessageId, 0)) : []
+    }
     const notices = claudeCodeNotices(message)
     if (message.type === 'rate_limit_event') {
       const key = notices.map((notice) => notice.message).join('\n')
@@ -1054,10 +1066,23 @@ export class ClaudeCodeCanonicalEventNormalizer {
     }
   }
 
+  // A request, block start, empty deltas and token estimates can all describe the same
+  // activity. Publish one marker without copying private text or SDK frames.
+  // Keep it through block stop until a tool has a visible target or text arrives.
+  private startReasoning(itemId: string): RuntimeAgentCanonicalEventInput[] {
+    if (this.activeReasoningId) return []
+    this.activeReasoningId = itemId
+    return [{
+      kind: 'reasoning.started',
+      status: 'running',
+      source: CLAUDE_CODE_EVENT_SOURCE,
+      payload: { itemId, text: '' },
+    }]
+  }
+
   /**
-   * Map a Claude Agent SDK `stream_event` (a raw Anthropic streaming event) into
-   * incremental canonical deltas: `text_delta` → `message.delta`, `thinking_delta`
-   * → `reasoning.delta`. The completed `assistant` message still finalizes the
+   * Map a Claude Agent SDK `stream_event` into incremental canonical events.
+   * The completed `assistant` message still finalizes the
    * text via `message.completed` (same itemId), which replaces the accumulated
    * deltas rather than appending — so nothing double-renders.
    */
@@ -1085,6 +1110,9 @@ export class ClaudeCodeCanonicalEventNormalizer {
         const blockType = block?.type ?? 'text'
         if (typeof event.index === 'number') {
           this.streamBlockKindByIndex.set(event.index, blockType)
+        }
+        if (blockType === 'thinking') {
+          return this.startReasoning(this.blockItemId(this.streamMessageId, event.index ?? 0))
         }
         // Track the call immediately, but wait for a displayable target before
         // opening a row. A Write or Edit can stream its path well before its body.
@@ -1134,7 +1162,7 @@ export class ClaudeCodeCanonicalEventNormalizer {
         }
         if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
           // Assistant text resumed → any active reasoning block is finished.
-          this.reasoningOpen = false
+          this.activeReasoningId = undefined
           this.markAssistantTextForRunningTasks()
           return [{
             kind: 'message.delta',
@@ -1144,25 +1172,8 @@ export class ClaudeCodeCanonicalEventNormalizer {
             raw,
           }]
         }
-        if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
-          const events: RuntimeAgentCanonicalEventInput[] = []
-          if (!this.reasoningOpen) {
-            this.reasoningOpen = true
-            events.push({
-              kind: 'reasoning.started',
-              status: 'running',
-              source: CLAUDE_CODE_EVENT_SOURCE,
-              payload: { itemId: this.blockItemId(this.streamMessageId, event.index ?? 0), text: '' },
-              raw,
-            })
-          }
-          events.push({
-            kind: 'reasoning.delta',
-            source: CLAUDE_CODE_EVENT_SOURCE,
-            payload: { itemId: this.blockItemId(this.streamMessageId, event.index ?? 0), text: delta.thinking },
-            raw,
-          })
-          return events
+        if (delta.type === 'thinking_delta') {
+          return this.startReasoning(this.blockItemId(this.streamMessageId, event.index ?? 0))
         }
         return []
       }
@@ -1339,6 +1350,7 @@ export class ClaudeCodeCanonicalEventNormalizer {
     args: Record<string, unknown>,
     raw: unknown,
   ): RuntimeAgentCanonicalEventInput {
+    this.activeReasoningId = undefined
     const kind = claudeToolKind(toolName)
     return toolEvent({
       kind: 'tool.started',
@@ -1392,6 +1404,7 @@ export class ClaudeCodeCanonicalEventNormalizer {
           this.pendingCompactErrorEcho = undefined
           continue
         }
+        this.activeReasoningId = undefined
         this.markAssistantTextForRunningTasks()
         events.push({
           kind: 'message.completed',
@@ -1401,28 +1414,7 @@ export class ClaudeCodeCanonicalEventNormalizer {
           raw,
         })
       } else if (block.type === 'thinking') {
-        // When partial streaming is on, thinking already arrived as
-        // reasoning.delta stream events; re-emitting it here would double it.
-        if (this.streamText) continue
-        const itemId = this.blockItemId(messageId, blockIndex)
-        const text = typeof block.thinking === 'string' ? block.thinking : ''
-        if (!text) continue
-        if (!this.reasoningOpen) {
-          this.reasoningOpen = true
-          events.push({
-            kind: 'reasoning.started',
-            status: 'running',
-            source: CLAUDE_CODE_EVENT_SOURCE,
-            payload: { itemId, text: '' },
-            raw,
-          })
-        }
-        events.push({
-          kind: 'reasoning.delta',
-          source: CLAUDE_CODE_EVENT_SOURCE,
-          payload: { itemId, text },
-          raw,
-        })
+        if (!this.streamText) events.push(...this.startReasoning(this.blockItemId(messageId, blockIndex)))
       } else if (block.type === 'tool_use') {
         const toolName = typeof block.name === 'string' ? block.name : 'tool'
         const toolId = typeof block.id === 'string' && block.id.trim() ? block.id : `claude-tool-${Date.now()}`
@@ -1550,7 +1542,7 @@ export class ClaudeCodeCanonicalEventNormalizer {
   }
 
   private normalizeResult(evt: ClaudeAssistantLikeMessage, raw: ClaudeRaw): RuntimeAgentCanonicalEventInput[] {
-    this.reasoningOpen = false
+    this.activeReasoningId = undefined
     // A successful result ends the turn; the runner owns turn completion. Only a
     // hard error needs to surface as a turn.error so the UI shows the message.
     // Suppress Claude Code CLI's internal `[ede_diagnostic]` empty-turn frames
@@ -1728,7 +1720,7 @@ export class ClaudeCodeCanonicalEventNormalizer {
       case 'permission_denied':
         return this.normalizePermissionDenied(evt as ClaudeSystemInfoMessage, raw)
       default:
-        // init/thinking_tokens/etc. are UI noise; session handling stays in the manager.
+        // Session handling stays in the manager.
         return []
     }
   }
@@ -1855,9 +1847,13 @@ export class ClaudeCodeCanonicalEventNormalizer {
     })
   }
 
-  /** Only compaction is worth surfacing; `requesting` fires every API call. */
   private normalizeStatus(evt: ClaudeSystemInfoMessage, raw: ClaudeRaw): RuntimeAgentCanonicalEventInput[] {
+    if (evt.status === 'requesting') {
+      // streamMessageId still belongs to the previous response here.
+      return this.startReasoning(evt.uuid ?? `${this.runId}:request`)
+    }
     if (evt.status === 'compacting') {
+      this.activeReasoningId = undefined
       return [this.openCompactionRow(raw)]
     }
     if (evt.compact_result === 'failed') {

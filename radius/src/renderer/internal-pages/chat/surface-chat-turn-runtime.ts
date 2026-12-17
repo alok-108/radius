@@ -572,6 +572,13 @@ export class SurfaceChatTurnRuntime {
     ) {
       return
     }
+    // The sending session clears its hint immediately on Stop. Main can still
+    // be finalizing the turn. Keep the same conversation's subscription until
+    // its canonical end (or a replacement) so we also drain the stop notice.
+    if (this.offEnd && !activeTurnIdHint && normalizedTurnIndex === null &&
+        this.activeTurnIdHint === this.activeTurnId) {
+      this.discoveredTurnId ??= this.activeTurnId
+    }
     this.activeTurnIdHint = activeTurnIdHint
     this.activeTurnIndexHint = normalizedTurnIndex
     if (normalizedTurnIndex !== null) {
@@ -1220,7 +1227,10 @@ export class SurfaceChatTurnRuntime {
 
   private attachTurn(turnId: string): void {
     const api = this.resolveApi()
-    if (!api) return
+    if (!api) {
+      this.commit()
+      return
+    }
     const conversationId = this.chatId
     recordChatDeliveryDiagnostic('stream.attached', { conversationId, turnId })
     const reducer = this.reducer

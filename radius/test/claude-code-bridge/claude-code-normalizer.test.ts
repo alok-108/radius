@@ -786,7 +786,7 @@ test('informational banners surface as notices except transcript-only info', () 
   assert.equal(notice[0].payload.message, 'Stop hook prevented continuation')
 })
 
-test('notifications and compaction status surface; per-request status stays silent', () => {
+test('request activity yields to compaction and resumes on the next request', () => {
   const normalizer = new ClaudeCodeCanonicalEventNormalizer('run-1')
   const notification = normalizer.normalize(systemMessage({
     subtype: 'notification', key: 'k', text: 'Session will compact soon', priority: 'high',
@@ -794,8 +794,9 @@ test('notifications and compaction status surface; per-request status stays sile
   assert.equal(notification.length, 1)
   assert.equal(notification[0].payload.level, 'warning')
 
-  const requesting = normalizer.normalize(systemMessage({ subtype: 'status', status: 'requesting' }))
-  assert.deepEqual(requesting, [])
+  const requesting = systemMessage({ subtype: 'status', status: 'requesting', uuid: 'request-1' })
+  assert.deepEqual(normalizer.normalize(requesting).map(e => e.kind), ['reasoning.started'])
+  assert.deepEqual(normalizer.normalize(requesting), [])
   const compacting = normalizer.normalize(systemMessage({ subtype: 'status', status: 'compacting' }))
   assert.equal(compacting.length, 1)
   assert.equal(compacting[0].kind, 'tool.started')
@@ -806,6 +807,9 @@ test('notifications and compaction status surface; per-request status stays sile
   assert.equal(compactFailed.length, 1)
   assert.equal(compactFailed[0].kind, 'tool.completed')
   assert.equal(compactFailed[0].status, 'failed')
+  assert.deepEqual(normalizer.normalize(systemMessage({
+    subtype: 'status', status: 'requesting', uuid: 'request-2',
+  })).map(e => e.kind), ['reasoning.started'])
 })
 
 test('the background hold row names the tasks holding the turn open', () => {
@@ -1309,6 +1313,34 @@ test('suppresses successful SessionStart:resume hook noise during post-move cont
   assert.equal(failed.length, 1)
   assert.equal(failed[0]?.kind, 'tool.completed')
   assert.equal(failed[0]?.status, 'failed')
+})
+
+test('Claude thinking opens once per phase, including empty deltas and token-only streams', () => {
+  const adapter = new ClaudeCodeCanonicalEventNormalizer('run', true)
+  const stream = (event: object) => adapter.normalize({ type: 'stream_event', event } as SDKMessage)
+  const tokens = (delta: number) => adapter.normalize(systemMessage({
+    subtype: 'thinking_tokens', estimated_tokens: 100, estimated_tokens_delta: delta,
+  }))
+  const emptyDelta = { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '' } }
+  assert.deepEqual(tokens(0), [])
+  assert.deepEqual(adapter.normalize({ type: 'stream_event', parent_tool_use_id: 'child', event: emptyDelta } as SDKMessage), [])
+  stream({ type: 'message_start', message: { id: 'first' } })
+  const start = stream({ type: 'content_block_start', index: 1, content_block: { type: 'thinking' } })
+  assert.deepEqual(start, [{
+    kind: 'reasoning.started', source: 'claude-code', status: 'running', payload: { itemId: 'first:block:1', text: '' },
+  }])
+  assert.deepEqual(stream({ ...emptyDelta, index: 1 }), [])
+  assert.deepEqual(tokens(10), [])
+  assert.deepEqual(stream({ type: 'content_block_stop', index: 1 }), [])
+  adapter.normalize(assistantToolUse({ toolName: 'Read', toolId: 'read', input: { file_path: '/a.png' } }))
+  assert.deepEqual(tokens(5).map(e => e.kind), ['reasoning.started'])
+  assert.deepEqual(tokens(5), [])
+  stream({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Answer' } })
+  assert.deepEqual(stream(emptyDelta).map(e => e.kind), ['reasoning.started'])
+  assert.deepEqual(stream(emptyDelta), [])
+  adapter.setRunId('after-interruption')
+  assert.deepEqual(tokens(1).map(e => e.payload?.itemId), ['after-interruption:message'])
+  assert.deepEqual(stream({ ...emptyDelta, delta: { type: 'thinking_delta', thinking: 'hidden' } }), [])
 })
 
 test('file previews decode split escapes, ignore nested keys and isolate parallel tool calls', () => {

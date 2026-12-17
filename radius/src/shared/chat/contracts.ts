@@ -16,13 +16,12 @@ import type {
   RadiusReducedPlanProgress,
 } from '@inspector/chat-core'
 import type {
-  PiCodexIntelligenceLevel,
-  PiCodexSpeed,
-} from '@shared/pi/codex-runtime-settings'
+  RuntimeIntelligenceLevel,
+  RuntimeSpeed,
+} from '@shared/agent-runtime/model-controls'
 import type { BrowserShellWorkspaceKind } from '@shared/worktrees/contracts'
 import type { HarnessFailureDetails } from './harness-failure'
 
-export const CHAT_PREWARM_CHANNEL = 'browser-shell:agent-chat:prewarm'
 export const CHAT_PICK_PROJECT_DIRECTORY_CHANNEL = 'browser-shell:agent-chat:pick-project-directory'
 export const CHAT_PICK_FILES_CHANNEL = 'browser-shell:agent-chat:pick-files'
 export const CHAT_PERMISSION_REPLY_CHANNEL = 'browser-shell:agent-chat:permission-reply'
@@ -106,13 +105,11 @@ export interface BrowserShellChatConversationTitleUpdatedPayload {
   requestId: string
 }
 
-export const PI_RUNTIME_PROVIDER_ID = 'pi' as const
 export const CODEX_BRIDGE_RUNTIME_PROVIDER_ID = 'codex-bridge' as const
 export const CLAUDE_CODE_RUNTIME_PROVIDER_ID = 'claude-code' as const
 export const CURSOR_RUNTIME_PROVIDER_ID = 'cursor' as const
 
 export type BrowserShellRuntimeProvider =
-  | typeof PI_RUNTIME_PROVIDER_ID
   | typeof CODEX_BRIDGE_RUNTIME_PROVIDER_ID
   | typeof CLAUDE_CODE_RUNTIME_PROVIDER_ID
   | typeof CURSOR_RUNTIME_PROVIDER_ID
@@ -129,7 +126,7 @@ export type BrowserShellSurfaceMode = ContractBrowserShellSurfaceMode
  *   underlying harness supports it (for example, Codex native auto-review).
  * - `ask`: every write/exec tool that the underlying agent gates is
  *   surfaced to the renderer and waits for an explicit allow/deny.
- * - `default`: the Pi harness chooses its default permission behavior.
+ * - `default`: the active harness chooses its default permission behavior.
  * - `bypass`: stronger than `auto-approve` — the harness's own permission
  *   layer is disabled too (Claude Code `bypassPermissions`, Codex
  *   `approvalPolicy: never` + `sandbox: danger-full-access`).
@@ -227,12 +224,11 @@ export interface BrowserShellRuntimeSelection {
    * `codex-bridge`.
    */
   credentialSource?: string
-  intelligenceLevel: PiCodexIntelligenceLevel
-  speed: PiCodexSpeed
+  intelligenceLevel: RuntimeIntelligenceLevel
+  speed: RuntimeSpeed
   agentExecutionMode: 'project' | 'no-project-browsing'
   /**
-   * Radius chat surface mode. Defaults to `'agent'`; `'plan'` is honored by
-   * the Pi runtime.
+   * Radius chat surface mode. Defaults to `'agent'`.
    */
   chatMode?: BrowserShellChatMode
   /**
@@ -326,6 +322,8 @@ export interface BrowserShellChatTurnEventsPayload {
 }
 
 export interface BrowserShellChatTurnResumeRequest {
+  /** The sending session needs a completion heartbeat only. The page owns event replay. */
+  completionOnly?: boolean
   turnId: string
   afterSeq: number
   /**
@@ -606,20 +604,6 @@ export interface BrowserShellChatTurnSteerResponse {
   error?: string
 }
 
-export interface BrowserShellChatPrewarmRequest {
-  conversationId: string
-  sessionId: string
-  chatTitle?: string
-  identity: BrowserShellChatIdentity
-  runtime: BrowserShellRuntimeSelection
-}
-
-export interface BrowserShellChatPrewarmResponse {
-  success: boolean
-  alreadyWarmed: boolean
-  error?: string
-}
-
 export type BrowserShellPickProjectDirectoryResponse =
   | { success: true; path: string }
   | { success: false; path: null }
@@ -629,6 +613,11 @@ export type BrowserShellPickFilesResponse =
   | { success: false; paths: [] }
 
 export interface BrowserShellChatEndPayload {
+  /** Lightweight session history, projected once by the journal owner. */
+  completion?: {
+    reply: { text: string; runId: string } | null
+    hasFileChanges: boolean
+  }
   /** Set by main after capturing the terminal failure, never an SDK message. */
   reportedRunId?: string
   ok: boolean

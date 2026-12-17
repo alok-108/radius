@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { preparePiPrompt } from '../../../src/main/lib/pi/pi-prompt-builder.ts'
+import { safeBuildTabContextBlock } from '../../../src/main/lib/content-fetch/tab-context-prompt.ts'
 import {
   getEffectiveTabAttachmentDescriptors,
   resolveTabAttachments,
@@ -108,14 +108,12 @@ async function resolveMentionPrompt(
         resolvedTabAttachments,
       },
     }
-    const prepared = await preparePiPrompt(request, '/tmp/root')
+    const prepared = safeBuildTabContextBlock(request)
     assert.ok(prepared)
     return {
       attachment,
       calls,
-      prompt: prepared.parts
-        .map((part) => (part.type === 'text' ? part.text : ''))
-        .join('\n'),
+      prompt: prepared,
       resolvedUrls: resolvedTabAttachments.map((resolved) => resolved.descriptor.url),
     }
   } finally {
@@ -123,18 +121,15 @@ async function resolveMentionPrompt(
   }
 }
 
-test('syntheticMentionsForTabs emits "All open tabs" when there are 2+ tabs', () => {
+test('syntheticMentionsForTabs keeps the legacy all-tabs chip out of suggestions', () => {
   const tabs = [
     { tabId: 1, title: 'A', url: 'https://a', favicon: undefined, active: true },
     { tabId: 2, title: 'B', url: 'https://b', favicon: undefined, active: false },
   ]
-  const synthetic = syntheticMentionsForTabs(tabs)
-  assert.equal(synthetic.length, 1)
-  assert.equal(synthetic[0].kind, 'all-tabs')
-  if (synthetic[0].kind === 'all-tabs') {
-    assert.deepEqual(synthetic[0].tabIds, [1, 2])
-    assert.deepEqual(synthetic[0].tabs?.map((tab) => tab.url), ['https://a', 'https://b'])
-  }
+  assert.deepEqual(syntheticMentionsForTabs(tabs), [])
+  const chip = buildAllTabsMentionContent({ kind: 'all-tabs', label: 'All', tabIds: [1, 2], tabs })
+  assert.equal(chip.attrs.tabIds, 'tab:1,tab:2')
+  assert.deepEqual(JSON.parse(chip.attrs.tabContexts).map((tab: { url: string }) => tab.url), ['https://a', 'https://b'])
 })
 
 test('syntheticMentionsForTabs adds "This split" when split has multiple tabs', () => {

@@ -214,11 +214,8 @@ test('chat page send commands carry the selected runtime and bridge applies it b
     assert.deepEqual(parsed.runtime, runtime)
   }
   assert.match(bridgeSource, /contextWithCommandRuntime\(/)
-  assert.match(bridgeSource, /ensureCommandSession\(command\.chatId, command\.runtime, 'send'\)/)
-  assert.match(bridgeSource, /ensureCommandSession\(command\.chatId, command\.runtime, 'steer'\)/)
-  assert.match(bridgeSource, /chat-bridge:command-runtime-applied/)
+  assert.match(bridgeSource, /ensureCommandSession\(command\.chatId, command\.runtime\)/)
   assert.match(bridgeSource, /getDeps\(\)\.setRuntimeSelection\(context\.identity\.conversationId/)
-  assert.match(bridgeSource, /chat-bridge:command-runtime-committed/)
 })
 
 test('host send and transport preserve explicit selected runtime fields', async () => {
@@ -228,7 +225,7 @@ test('host send and transport preserve explicit selected runtime fields', async 
     readFile(join(import.meta.dirname, '../../src/renderer/features/chat/transport/browser-shell-chat-transport.ts'), 'utf8'),
   ])
 
-  assert.match(bridge, /body: \{\s*model: session\.context\.runtime\.model,\s*provider: session\.context\.runtime\.provider/)
+  assert.match(bridge, /bodyWithChatContext\(prepared\.body, session\.context\)/)
   assert.match(queue, /const stampedRuntime = entry\.prepared\.runtime \?\? entry\.chatContext\.runtime/)
   assert.match(queue, /model: body\.model \?\? context\.runtime\.model/)
   assert.match(queue, /provider: body\.provider \?\? context\.runtime\.provider/)
@@ -335,7 +332,7 @@ test('chat turn routing fails unsupported harnesses instead of falling back to P
   assert.match(source, /const extension = getRuntimeManagedAgentExtensionForProvider\(provider\)/)
   assert.match(source, /return extension \? provider : null/)
   assert.match(source, /unsupported-runtime: Harness unavailable/)
-  assert.match(source, /active\.source !== PI_RUNTIME_PROVIDER_ID/)
+  assert.doesNotMatch(source, /PI_RUNTIME_PROVIDER_ID|runPiTurn/)
   assert.doesNotMatch(source, /getRuntimeManagedAgentExtensionForProvider\(provider\) \? provider : 'pi'/)
 })
 
@@ -352,9 +349,6 @@ test('active turn steering is scoped to the selected harness runtime', async () 
   assert.match(source, /requestedSource: BrowserShellRuntimeProvider/)
   assert.match(source, /requestedModelId: string/)
   assert.match(source, /active\.source !== requestedSource \|\| active\.modelId !== requestedModelId/)
-  assert.match(source, /chat-turn-service:skip-active-runtime-mismatch/)
-  assert.match(source, /existingSource: existingActive\.source/)
-  assert.match(source, /requestedSource: source/)
 })
 
 test('binding a live chat updates the registered context before reusing subscriptions', async () => {
