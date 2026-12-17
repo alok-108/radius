@@ -38,7 +38,7 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
       const dir=p.join(e.app.getAppPath(),'out/renderer/assets');
       const select=(prefix,name)=>{const names=fs.readdirSync(dir).filter(n=>n.startsWith(prefix+'-')&&n.endsWith('.js'));
         if(names.length!==1)throw Error('Ambiguous '+prefix);return {file:names[0],exportName:(${packagedExport.toString()})(fs.readFileSync(p.join(dir,names[0]),'utf8'),name)}};
-      return {${coldUndo ? "client:select('window-session','getMainWindowClient')," : ''}service:select('browser-shell-queued-messages-store','BrowserShellStreamingSessionService'),
+      return {client:select('window-session','getMainWindowClient'),service:select('browser-shell-queued-messages-store','BrowserShellStreamingSessionService'),
         context:select('renderer-window-context-store','getBrowserShellChatContext'),store:select('renderer-chat-host-store','rendererChatHostStore')};`)
     await host(`(async()=>{window.__surfaceHost={failures:[]};for(const [key,value]of Object.entries(${JSON.stringify(modules)}))
       window.__surfaceHost[key]=(await import('./assets/'+value.file))[value.exportName];return true})()`)
@@ -57,6 +57,10 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
       if(coldUndo) await main(`globalThis.__stateFixtureSessions??=new Map();
         __stateFixtureSessions.set(${JSON.stringify(surfaceId)},e.webContents.fromId(${pageId}).session);return true;`)
       await until('state fixture composer',()=>page(pageId,'Boolean(document.querySelector(\'[contenteditable="true"]\'))'))
+      // Creation seeds the synthetic route; select through the same main-owned
+      // command/focus policy used by the app's native tab interactions.
+      const selected=await host(`window.__surfaceHost.client().execute({type:'select',target:{kind:'tab',tabId:${tabId}}})`)
+      assert.equal(selected.success,true)
       await until('state fixture owns native page focus',()=>page(pageId,'document.hasFocus()'))
       target.scope = await until('state fixture conversation context',()=>host(`(()=>{const h=window.__surfaceHost;
         const entry=Object.entries(h.store.getSnapshot().conversationsByScopeId).find(([,cs])=>cs.some(c=>c.id===${JSON.stringify(conversationId)}));
@@ -125,7 +129,7 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
     await main('__heavyRuntime.start();return true;')
     for(let iteration=0;iteration<12;iteration++) {
       const target=targets[iteration%targets.length]
-      assert.equal(await host(`window.webContents.activateTab(${target.tabId}).success`),true)
+      assert.equal((await host(`window.__surfaceHost.client().execute({type:'select',target:{kind:'tab',tabId:${target.tabId}}})`)).success,true)
       await until('native state page selected',()=>host(`window.webContents.tabStripStore.getSnapshot().activeTabId===${target.tabId}`))
       await until('returned surface owns native page focus',()=>page(target.pageId,'document.hasFocus()'))
       await pause(150)
