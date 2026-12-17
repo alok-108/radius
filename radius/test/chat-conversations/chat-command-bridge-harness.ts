@@ -168,6 +168,8 @@ export function installBridge(options: {
   conversations?: Conversation[]
   surfaceBinding?: Partial<ChatCommandBridgeSurfaceBinding>
   transports?: Array<Posted['transport']>
+  /** Whether focusing a tab's page succeeds; it fails unless a test says otherwise. */
+  focusGuest?: (browserTabId: number) => boolean
 } = {}) {
   const tabId = nextId += 1
   const scopeId = `scope-${tabId}`
@@ -209,7 +211,10 @@ export function installBridge(options: {
     activeBrowserViewContext: null,
     openChatLink: async (...args) => { record('openChatLink')(...args); return null },
     getWebContentsById: () => null,
-    focusContentViewGuestForTab: () => false,
+    focusContentViewGuestForTab: (browserTabId) => {
+      record('focusContentViewGuestForTab')(browserTabId)
+      return options.focusGuest?.(browserTabId) ?? false
+    },
     selectConversationForTab: (request) => {
       const conversationId = request.conversationId ?? ''
       selections.push(conversationId)
