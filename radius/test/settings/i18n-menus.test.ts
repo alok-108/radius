@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import ts from 'typescript'
 
-import { loadSourceDeclarations } from '../helpers/source-declarations'
+import '../helpers/electron.ts'
 import {
   basicGroupMenu,
   basicSectionMenu,
@@ -11,10 +9,10 @@ import {
 } from '../../src/main/browser-runtime/basic-tab-menu'
 import { spaceContextMenuItems } from '../../src/main/features/profiles/space-context-menu'
 import { buildTabContextMenuModel } from '../../src/main/features/tabs/tab-context-menu-model'
-import type { ApplicationMenuDeps } from '../../src/main/lib/application-menu'
-import { groupChatHistoryEntriesByCreatedDate } from '../../src/main/lib/chat/chat-history-menu-groups'
+import type { BookmarkContextMenuDeps } from '../../src/main/features/bookmarks/bookmark-overflow-menu.ts'
+import type { ApplicationMenuCollaborators, ApplicationMenuDeps } from '../../src/main/lib/application-menu.ts'
+import type { TextContextMenuDeps } from '../../src/main/lib/text-context-menu.ts'
 import { projectAppKitWindow } from '../../src/shared/browser-runtime/appkit-projection'
-import * as i18n from '../../src/shared/i18n'
 import { syncRadiusLanguage, t, zhCN } from '../../src/shared/i18n'
 import type { NativeBrowserShellIntent } from '../../src/shared/native-shell/contracts'
 import {
@@ -25,6 +23,23 @@ import {
 } from '../../src/shared/shortcuts/contracts'
 import type { BrowserShellUpdateState } from '../../src/shared/updates/contracts'
 import { getNativeUpdatePresentation } from '../../src/shared/updates/native-update-presentation'
+
+// Dynamic, so the Electron stand-in is in place before these modules load.
+const {
+  installApplicationMenu,
+  refreshApplicationMenu,
+  syncApplicationUpdateMenu,
+} = await import('../../src/main/lib/application-menu.ts')
+const { showBookmarkContextMenuAt, showBookmarkBarContextMenuAt } = await import(
+  '../../src/main/features/bookmarks/bookmark-overflow-menu.ts'
+)
+const { buildExtensionActionContextMenuItems } = await import(
+  '../../src/main/features/browser-extensions/lib/action-context-menu.ts'
+)
+const { buildNavigationHistoryMenuItems } = await import('../../src/main/features/navigation/navigation-history-menu.ts')
+const { buildTextContextMenuTemplate } = await import('../../src/main/lib/text-context-menu.ts')
+
+type MenuTemplate = Array<Record<string, unknown>>
 
 function buildTestShortcutSnapshot(): BrowserShortcutSnapshotEntry[] {
   return BROWSER_SHORTCUTS.filter((entry) => isShortcutEnabledOnPlatform(entry, 'darwin')).map((entry) => {
@@ -97,98 +112,61 @@ function createMenuDeps(): ApplicationMenuDeps {
   }
 }
 
-function loadApplicationMenuHarness(
+/**
+ * Installs the real application menu on macOS, the way the app does, with a
+ * fake Electron Menu that records what was installed. Later
+ * `refreshApplicationMenu` and `syncApplicationUpdateMenu` calls reach the
+ * same fake, because the menu remembers the collaborators it was installed with.
+ */
+function installMenuOnMac(
+  context: { after: (fn: () => void) => void },
   shortcutSnapshot: BrowserShortcutSnapshotEntry[],
-  platform: NodeJS.Platform = 'darwin',
+  deps: ApplicationMenuDeps = createMenuDeps(),
 ) {
-  const source = readFileSync(
-    new URL('../../src/main/lib/application-menu.ts', import.meta.url),
-    'utf8',
-  )
-  const executable = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+  const replayEnv = process.env.BROWSER_SHELL_REPLAY_MENU
+  process.env.BROWSER_SHELL_REPLAY_MENU = '1'
+  context.after(() => {
+    Object.defineProperty(process, 'platform', platform)
+    if (replayEnv === undefined) delete process.env.BROWSER_SHELL_REPLAY_MENU
+    else process.env.BROWSER_SHELL_REPLAY_MENU = replayEnv
+    syncRadiusLanguage('en')
+  })
 
-  let installedAppMenu: Array<Record<string, unknown>> = []
-  let installedDockMenu: Array<Record<string, unknown>> = []
-  const findUpdateItem = (items: Array<Record<string, unknown>>): Record<string, unknown> | undefined =>
+  let installedAppMenu: MenuTemplate = []
+  const built: MenuTemplate[] = []
+  const findUpdateItem = (items: MenuTemplate): Record<string, unknown> | undefined =>
     items
-      .flatMap((item) => [item, ...(Array.isArray(item.submenu) ? (item.submenu as Array<Record<string, unknown>>) : [])])
+      .flatMap((item) => [item, ...(Array.isArray(item.submenu) ? (item.submenu as MenuTemplate) : [])])
       .find((item) => item.id === 'radius-update')
-
-  const exports = {} as {
-    installApplicationMenu: (deps: ApplicationMenuDeps) => void
-    refreshApplicationMenu: () => void
-    syncApplicationUpdateMenu: (state: BrowserShellUpdateState) => void
-  }
-
-  const evaluate = new Function('exports', 'process', 'require', executable) as (
-    moduleExports: typeof exports,
-    moduleProcess: { platform: NodeJS.Platform; env: Record<string, string> },
-    moduleRequire: (name: string) => unknown,
-  ) => void
-
-  evaluate(
-    exports,
-    { platform, env: { BROWSER_SHELL_REPLAY_MENU: '1' } },
-    (name: string) => {
-      if (name === 'electron') {
-        return {
-          app: {
-            getName: () => 'Radius',
-            isPackaged: true,
-            showAboutPanel: () => {},
-            dock: {
-              setMenu: (template: Array<Record<string, unknown>>) => {
-                installedDockMenu = template
-              },
-            },
-          },
-          webContents: { getFocusedWebContents: () => null },
-          Menu: {
-            buildFromTemplate: (template: Array<Record<string, unknown>>) => template,
-            setApplicationMenu: (template: Array<Record<string, unknown>>) => {
-              installedAppMenu = template
-            },
-            getApplicationMenu: () => ({
-              getMenuItemById: (id: string) =>
-                id === 'radius-update' ? findUpdateItem(installedAppMenu) ?? null : null,
-            }),
-          },
-        }
-      }
-      if (name === '@shared/i18n') return i18n
-      if (name.endsWith('/browser-shortcuts')) return { runBrowserShortcut: () => {} }
-      if (name.endsWith('/synthetic-key-log')) return { recentSyntheticKeys: () => [] }
-      if (name.endsWith('/keybindings-store')) {
-        return { getEffectiveShortcutEntries: () => shortcutSnapshot }
-      }
-      if (name.endsWith('/replay-menu')) {
-        return {
-          buildReplayMenuItems: () => [{ label: t('contextMenu.replay.statusOff'), enabled: false }],
-        }
-      }
-      if (name.endsWith('/chat-history-menu-groups')) {
-        return { groupChatHistoryEntriesByCreatedDate }
-      }
-      if (name.endsWith('/native-update-presentation')) {
-        return { getNativeUpdatePresentation }
-      }
-      return {}
+  const collaborators = {
+    Menu: {
+      buildFromTemplate: (template: MenuTemplate) => {
+        built.push(template)
+        return template
+      },
+      setApplicationMenu: (template: MenuTemplate) => {
+        installedAppMenu = template
+      },
+      getApplicationMenu: () => ({
+        getMenuItemById: (id: string) => (id === 'radius-update' ? findUpdateItem(installedAppMenu) ?? null : null),
+      }),
     },
-  )
+    getEffectiveShortcutEntries: () => shortcutSnapshot,
+    runBrowserShortcut: () => {},
+  } as unknown as ApplicationMenuCollaborators
 
+  installApplicationMenu(deps, collaborators)
   return {
-    installApplicationMenu: exports.installApplicationMenu,
-    refreshApplicationMenu: exports.refreshApplicationMenu,
-    syncApplicationUpdateMenu: exports.syncApplicationUpdateMenu,
     getAppMenu: () => installedAppMenu,
-    getDockMenu: () => installedDockMenu,
+    /** The Dock menu built by the latest install: the last template built that is not the application menu. */
+    getDockMenu: () => built.findLast((template) => template !== installedAppMenu) ?? [],
     getUpdateItem: () => findUpdateItem(installedAppMenu),
   }
 }
 
-test('menu catalog covers macOS HIG terminology and source files carry no typeof t fallbacks', () => {
+test('menu catalog covers macOS HIG terminology', () => {
   assert.equal(zhCN.appMenu?.view, '显示')
   assert.equal(zhCN.appMenu?.keepInDock, '在程序坞中保留…')
   assert.equal(zhCN.appMenu?.role?.hide, '隐藏 {{name}}')
@@ -198,14 +176,6 @@ test('menu catalog covers macOS HIG terminology and source files carry no typeof
   assert.equal(zhCN.contextMenu?.tab?.deleteWorktree, '删除 Worktree…')
   assert.equal(zhCN.appMenu?.dock?.newIncognitoWindow, '新建无痕窗口')
   assert.equal(zhCN.contextMenu?.space?.setProfile, '设置配置')
-
-  const appMenuSource = readFileSync(new URL('../../src/main/lib/application-menu.ts', import.meta.url), 'utf8')
-  const bookmarkOverflowSource = readFileSync(
-    new URL('../../src/main/features/bookmarks/bookmark-overflow-menu.ts', import.meta.url),
-    'utf8',
-  )
-  assert.doesNotMatch(appMenuSource, /typeof t === 'function'|function tr\(|localizeUpdateButtonLabel/)
-  assert.doesNotMatch(bookmarkOverflowSource, /typeof t === 'function'|\bconst tr =/)
 })
 
 test('application menu leaves Electron role labels unset in English and includes {{name}} in zh-CN', (context) => {
@@ -213,12 +183,8 @@ test('application menu leaves Electron role labels unset in English and includes
     syncRadiusLanguage('en')
   })
 
-  const deps = createMenuDeps()
-  const shortcutSnapshot = buildTestShortcutSnapshot()
-  const harness = loadApplicationMenuHarness(shortcutSnapshot)
-
   syncRadiusLanguage('en')
-  harness.installApplicationMenu(deps)
+  const harness = installMenuOnMac(context, buildTestShortcutSnapshot())
   const enMenu = harness.getAppMenu()
   assert.deepEqual(
     enMenu.map((item) => item.label ?? `role:${String(item.role)}`),
@@ -245,7 +211,7 @@ test('application menu leaves Electron role labels unset in English and includes
   )
 
   syncRadiusLanguage('zh-CN')
-  harness.refreshApplicationMenu()
+  refreshApplicationMenu()
   const zhMenu = harness.getAppMenu()
   assert.deepEqual(
     zhMenu.map((item) => item.label),
@@ -344,19 +310,18 @@ test('getNativeUpdatePresentation translation keys match English buttonLabel and
     { patch: { status: 'downloaded', canInstall: true }, zhExpected: '重新启动以更新' },
   ]
 
-  const harness = loadApplicationMenuHarness(buildTestShortcutSnapshot())
-  harness.installApplicationMenu(createMenuDeps())
+  const harness = installMenuOnMac(context, buildTestShortcutSnapshot())
 
   for (const { patch, zhExpected } of cases) {
     const state = { ...baseState, ...patch }
     const presentation = getNativeUpdatePresentation(state)
 
     syncRadiusLanguage('en')
-    harness.syncApplicationUpdateMenu(state)
+    syncApplicationUpdateMenu(state)
     assert.equal(harness.getUpdateItem()?.label, presentation.buttonLabel)
 
     syncRadiusLanguage('zh-CN')
-    harness.syncApplicationUpdateMenu(state)
+    syncApplicationUpdateMenu(state)
     assert.equal(harness.getUpdateItem()?.label, zhExpected)
   }
 })
@@ -366,7 +331,6 @@ test('application menu preserves user action label overrides in both English and
     syncRadiusLanguage('en')
   })
 
-  const deps = createMenuDeps()
   const shortcutSnapshot = buildTestShortcutSnapshot().map((entry) => {
     if (entry.id === 'tabs.new') {
       return { ...entry, label: 'My new tab', labelOverridden: true }
@@ -379,10 +343,8 @@ test('application menu preserves user action label overrides in both English and
     }
     return entry
   })
-  const harness = loadApplicationMenuHarness(shortcutSnapshot)
-
   syncRadiusLanguage('en')
-  harness.installApplicationMenu(deps)
+  const harness = installMenuOnMac(context, shortcutSnapshot)
   const enFileSubmenu = (harness.getAppMenu()[1].submenu ?? []) as Array<{ label?: string }>
   const enFileLabels = enFileSubmenu.map((item) => item.label).filter(Boolean)
   assert.ok(enFileLabels.includes('My new tab'))
@@ -390,7 +352,7 @@ test('application menu preserves user action label overrides in both English and
   assert.ok(enFileLabels.includes('Restore recent tab'))
 
   syncRadiusLanguage('zh-CN')
-  harness.refreshApplicationMenu()
+  refreshApplicationMenu()
   const zhFileSubmenu = (harness.getAppMenu()[1].submenu ?? []) as Array<{ label?: string }>
   const zhFileLabels = zhFileSubmenu.map((item) => item.label).filter(Boolean)
   assert.ok(zhFileLabels.includes('My new tab'), `expected custom label preserved in zh-CN File menu, got ${zhFileLabels.join(', ')}`)
@@ -586,55 +548,24 @@ test('bookmark, extension, navigation-history, and text context menus localize c
   })
 
   const shownBookmarkMenus: Array<Array<{ label?: string; type?: string; submenu?: Array<{ label?: string }> }>> = []
-  const bookmarkApi = loadSourceDeclarations(
-    'src/main/features/bookmarks/bookmark-overflow-menu.ts',
-    ['showBookmarkContextMenuAt', 'normalizeBookmarkBarVisibility', 'showBookmarkBarContextMenuAt'],
-    {
-      t,
-      Menu: {
-        buildFromTemplate: (template: Array<{ label?: string; type?: string; submenu?: Array<{ label?: string }> }>) => {
-          shownBookmarkMenus.push(template)
-          return { popup: ({ callback }: { callback: () => void }) => callback() }
-        },
+  const bookmarkDeps = {
+    Menu: {
+      buildFromTemplate: (template: Array<{ label?: string; type?: string; submenu?: Array<{ label?: string }> }>) => {
+        shownBookmarkMenus.push(template)
+        return { popup: ({ callback }: { callback: () => void }) => callback() }
       },
     },
-  )
-
-  const extensionApi = loadSourceDeclarations(
-    'src/main/features/browser-extensions/lib/action-context-menu.ts',
-    ['contextMenuLabel', 'normalizeMenuActions', 'buildExtensionActionContextMenuItems'],
-    { t },
-  )
-
-  const navHistoryApi = loadSourceDeclarations(
-    'src/main/features/navigation/navigation-history-menu.ts',
-    ['MAX_MENU_LABEL_LENGTH', 'MAX_MENU_ENTRIES', 'normalizeMenuEntry', 'menuLabelForEntry', 'buildNavigationHistoryMenuItems'],
-    { t },
-  )
-
-  const textMenuApi = loadSourceDeclarations(
-    'src/main/lib/text-context-menu.ts',
-    [
-      'MAX_SPELLING_SUGGESTIONS',
-      'buildTextContextMenuTemplate',
-      'appendLinkItems',
-      'appendImageItems',
-      'appendEditableItems',
-      'appendSpellingSuggestions',
-      'appendSelectionItems',
-      'trimTrailingSeparators',
-    ],
-    {
-      t,
-      shell: { openExternal: async () => {} },
-      electronClipboard: { writeText: async () => {} },
-    },
-  )
+  } as unknown as BookmarkContextMenuDeps
+  type MenuWindow = Parameters<typeof showBookmarkContextMenuAt>[0]
+  const textMenuDeps = {
+    shell: { openExternal: async () => {} },
+    electronClipboard: { writeText: async () => {} },
+  } as unknown as TextContextMenuDeps
 
   syncRadiusLanguage('zh-CN')
 
-  await bookmarkApi.showBookmarkContextMenuAt({}, 0, 0, 'bookmark')
-  await bookmarkApi.showBookmarkBarContextMenuAt({}, 0, 0, 'newtab')
+  await showBookmarkContextMenuAt({} as MenuWindow, 0, 0, 'bookmark', bookmarkDeps)
+  await showBookmarkBarContextMenuAt({} as MenuWindow, 0, 0, 'newtab', bookmarkDeps)
   assert.deepEqual(
     shownBookmarkMenus[0].map((item) => (item.type === 'separator' ? '-' : item.label)),
     ['重命名…', '编辑网址…', '移动到', '-', '删除', '-', '管理书签…'],
@@ -644,7 +575,7 @@ test('bookmark, extension, navigation-history, and text context menus localize c
     ['新建文件夹…', '管理书签…', '-', '显示书签栏'],
   )
 
-  const extItems = extensionApi.buildExtensionActionContextMenuItems(
+  const extItems = buildExtensionActionContextMenuItems(
     {
       extensionId: 'ext-1',
       extensionName: '',
@@ -675,7 +606,7 @@ test('bookmark, extension, navigation-history, and text context menus localize c
     ],
   )
 
-  const navItems = navHistoryApi.buildNavigationHistoryMenuItems(
+  const navItems = buildNavigationHistoryMenuItems(
     {
       direction: 'back',
       entries: [{ index: 0, title: '', url: '' }],
@@ -689,8 +620,8 @@ test('bookmark, extension, navigation-history, and text context menus localize c
     ['无标题', '-', '显示全部历史记录'],
   )
 
-  const textItems = textMenuApi.buildTextContextMenuTemplate(
-    { copyImageAt: () => {}, replaceMisspelling: () => {} },
+  const textItems = buildTextContextMenuTemplate(
+    { copyImageAt: () => {}, replaceMisspelling: () => {} } as unknown as Parameters<typeof buildTextContextMenuTemplate>[0],
     {
       linkURL: 'https://radius.dev',
       isEditable: true,
@@ -702,7 +633,8 @@ test('bookmark, extension, navigation-history, and text context menus localize c
         canPaste: true,
         canSelectAll: true,
       },
-    },
+    } as Parameters<typeof buildTextContextMenuTemplate>[1],
+    textMenuDeps,
   ) as Array<{ label?: string; type?: string }>
   assert.deepEqual(
     textItems.map((item) => (item.type === 'separator' ? '-' : item.label)),
@@ -716,8 +648,6 @@ test('every menu-bearing shortcut stays aligned with English catalog and transla
   })
 
   const shortcutSnapshot = buildTestShortcutSnapshot().filter((entry) => Boolean(entry.menu))
-  const harness = loadApplicationMenuHarness(shortcutSnapshot)
-  const deps = createMenuDeps()
 
   const collectLabels = (items: Array<Record<string, unknown>>): string[] =>
     items.flatMap((item) => [
@@ -726,11 +656,11 @@ test('every menu-bearing shortcut stays aligned with English catalog and transla
     ])
 
   syncRadiusLanguage('en')
-  harness.installApplicationMenu(deps)
+  const harness = installMenuOnMac(context, shortcutSnapshot)
   const enLabels = new Set(collectLabels(harness.getAppMenu()))
 
   syncRadiusLanguage('zh-CN')
-  harness.refreshApplicationMenu()
+  refreshApplicationMenu()
   const zhLabels = new Set(collectLabels(harness.getAppMenu()))
 
   assert.ok(shortcutSnapshot.length >= 40)

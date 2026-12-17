@@ -2,6 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import type { MenuItemConstructorOptions } from 'electron'
+import '../helpers/electron.ts'
+import type { ApplicationMenuCollaborators, ApplicationMenuDeps } from '../../src/main/lib/application-menu'
+import type { BrowserShellUpdateState } from '../../src/shared/updates/contracts'
+
+// Dynamic, so the Electron stand-in is in place before the module loads.
+const { buildApplicationMenuTemplate } = await import('../../src/main/lib/application-menu.ts')
 
 const repoRoot = resolve(import.meta.dirname, '../..')
 
@@ -24,22 +31,56 @@ test('browser cell top bar forwards all site-menu actions required by the addres
   assert.match(cellTopBarSource, /setAutoPipEnabled=\{cell\.actions\.setAutoPipEnabled\}/)
 })
 
-test('application menu exposes the default-browser action', () => {
-  const applicationMenuSource = source('src/main/lib/application-menu.ts')
-  const mainSource = source('src/main/index.ts')
-  const defaultBrowserSource = source('src/main/features/default-browser/default-browser.ts')
+function buildAppSubmenu(deps: ApplicationMenuDeps): MenuItemConstructorOptions[] {
+  const template = buildApplicationMenuTemplate(deps, {
+    platform: 'darwin',
+    isPackaged: true,
+    appName: 'Radius',
+    showReplayMenu: false,
+    shortcutSnapshot: [],
+    collaborators: {
+      Menu: {} as ApplicationMenuCollaborators['Menu'],
+      getEffectiveShortcutEntries: () => [],
+      runBrowserShortcut: () => {},
+    },
+  })
+  const appMenu = template.find((item) => item.label === 'Radius')
+  assert.ok(Array.isArray(appMenu?.submenu), 'the Radius app menu exists')
+  return appMenu.submenu
+}
 
-  assert.match(applicationMenuSource, /setDefaultBrowser: \(\) => void/)
-  assert.match(applicationMenuSource, /isDefaultBrowser: \(\) => boolean/)
-  assert.match(applicationMenuSource, /label: 'Set as Default Browser'/)
-  assert.match(applicationMenuSource, /enabled: !isDefaultBrowser/)
-  assert.match(applicationMenuSource, /click: \(\) => deps\.setDefaultBrowser\(\)/)
-  assert.match(
-    mainSource,
-    /setDefaultBrowser: \(\) => \{\s*setDefaultBrowser\(\)\s*refreshApplicationMenu\(\)\s*\}/,
-  )
-  assert.match(mainSource, /isDefaultBrowser: \(\) => getDefaultBrowserStatus\(\)\.isDefault/)
-  assert.match(defaultBrowserSource, /export function setDefaultBrowser\(\): SetDefaultBrowserResponse/)
-  assert.match(defaultBrowserSource, /ipcMain\.handle\(DEFAULT_BROWSER_SET_CHANNEL/)
-  assert.match(defaultBrowserSource, /return setDefaultBrowser\(\)/)
+function createMenuDeps(isDefaultBrowser: boolean, calls: string[]): ApplicationMenuDeps {
+  const record = (name: string) => () => {
+    calls.push(name)
+  }
+  return {
+    createWindow: record('createWindow'),
+    createPrivateWindow: record('createPrivateWindow'),
+    openSettings: record('openSettings'),
+    getUpdateState: () => ({ status: 'idle' }) as BrowserShellUpdateState,
+    runUpdateAction: record('runUpdateAction'),
+    openProfileWindow: record('openProfileWindow'),
+    createSpace: record('createSpace'),
+    setDefaultBrowser: record('setDefaultBrowser'),
+    keepInDock: record('keepInDock'),
+    isDefaultBrowser: () => isDefaultBrowser,
+    listProfiles: () => [],
+    getFocusedProfileId: () => null,
+  }
+}
+
+test('application menu exposes the default-browser action', () => {
+  const calls: string[] = []
+  const item = buildAppSubmenu(createMenuDeps(false, calls))
+    .find((entry) => entry.label === 'Set as Default Browser')
+  assert.ok(item, 'the app menu has Set as Default Browser')
+  assert.equal(item.enabled, true)
+  assert.equal(typeof item.click, 'function')
+  item.click?.({} as Electron.MenuItem, undefined, {} as Electron.KeyboardEvent)
+  assert.deepEqual(calls, ['setDefaultBrowser'])
+
+  // Already the default browser: the item stays visible but cannot be picked.
+  const alreadyDefault = buildAppSubmenu(createMenuDeps(true, []))
+    .find((entry) => entry.label === 'Set as Default Browser')
+  assert.equal(alreadyDefault?.enabled, false)
 })

@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runInNewContext } from 'node:vm'
 import test from 'node:test'
+import '../helpers/electron.ts'
 import { SecureJsonStore, type SecureJsonStoreRuntime } from '../../src/main/lib/storage/secure-json-store'
 import { SecureJsonStoreTransientCryptoError } from '../../src/main/lib/storage/secure-json-store-errors'
-import type {
-  BrowserShellWorkOSAuthPasswordResult,
-  BrowserShellWorkOSAuthSession,
-} from '../../src/shared/workos-auth/contracts'
+import type { WorkOSAuthDeps } from '../../src/main/lib/workos-auth/auth'
 
-const require = createRequire(import.meta.url)
-const { transformSync } = createRequire(require.resolve('tsx/package.json'))('esbuild')
+// Dynamic, so the Electron stand-in is in place before the module loads.
+const { createWorkOSAuth } = await import('../../src/main/lib/workos-auth/auth.ts')
 
 function makeJwt(payload: { exp: number; sid: string }): string {
   const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
@@ -39,27 +35,22 @@ type StoredState = {
   } | null
 }
 
-type AuthHarnessExports = {
-  getAccessToken(): Promise<string | null>
-  getSession(options?: { rejectIfUnavailable?: boolean }): Promise<BrowserShellWorkOSAuthSession>
-  clearSession(): Promise<void>
-  passwordSignIn(request: { email: string; password: string }): Promise<BrowserShellWorkOSAuthPasswordResult>
-  getSignInUrl(request?: { provider?: string }): Promise<string>
+type FakeResponse = {
+  ok: boolean
+  status: number
+  headers: { get: (name: string) => string | null }
+  text: () => Promise<string>
 }
 
+/** Builds a fresh auth instance whose store, network and error reporting the test controls. */
 function loadAuthModule(options: {
   initialState?: StoredState | null
   loadHook?: (attempt: number, current: StoredState | null) => Promise<StoredState | null>
   saveHook?: (next: StoredState) => Promise<void>
   clearHook?: () => Promise<void>
   /** Replaces the in-memory store double, e.g. with the real SecureJsonStore. */
-  storeModule?: { SecureJsonStore: unknown }
-  fetchImpl?: (url: string, init: { body: string }) => Promise<{
-    ok: boolean
-    status: number
-    headers: { get: (name: string) => string | null }
-    text: () => Promise<string>
-  }>
+  createStore?: WorkOSAuthDeps['createStore']
+  fetchImpl?: (url: string, init: { body: string }) => Promise<FakeResponse>
 }) {
   let state: StoredState | null = options.initialState ? structuredClone(options.initialState) : null
   let loadAttempt = 0
@@ -67,100 +58,64 @@ function loadAuthModule(options: {
   const clearCount = { value: 0 }
   const reported: { error: unknown; context: Record<string, unknown> }[] = []
 
-  const { code } = transformSync(
-    readFileSync(new URL('../../src/main/lib/workos-auth/auth.ts', import.meta.url), 'utf8'),
-    {
-      loader: 'ts',
-      format: 'cjs',
-      define: {
-        'import.meta': JSON.stringify({
-          env: {
-            MAIN_VITE_WORKOS_CLIENT_ID: 'test-client',
-            MAIN_VITE_INSPECTOR_API_BASE_URL: 'https://auth.invalid',
-          },
-        }),
-      },
+  // Like the real store, a read keeps returning the old state until a write
+  // has finished.
+  const memoryStore = {
+    readUnavailable: null,
+    async load() {
+      loadAttempt += 1
+      if (options.loadHook) {
+        return await options.loadHook(loadAttempt, state ? structuredClone(state) : null)
+      }
+      return state ? structuredClone(state) : null
     },
-  )
-
-  const module = { exports: {} as AuthHarnessExports }
-  const dependencies: Record<string, unknown> = {
-    electron: {
-      net: {
-        fetch: options.fetchImpl ?? (async () => {
-          throw new Error('Unexpected fetch call')
-        }),
-      },
+    async save(next: StoredState) {
+      saveCount.value += 1
+      if (options.saveHook) {
+        await options.saveHook(structuredClone(next))
+      }
+      state = structuredClone(next)
     },
-    '@main/lib/observability/operation': {
-      observeOperation: (_opts: unknown, fn: () => unknown) => fn(),
-      ownedServiceTraceHeaders: () => ({}),
-    },
-    './client-loader': {
-      createWorkOSClientLoader: () => async () => ({
-        pkce: {
-          generate: async () => ({ codeVerifier: 'verifier-1', codeChallenge: 'challenge-1' }),
-        },
-        userManagement: {
-          getAuthorizationUrl: (params: Record<string, string>) =>
-            `https://auth.invalid/authorize?state=${encodeURIComponent(params.state)}`,
-          getLogoutUrl: () => 'https://auth.invalid/logout',
-        },
-      }),
-    },
-    './callback-url': {},
-    './protocol': { WORKOS_AUTH_REDIRECT_URI: 'radius://auth/callback' },
-    './debug': { workOSAuthDebug: () => {} },
-    '../observability/sentry-platform': {
-      captureMainException: (error: unknown, context: Record<string, unknown> = {}) => {
-        reported.push({ error, context })
-      },
-    },
-    '../storage/secure-json-store-errors': { SecureJsonStoreTransientCryptoError },
-    '../storage/secure-json-store': options.storeModule ?? {
-      SecureJsonStore: class {
-        async load() {
-          loadAttempt += 1
-          if (options.loadHook) {
-            return await options.loadHook(loadAttempt, state ? structuredClone(state) : null)
-          }
-          return state ? structuredClone(state) : null
-        }
-        async save(next: StoredState) {
-          saveCount.value += 1
-          if (options.saveHook) {
-            await options.saveHook(structuredClone(next))
-          }
-          state = structuredClone(next)
-        }
-        // Like the real store, a read keeps returning the old state until the
-        // write has finished.
-        async clear() {
-          clearCount.value += 1
-          if (options.clearHook) {
-            await options.clearHook()
-          }
-          state = null
-        }
-      },
+    async clear() {
+      clearCount.value += 1
+      if (options.clearHook) {
+        await options.clearHook()
+      }
+      state = null
     },
   }
 
-  runInNewContext(code, {
-    module,
-    exports: module.exports,
-    console,
-    Buffer,
-    URL,
-    AbortSignal,
-    setTimeout,
-    clearTimeout,
-    process: { platform: process.platform, env: {} },
-    require: (name: string) => (name in dependencies ? dependencies[name] : require(name)),
+  const fetchImpl = options.fetchImpl ?? (async () => {
+    throw new Error('Unexpected fetch call')
   })
+  const fakeWorkOSClient = {
+    pkce: {
+      generate: async () => ({ codeVerifier: 'verifier-1', codeChallenge: 'challenge-1' }),
+    },
+    userManagement: {
+      getAuthorizationUrl: (params: { state?: string }) =>
+        `https://auth.invalid/authorize?state=${encodeURIComponent(params.state ?? '')}`,
+      getLogoutUrl: () => 'https://auth.invalid/logout',
+    },
+  }
+
+  const deps: WorkOSAuthDeps = {
+    clientId: 'test-client',
+    backendBaseUrl: 'https://auth.invalid',
+    fetch: async (url, init) => await fetchImpl(url, { body: String(init.body) }) as unknown as Response,
+    observeOperation: (_name, operation) => operation(),
+    ownedServiceTraceHeaders: () => ({}),
+    captureMainException: (error: unknown, context: Record<string, unknown> = {}) => {
+      reported.push({ error, context })
+    },
+    createWorkOSClientLoader: () => async () =>
+      fakeWorkOSClient as unknown as Awaited<ReturnType<ReturnType<WorkOSAuthDeps['createWorkOSClientLoader']>>>,
+    createStore: options.createStore ?? (() => memoryStore as unknown as ReturnType<WorkOSAuthDeps['createStore']>),
+    debug: () => {},
+  }
 
   return {
-    auth: module.exports,
+    auth: createWorkOSAuth(deps),
     getState: () => (state ? structuredClone(state) : null),
     saveCount,
     clearCount,
@@ -704,16 +659,11 @@ test('with the real store, a getSession during sign-out cannot bring the session
       decryptStringAsync: async (buffer) => ({ result: buffer.toString('utf8') }),
     },
   }
-  class TestRuntimeStore<T> extends SecureJsonStore<T> {
-    constructor(options: ConstructorParameters<typeof SecureJsonStore<T>>[0]) {
-      super(options, runtime)
-    }
-  }
 
   let refreshRequests = 0
   const loginJwt = makeJwt({ exp: Math.floor((Date.now() - 60_000) / 1000), sid: 'sid-old' })
   const harness = loadAuthModule({
-    storeModule: { SecureJsonStore: TestRuntimeStore },
+    createStore: (storeOptions) => new SecureJsonStore(storeOptions, runtime),
     fetchImpl: async (url) => {
       if (url.endsWith('/refresh')) {
         refreshRequests += 1

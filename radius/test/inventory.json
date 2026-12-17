@@ -78,7 +78,6 @@
       "radius/test/contentview/contentview-html-fullscreen-contract.test.ts",
       "radius/test/contentview/contentview-native-device-chooser-contract.test.ts",
       "radius/test/dev/default-browser-url-handoff.test.mjs",
-      "radius/test/dev/dev-menu-contract.test.mjs",
       "radius/test/downloads/downloads-contract.test.ts",
       "radius/test/extensions/radius-core-extension-contract.test.ts",
       "radius/test/extensions/radius-core-extension-loader.test.ts",

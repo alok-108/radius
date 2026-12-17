@@ -90,6 +90,9 @@ const HISTORY_MENU_LABEL_LENGTH = 70
 const UPDATE_MENU_ITEM_ID = 'radius-update'
 
 let lastInstalledMenuDeps: ApplicationMenuDeps | null = null
+// The collaborators the installed menu was built with, so a rebuild or an
+// in-place update reaches the same Menu.
+let lastInstalledCollaborators: ApplicationMenuCollaborators = defaultCollaborators
 let menuAcceleratorsSuspended = false
 
 function activeDateLocale(): string {
@@ -191,17 +194,17 @@ export function setApplicationMenuAcceleratorsSuspended(suspended: boolean): voi
     return
   }
   if (lastInstalledMenuDeps) {
-    installApplicationMenu(lastInstalledMenuDeps)
+    installApplicationMenu(lastInstalledMenuDeps, lastInstalledCollaborators)
   }
 }
 
 export function refreshApplicationMenu(): void {
   if (!lastInstalledMenuDeps) return
-  installApplicationMenu(lastInstalledMenuDeps)
+  installApplicationMenu(lastInstalledMenuDeps, lastInstalledCollaborators)
 }
 
 export function syncApplicationUpdateMenu(state: BrowserShellUpdateState): void {
-  const item = Menu.getApplicationMenu()?.getMenuItemById(UPDATE_MENU_ITEM_ID)
+  const item = lastInstalledCollaborators.Menu.getApplicationMenu()?.getMenuItemById(UPDATE_MENU_ITEM_ID)
   if (!item) return
   const presentation = getNativeUpdatePresentation(state)
   item.label = formatUpdateMenuLabel(presentation)
@@ -772,6 +775,7 @@ export function installApplicationMenu(
   collaborators: ApplicationMenuCollaborators = defaultCollaborators,
 ): void {
   lastInstalledMenuDeps = deps
+  lastInstalledCollaborators = collaborators
   if (menuAcceleratorsSuspended) return
   const template = buildApplicationMenuTemplate(deps, { collaborators })
   collaborators.Menu.setApplicationMenu(collaborators.Menu.buildFromTemplate(template))

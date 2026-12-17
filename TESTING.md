@@ -123,7 +123,7 @@ The rule may select too much; it must never select too little. A "SELECTION MISS
 
 What is not yet as this document says. Each number comes from `pnpm check:test-inventory`, and each may only go down.
 
-- **67 test files still assert on source text.** They are listed under `sourceText` in [`radius/test/inventory.json`](./radius/test/inventory.json). 62 of them read `radius/src/main/index.ts`, a file of nearly 10,000 lines whose handlers are written inline and cannot be imported; they convert when those handlers move into feature modules that take their collaborators as an argument. The other five run logic cut out of closures inside `use-contentview-runtime.ts`, `tabs-bar.tsx` and the tab tear-out handlers.
+- **66 test files still assert on source text.** They are listed under `sourceText` in [`radius/test/inventory.json`](./radius/test/inventory.json). 61 of them read `radius/src/main/index.ts`, a file of nearly 10,000 lines whose handlers are written inline and cannot be imported; they convert when those handlers move into feature modules that take their collaborators as an argument. The other five run logic cut out of closures inside `use-contentview-runtime.ts`, `tabs-bar.tsx` and the tab tear-out handlers.
 - **88 end-to-end files run in no CI job.** They launch the built app. Run them with `pnpm test:macos-e2e`.
 - **28 files are run by hand** (the `manual` lane), each for the reason in its header. Five of them are switched on by an environment variable and currently fail when switched on: [#649](https://github.com/sandbox-technologies/radius/issues/649).
 - **Two known bugs are tracked as `todo` tests**: [#641](https://github.com/sandbox-technologies/radius/issues/641) and [#642](https://github.com/sandbox-technologies/radius/issues/642).
