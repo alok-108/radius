@@ -358,6 +358,37 @@
     "passed": false,
     "next": "Persist surface-local selection and a stable transcript reading anchor, then restore only after matching editor/history hydration. Do not share state across two surfaces of one conversation, steal focus, scan all history on each scroll, serialize the large draft on every selection event, or replay restoration over new user input. Integrate with the virtual transcript's own anchoring, not a competing DOM-scroll loop. Rerun unchanged exact-state assertions after the fix."
   },
+  "coldViewStateIteration": {
+    "selectionAndReadingImplementation": "0712fd2663b72637fa8661bc862b74597073f9a3",
+    "warmSelectionDirectionFix": "a66000c63ec915c5c290edca1040654fade8b2f0",
+    "foregroundFixture": "a0380f745c233a382b92f547f55d3c299d926cd9",
+    "focusedSelectionAndVirtualAnchorTests": { "passed": 17, "failed": 0 },
+    "chatSurfaceSuite": { "passed": 897, "failed": 0 },
+    "streamingSuite": { "passed": 217, "failed": 0 },
+    "focusAndPageStateTests": { "passed": 29, "failed": 0 },
+    "draftAndRouteTests": { "passed": 5, "failed": 0 },
+    "webTypecheck": "Not green: 204 lines of diagnostics outside changed production files after fixing the introduced missing effect return. Root solution tsc with files:[] does not qualify the referenced projects.",
+    "reactDoctor": "12 broader-branch warnings; not a clean audit",
+    "backgroundWindowRun": {
+      "run": "packaged-space-vm-m2ANxF",
+      "resultSha256": "3d13b9cb18d1431aee3cc2716718927ac958664ed5237c7c2caf53c392b15ce3",
+      "cleanupSha256": "a3bdbb4f57523f49ddd361901cda08233889c0a088bd93e547c870d064218537",
+      "cleanupVerified": true,
+      "readingAnchorBeforeAndAfter": "user-surface-state-a-message-24",
+      "readingOffsetBeforeAndAfterPx": -494,
+      "draftAndAttachmentBytes": "exact",
+      "selection": "Correct persisted 121/61 ProseMirror positions, but DOM selection absent and document.hasFocus() false. General memory harness suppresses window activation; this result does not establish foreground selection behavior. No focus was forced by the product restoration code."
+    },
+    "foregroundSetupFirstAttempt": {
+      "run": "packaged-space-vm-u1PfaG",
+      "resultSha256": "a97a44170c74e46f6d1bdc6b9043f3a8c2ee2a565e19df2b22cde83cb4f23ef1",
+      "cleanupSha256": "f47de38d2a192bf60c6263e5645ff56f936d81fc905e96f286aea22a89816bd8",
+      "cleanupVerified": true,
+      "outcome": "Fixture targeted the hidden native-model BrowserWindow, not its visible viewport presentation owner; foreground precondition timed out. Corrected to the same hostWindowId lookup used by existing native visual tests. Not a product acceptance failure."
+    },
+    "policy": "Separate small surface/conversation metadata. No full draft serialization per caret change, no full-history scan per scroll, no independent competing scroll loop, no selection-forced focus; new input cancels pending selection restoration and user scroll cancels cold anchor restoration.",
+    "next": "Complete the actual-foreground packaged run on the rebuilt source, preserving all original exact-state assertions. No full cold-state acceptance yet."
+  },
   "limitations": [
     "Previous 15-minute candidate-only results do not prove a whole-app speedup or establish whether stress failures are regressions.",
     "The post-failure execution control supports the lifecycle execution-protection fix; it is not a passing combined profile or a before/after speedup.",
