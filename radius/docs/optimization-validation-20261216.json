@@ -48,7 +48,7 @@
     "physicalFrameLatencyAndBlankFrames": "pending",
     "checkpointAbortRecovery": "Three native regressions passed. Current-toolchain combined run Z569pi reached natural retirement: three checkpointed hosts, two observed stably checkpointed, 24 discarded tabs, no sampled aborting hosts or unexpected cold-host wakes. Overall run failed the interaction deadline; retirement observations do not qualify the complete workload.",
     "repeatedCloseAndMemorySettlement": "Matched repeat yvuGFu versus native-cache candidate fjQVLS completed three normal-close cycles each. All 48 interactions and exact output/drafts passed on both. Before retained all 24 closed pages; after retained none. Final app physical footprint 3922.36 versus 533.86 MiB (86.39% lower). One sequential memory comparison, not a hard-cap, long-soak or latency qualification. Cold chat state remains pending; historical failures preserved.",
-    "draftAttachmentSelectionScrollAndExactOutput": "Warm switching passes: three surfaces, 12 switches and two exact replay streams. Cold draft/attachment bytes and historical anchor/offset now survive. ZTBtgr verifies the native-focus fix but still finds no editor selection; readiness fix 9e504578 passes regression tests, while its first VM retest aborted for host storage before the workload. Full cold-state gate remains open.",
+    "draftAttachmentSelectionScrollAndExactOutput": "Radius 34f87b52 with exact Electron f3202889 passes 12 warm switches, two exact 1200-tick streams and all three cold restores in rFZBqO. Draft/file bytes, backwards selection and reading anchor/offset survive without post-return DOM repair. This is one passing state run, not a memory-bound or complete performance pass. Repeat on corrected Electron 1eac710b and investigate any recurrence of the earlier intermittent missing transcript.",
     "finalCommitCIAndPackage": "pending"
   },
   "focusedChecks": {
@@ -465,9 +465,86 @@
     "upstreamAuthAndInstallTests": { "passed": 42, "failed": 0 },
     "scopedProductionLint": "passed",
     "electronBuildScriptTests": { "passed": 27, "failed": 0 },
-    "runtime": "Not yet built/qualified at these merge commits. Prior exact artifacts remain pinned to their original commits; no relabeling.",
-    "storage": "Host free space about 7.3 GiB after startup abort/verified cleanup, below the unchanged 8-GiB VM and 14-GiB canonical build floors. Removed only confirmed unused generated packages/downloaded build caches; source edits, active apps, profiles and evidence retained. Package-manager prune found zero unreferenced packages. No workload was accepted under the reserve.",
+    "runtime": "Canonical Radius 11713e0c and exact Electron f3202889 preview now built and packaged; complete package verifier passed. Vubb2D passes 12 warm switches and two cold restores, then loses the third selection. Vekb8g proves the third stored selection was already collapsed before close and later times out waiting for its transcript. Full cold-state acceptance remains open; fixes and immutable evidence follow below.",
+    "storage": "Recovered headroom by removing confirmed unused generated dependencies/native outputs, inactive historical browser caches and signed old import-app extractions with recovery archives retained. Both new VM attempts completed without weakening the 8-GiB floor. Source, active apps, profiles, history/drafts, recordings and receipts preserved. Host reserve samples now also record allocated VM disk bytes.",
     "acceptance": "Not merge/release-qualified. Cold-state runtime, complete long combined workload, alternating paired comparisons, physical frames and final CI remain open."
+  },
+  "currentMergedColdStateRetest": {
+    "radiusProduction": "11713e0cf4c583d06ee4cc556bde7c655c116dc1",
+    "electronProduction": "f3202889fd81b78c3b04996a2c2a57d06897500c",
+    "preview": "candidate_6JGB-JPR-1s_SA2Vqc9BcJHM",
+    "packageReceipt": "tmp/validation-package-current-main-cold-focus-receipt.json",
+    "asarSha256": "da616856c086ba8ac02e1c935ff1649018cda54d040e019d43178b42b72f0623",
+    "frameworkSha256": "a831956e0269bbb0fdd8815d3adf51492384fdb11de2e5c33e4e0e271f21d231",
+    "coldSelectionRun": {
+      "run": "packaged-space-vm-Vubb2D",
+      "resultSha256": "de1339863f741e9f161a32b1967f4436bdc3cd439260b472af37ee418ef493d9",
+      "cleanupSha256": "3ec6482b40a21ee05c1e3fb3d572103bcbb0d2e09757dcc2b15e2f5531800b87",
+      "warmSwitches": 12,
+      "exactReplayStreams": 2,
+      "ticks": 1200,
+      "coldRestoresPassed": 2,
+      "coldRestoresObserved": 3,
+      "thirdSelectionExpected": {
+        "anchor": 200,
+        "focus": 100
+      },
+      "thirdSelectionActual": {
+        "anchor": 33042,
+        "focus": 33042
+      },
+      "thirdDraftFilesAndReadingAnchor": "exact",
+      "cleanupVerified": true
+    },
+    "attributionRun": {
+      "run": "packaged-space-vm-Vekb8g",
+      "resultSha256": "2f40988e374f5ddb560aa84824ccb267d046e280a868198d8a7177c1f903f9b4",
+      "cleanupSha256": "f434306c0d96a86fbf94fa427a37c25ec10fa7e6dd3c3d2d39165d0b1c455010",
+      "coldRestoresPassed": 2,
+      "cleanupVerified": true,
+      "thirdStoredSelectionBeforeClose": {
+        "anchor": 33043,
+        "head": 33043
+      },
+      "thirdFailure": "Transcript hydration timed out: exact draft/file and focus present but no message keys. Separately unresolved, not mislabeled as selection success or fixed by unit tests."
+    },
+    "corrections": {
+      "radiusCommit": "34f87b521a5bac6dd94654de40e9877a0d547a88",
+      "repeatedFocus": "Actual focus callback with real Tiptap editor fails before: requested native focus moves an already-focused selection to document end. Preserve the current range for idempotent focus.",
+      "identicalHydration": "Real editor regression fails before: equivalent setContent replaces the immutable document and drops the restored-selection hold. Keep the hold only while size/text fingerprint match; new input or changed content still wins.",
+      "selectionTestsPassed": 14,
+      "chatSurfaceTestsPassed": 903,
+      "streamingTestsPassed": 217,
+      "focusControlsPassed": 33,
+      "scopedEslint": "passed",
+      "reactDoctor": "12 broader-branch warnings, score 78; not a clean audit",
+      "canonicalBuild": "passed",
+      "runtime": "First exact after-package cold-state run rFZBqO passed; repeat qualification on updated Electron remains open."
+    },
+    "selectionAfterRun": {
+      "run": "packaged-space-vm-rFZBqO",
+      "radiusProduction": "34f87b521a5bac6dd94654de40e9877a0d547a88",
+      "electronProduction": "f3202889fd81b78c3b04996a2c2a57d06897500c",
+      "resultSha256": "813fb0d6735f81c6aa002c927314c19bfa48ba6fb4bf55bd32f87f685b858fdc",
+      "cleanupSha256": "dc4fb54fb9c5f61e79bd5bc742855843d6709f8e5e009091bdd0b0232ad45bac",
+      "reserveSha256": "8d38f0ceacce841533ca9c0d46e3926cb40a273394926c6e1d8a49882a1d8a60",
+      "statePassed": true,
+      "coldRestoresPassed": 3,
+      "warmSwitches": 12,
+      "exactReplayStreams": 2,
+      "ticks": 1200,
+      "draftLengths": [33042, 33042, 33042],
+      "restoredSelections": [{"anchor": 120, "focus": 60}, {"anchor": 160, "focus": 80}, {"anchor": 200, "focus": 100}],
+      "attachmentBytesAndReadingAnchorOffset": "exact",
+      "cleanupVerified": true,
+      "scope": "The state-specific and coldUndo verdicts pass. The outer runner intentionally remains diagnosticOnly=true, passed=false and memoryBoundQualified=false; do not relabel this as full memory/performance acceptance. One run does not establish that the earlier intermittent transcript failure is resolved."
+    },
+    "ci": {
+      "radiusHead": "11713e0cf4c583d06ee4cc556bde7c655c116dc1",
+      "linuxShard4": "Cancelled during dependency build before its tests ran; job 153937412766. Not a passing shard.",
+      "electron": "Four open prewarm/diagnostic review threads verified against current source. Four new runtime regressions reproduce actual protected-work destruction; corrected fork 1eac710b preview is building. See protected-prewarm-review-qualification.json."
+    },
+    "scopeAudit": "original-bug-scope-audit-20261216.json preserves all eleven original reports; real audio and Namecheap verification flow are not declared complete."
   },
   "limitations": [
     "Previous 15-minute candidate-only results do not prove a whole-app speedup or establish whether stress failures are regressions.",

@@ -1,0 +1,265 @@
+{
+  "schemaVersion": 1,
+  "checkedOnLocalDate": "2026-12-16 America/Los_Angeles",
+  "status": "scope-audit-not-completion",
+  "evidenceScope": "Read current GitHub PR metadata and descriptions. Merge states and listed attachments were checked; remote video bytes and every historical local receipt were not revalidated in this audit. Historical recordings do not establish current-source runtime acceptance.",
+  "bugs": [
+    {
+      "id": "selected-text-translation",
+      "requirement": "Native selected-text Translate to English works; compact anchored popup, source highlight, Translated to English heading, matching left text alignment.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/electron",
+          "number": 259,
+          "title": "fix: enable contextual selected-text translation",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T03:08:49Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/3036121e-2c2b-4309-af27-8fb4f3d3b85c",
+            "https://github.com/user-attachments/assets/1e2054c6-2415-44e8-90d0-f91f598d3d1e"
+          ]
+        },
+        {
+          "repository": "sandbox-technologies/radius",
+          "number": 273,
+          "title": "fix: handle selected-text translation prompts and results",
+          "state": "MERGED",
+          "mergedAt": "2026-12-14T06:47:58Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/b1dc43b3-229d-464b-bab8-638be643e826",
+            "https://github.com/user-attachments/assets/ae4a85e6-5a53-4c89-9437-63b2d9d2684c",
+            "https://github.com/user-attachments/assets/60b726b2-2668-433d-b804-eb08bff9287b",
+            "https://github.com/user-attachments/assets/3036121e-2c2b-4309-af27-8fb4f3d3b85c",
+            "https://github.com/user-attachments/assets/1e2054c6-2415-44e8-90d0-f91f598d3d1e"
+          ]
+        }
+      ],
+      "reportedEvidence": "Native provider and actual service output before/after; later compact AppKit popover and aligned heading/body recording on Electron 45.",
+      "remaining": "Recheck current packaged UI; retain reviewed original before/after evidence."
+    },
+    {
+      "id": "favicon-space-transfer",
+      "requirement": "Moving a tab or group to another Space preserves favicons, including lazy tabs.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/radius",
+          "number": 301,
+          "title": "fix(tabs): retain lazy tab favicons across Space transfers",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T05:24:09Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/f8147fbb-00ae-49db-833a-3572d77fc9e6",
+            "https://github.com/user-attachments/assets/f9ef6da3-28ee-4c65-8e33-615a27fb92a6"
+          ]
+        }
+      ],
+      "reportedEvidence": "Lazy grouped-tab failure reproduced; same native ID and cached pixels checked; two before/after videos. Electron 45 follow-up reports eight native transfers.",
+      "remaining": "Current-package transfer regression coverage; do not materialize lazy tabs merely to obtain icons."
+    },
+    {
+      "id": "docs-command-equals",
+      "requirement": "Unshifted Cmd+= restores browser zoom in Google Docs across focus, tabs, Spaces and restart.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/radius",
+          "number": 307,
+          "title": "fix(shortcuts): restore unshifted Cmd+= zoom in Google Docs",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T05:35:07Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/4dc86ccb-d365-4ff2-8afc-19ab60d6484a",
+            "https://github.com/user-attachments/assets/2a65a25e-23bd-459a-939b-e259d6c95081"
+          ]
+        }
+      ],
+      "reportedEvidence": "Actual public Google Doc with HID Command-only Equals; matched before/after, tab/Space round trips and profile restart. Later Electron 45 smoke is not the entire intermittent workload.",
+      "remaining": "Current-package stress repetition with real Docs and recorded zoom state."
+    },
+    {
+      "id": "pip-back-to-tab-space",
+      "requirement": "Both Document and video PiP Back to Tab select the current source tab's Space; Close must not.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/radius",
+          "number": 256,
+          "title": "fix(pip): return Document PiP to its source Space",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T03:08:11Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/7e314864-d7d4-4cf4-afae-00d1cf7eaa81",
+            "https://github.com/user-attachments/assets/54455533-4106-4f8e-8399-b8e09af056f0",
+            "https://github.com/user-attachments/assets/accb16e9-13ab-48d2-8fef-12a8de605485",
+            "https://github.com/user-attachments/assets/ae30ce4b-4431-4c8d-8dcd-13c1d8e2ec69"
+          ]
+        },
+        {
+          "repository": "sandbox-technologies/electron",
+          "number": 260,
+          "title": "fix: notify embedders before video PiP returns to its tab",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T03:09:39Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/b87bae4b-2649-4dee-bfbc-e3ee03596f6d",
+            "https://github.com/user-attachments/assets/accb16e9-13ab-48d2-8fef-12a8de605485",
+            "https://github.com/user-attachments/assets/ae30ce4b-4431-4c8d-8dcd-13c1d8e2ec69"
+          ]
+        }
+      ],
+      "reportedEvidence": "Before/after actual shell recordings and Close negative control; native callback unit build limitation explicitly retained.",
+      "remaining": "Latest-package video and Document PiP controls, including source transfer and close races."
+    },
+    {
+      "id": "find-command-f",
+      "requirement": "Cmd+F works with focused frames and respects website-consumed shortcuts.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/radius",
+          "number": 257,
+          "title": "fix(find): restore native fallback for focused iframes",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T03:06:05Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/8265c724-1f52-46f4-9db8-7f33e32734bc",
+            "https://github.com/user-attachments/assets/f557b291-85a7-4c32-bcd4-c7d9cedbc133"
+          ]
+        }
+      ],
+      "reportedEvidence": "Same-origin/cross-origin iframe failure reproduced with before/after; main-frame double-dispatch and preventDefault controls.",
+      "remaining": "Latest-package frame/Space/restart regression coverage; original intermittent report is broader than one verified cause."
+    },
+    {
+      "id": "pdf-disposed-frame",
+      "requirement": "Refreshing the PDF split viewer does not access null/disposed renderer frames or show a main-process error.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/radius",
+          "number": 453,
+          "title": "Fix main-process exception on null PDF split-view frames",
+          "state": "MERGED",
+          "mergedAt": "2026-12-14T03:55:35Z",
+          "mergeCommit": {
+            "oid": "9630dca57ce63f422834b5a651145da0d41a059c"
+          },
+          "listedVideoAttachments": []
+        }
+      ],
+      "reportedEvidence": "PR 453 describes failing-before/passing-after lifecycle regression and 14 tests. Electron 45 integration notes PDF reload smoke, explicitly not complete original crash sequence.",
+      "remaining": "Check original Sentry RADIUS-C1 resolution, reproduce exact split/refresh lifecycle, and locate or produce qualified before/after videos. No completion inferred from resolved tag or unit tests."
+    },
+    {
+      "id": "microphone-pip-meet-youtube",
+      "requirement": "Microphone stays uninterrupted during PiP, Meet and YouTube use.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/electron",
+          "number": 263,
+          "title": "fix: preserve concurrent media capture state by request identity",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T05:24:35Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/b0c4db90-87ef-4fc7-b203-f8e86395082b",
+            "https://github.com/user-attachments/assets/88663c0d-f6a6-48e1-ad1f-ff164fa785c7"
+          ]
+        }
+      ],
+      "reportedEvidence": "Concurrent distinct-device capture bookkeeping failure reproduced with fake inputs and before/after videos; fix preserves capture protection. PR explicitly does not claim audible real-device dropout reproduced/resolved.",
+      "remaining": "Real-device call/media continuity, protected-state stress and original dropout diagnosis; synthetic capture checks are not this acceptance."
+    },
+    {
+      "id": "pinterest-google-popup",
+      "requirement": "Pinterest Continue with Google opens a sign-in window.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/electron",
+          "number": 257,
+          "title": "fix: keep FedCM hidden until identity UI is implemented",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T03:04:31Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/6f099e28-8543-4872-a7e5-f19a5b1f83a3",
+            "https://github.com/user-attachments/assets/2553745d-f47e-41b3-9193-3718a395c146"
+          ]
+        }
+      ],
+      "reportedEvidence": "Actual Pinterest baseline fails; compiled native candidate without diagnostic feature override opens Google Accounts twice; before/after videos; stopped before entering credentials.",
+      "remaining": "Current-package popup smoke; no need to claim authenticated sign-in when requirement is opening the window."
+    },
+    {
+      "id": "spaceship-namecheap-login",
+      "requirement": "Namecheap sign-in launched from Spaceship remains open while waiting for verification and allows password entry on retry.",
+      "prs": [],
+      "reportedEvidence": "Current PR search found only the translation integration's explicit qualification caveat, not a dedicated reproduced/fixed Namecheap case.",
+      "remaining": "Recover original investigation notes; reproduce real redirect/verification lifecycle and identify cause. Dedicated fix and before/after evidence remain unproven; do not substitute generic window.open success."
+    },
+    {
+      "id": "chat-split-header",
+      "requirement": "Chat messages/scrolling do not recolor the native split header.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/radius",
+          "number": 258,
+          "title": "fix(native-shell): keep chat split headers independent of messages",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T03:07:07Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/71245b5f-8e5c-42e6-bd19-48cd80896e40",
+            "https://github.com/user-attachments/assets/d55d8d9a-9f7e-42d6-8d10-f9333c34f4c1"
+          ]
+        }
+      ],
+      "reportedEvidence": "Actual two-chat before/after recordings plus mixed website sampling control; shared 80 ms motion and Reduced Motion preserved.",
+      "remaining": "Latest-package same controls."
+    },
+    {
+      "id": "chat-link-pane-whiteout",
+      "requirement": "Opening links from multi-pane chats preserves existing pixels and synchronized page/header/divider/focus/composer geometry on very slow machines.",
+      "prs": [
+        {
+          "repository": "sandbox-technologies/radius",
+          "number": 311,
+          "title": "fix(radius): synchronize split layout through resized-frame handoff",
+          "state": "MERGED",
+          "mergedAt": "2026-12-13T21:06:37Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/f62c79ca-0368-4b51-b37e-f80b409cf58c",
+            "https://github.com/user-attachments/assets/a7cc130a-79d9-4808-b652-20c5d21d9239"
+          ]
+        },
+        {
+          "repository": "sandbox-technologies/electron",
+          "number": 264,
+          "title": "fix: synchronize retained pane resize handoff with native chrome",
+          "state": "MERGED",
+          "mergedAt": "2026-12-12T07:34:29Z",
+          "listedVideoAttachments": [
+            "https://github.com/user-attachments/assets/f62c79ca-0368-4b51-b37e-f80b409cf58c",
+            "https://github.com/user-attachments/assets/a7cc130a-79d9-4808-b652-20c5d21d9239"
+          ]
+        },
+        {
+          "repository": "sandbox-technologies/electron",
+          "number": 173,
+          "title": "fix: retain page pixels when rebinding a warm viewport",
+          "state": "MERGED",
+          "mergedAt": "2026-12-13T23:01:04Z",
+          "listedVideoAttachments": []
+        }
+      ],
+      "reportedEvidence": "Full retained-layout handoff and before/after clips; Electron 45 follow-up reports both axes and four-second renderer stalls. Tart retained rebind tests pass on pinned historical integration.",
+      "remaining": "Calibrated latest-source slow-machine frame tests, rapid retargeting, paused/frozen returns, both axes and Reduced Motion; no universal current-frame claim from older clips."
+    }
+  ],
+  "additionalRequirements": {
+    "deferredTabRestore268": {
+      "repository": "sandbox-technologies/electron",
+      "number": 268,
+      "title": "fix(browser): prevent renderer termination when reopening deferred tabs",
+      "state": "MERGED",
+      "mergedAt": "2026-12-13T22:56:43Z",
+      "listedVideoAttachments": []
+    },
+    "performance": "All workstreams and full heavy-chat/multitasking/combined gates remain in browser-performance-acceptance-audit.json, heavy-chat-performance-acceptance.json and optimization-validation-20261216.json.",
+    "productionRelease": "Merged source does not prove publication or that Radius's dependency includes the new optimization branch.",
+    "cleanup": "Preserve original evidence and user data while removing only confirmed unused generated artifacts."
+  }
+}
