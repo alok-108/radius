@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { importedTabsSnapshotToTabSessionSnapshot } from '../../src/shared/profiles/imported-tabs-session'
+import { contentViewRuntimeProfileOptions } from '../../src/renderer/features/tabs/runtime/content-view-runtime-profile-options'
 
 const ts: typeof import('typescript') = createRequire(import.meta.url)('typescript')
 const code = ts.transpileModule(readFileSync(new URL(
@@ -23,6 +24,7 @@ test('empty imported Spaces never inherit the profile-wide pending import snapsh
     '@renderer/features/profiles/hooks/use-current-profile': { useCurrentProfile: () => profile },
     '@renderer/features/profiles/lib/profile-window-actions': { consumePendingImportedTabs: () => { consumed++ } },
     '@renderer/features/settings/hooks/use-settings-preferences-snapshot': { useSettingsPreferencesSnapshot: () => ({}) },
+    '@renderer/features/tabs/runtime/content-view-runtime-profile-options': { contentViewRuntimeProfileOptions },
     '@renderer/features/tabs/runtime/newtab-presentation-seed': { buildNewtabPresentationSeed: () => null },
     '@shared/profiles/imported-tabs-session': { importedTabsSnapshotToTabSessionSnapshot },
     '@shared/internal-pages/urls': { NEWTAB_URL: 'radius://chat/' },
