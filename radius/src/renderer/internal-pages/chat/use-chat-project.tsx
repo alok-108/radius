@@ -86,6 +86,18 @@ function internalChatBranchOperationFailure(
 
 type ChatProjectAttachment = NewtabTabSnapshot['projectAttachment']
 
+/**
+ * The composer's branch. A Git status this page resolved itself wins over the
+ * host snapshot's branch, which can still name the branch before a checkout.
+ */
+export function chatComposerBranchName(
+  workflow: { resolved: boolean; branch: string | null },
+  surface: { resolved: boolean; branch: string | null },
+): string | null {
+  if (workflow.resolved) return workflow.branch
+  return surface.resolved ? surface.branch : null
+}
+
 function getProjectLabel(projectPath: string): string {
   const normalized = projectPath.replace(/[\\/]+$/, '')
   return normalized.split(/[\\/]/).pop() || projectPath
@@ -358,11 +370,10 @@ export function useChatProject({ bridge, focus, composerState, selection, histor
       : Boolean(matchesCreationProject && surfaceGit.projectPath
         && chatCreationScopeKey(surfaceGit.projectPath) === chatCreationSeed?.project?.scopeKey)
   )
-  const composerBranchName = hasResolvedBranchStatus
-    ? currentBranch
-    : hasResolvedSurfaceBranch
-      ? surfaceGit.currentBranch
-      : null
+  const composerBranchName = chatComposerBranchName(
+    { resolved: hasResolvedBranchStatus, branch: currentBranch },
+    { resolved: hasResolvedSurfaceBranch, branch: hasResolvedSurfaceBranch ? surfaceGit.currentBranch : null },
+  )
   const branchTriggerLabel = pendingBranchName
     ? `Switching to ${pendingBranchName}…`
     : isWorktreeCreating
