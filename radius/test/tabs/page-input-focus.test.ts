@@ -52,7 +52,7 @@ test('tab activation restores the last input and caret, not always the composer'
   } finally { page.cleanup() }
 })
 
-test('rich composer selections survive native blur and cleared document selection', () => {
+for (const backward of [false, true]) test(`rich composer selections survive native blur and cleared document selection (backward=${backward})`, () => {
   const page = setup()
   try {
     page.activate()
@@ -67,6 +67,7 @@ test('rich composer selections survive native blur and cleared document selectio
     range.setEnd(editor.firstChild!, 8)
     page.document.getSelection()!.removeAllRanges()
     page.document.getSelection()!.addRange(range)
+    if (backward) page.document.getSelection()!.setBaseAndExtent(editor.firstChild!, 8, editor.firstChild!, 3)
     page.document.dispatchEvent(new page.dom.window.Event('selectionchange'))
     page.deactivate()
     page.document.getSelection()!.removeAllRanges()
@@ -74,6 +75,7 @@ test('rich composer selections survive native blur and cleared document selectio
     assert.equal(page.document.activeElement, editor)
     const restored = page.document.getSelection()!.getRangeAt(0)
     assert.deepEqual([restored.startOffset, restored.endOffset], [3, 8])
+    assert.deepEqual([page.document.getSelection()!.anchorOffset, page.document.getSelection()!.focusOffset], backward ? [8, 3] : [3, 8])
     assert.equal(editor.textContent, 'keep my draft and caret')
   } finally { page.cleanup() }
 })

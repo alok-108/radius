@@ -1,7 +1,8 @@
 /** Page-local input history. This never activates a tab or native window. */
 export class PageInputFocus {
   private input: HTMLElement | null = null
-  private selection: { start: number; end: number; direction: 'forward' | 'backward' | 'none' } | Range | null = null
+  private selection: { start: number; end: number; direction: 'forward' | 'backward' | 'none' }
+    | { range: Range; backward: boolean } | null = null
 
   constructor(
     private readonly document: Document,
@@ -32,7 +33,8 @@ export class PageInputFocus {
       if (!selection?.rangeCount) return
       const range = selection.getRangeAt(0)
       if (input.contains(range.startContainer) && input.contains(range.endContainer)) {
-        this.selection = range.cloneRange()
+        this.selection = { range: range.cloneRange(), backward: !range.collapsed
+          && selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset }
       }
     }
   }
@@ -101,10 +103,13 @@ export class PageInputFocus {
       control.setSelectionRange(
         selection.start, selection.end, selection.direction,
       )
-    } else if (input.contains(selection.startContainer) && input.contains(selection.endContainer)) {
+    } else if (input.contains(selection.range.startContainer) && input.contains(selection.range.endContainer)) {
+      const { range, backward } = selection
       const current = this.document.getSelection()
-      current?.removeAllRanges()
-      current?.addRange(selection)
+      current?.setBaseAndExtent(
+        backward ? range.endContainer : range.startContainer, backward ? range.endOffset : range.startOffset,
+        backward ? range.startContainer : range.endContainer, backward ? range.startOffset : range.endOffset,
+      )
     }
     this.rememberSelection()
   }
