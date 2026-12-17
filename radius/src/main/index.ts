@@ -5061,6 +5061,7 @@ function startBrowserWindowRuntime(createdWindow: BrowserWindow, profileId: stri
         allowChromeWebUI: currentProfile().allowChromeWebUI !== false,
         webPreferences: radiusContentWebPreferencesForNewTab(createdWindow) }),
       confirmBeforeUnload, restoreWindow: entry => Boolean(restoreRecentlyClosedWindowEntry(currentProfile().id, entry)),
+      focusRestoredTab: tabId => requestWindowSelectionFocus(tabId, 'default'),
       changed: refreshApplicationMenu, report: error => console.error('[native-undo]', error),
     })))
   const newTabOptions: import('./browser-runtime/electron-window-driver').WindowSessionPolicy['newTabOptions'] = (requestedUrl, placement, model) => {

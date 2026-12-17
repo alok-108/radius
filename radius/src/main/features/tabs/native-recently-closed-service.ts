@@ -23,6 +23,7 @@ export interface NativeCloseReceipt {
   captureError?: string
 }
 export interface NativeUndoWindow {
+  getActiveBrowserTabId(): number | null
   getBrowserTab(tabId: number): { url?: string } | null
   getBrowserTabModelSnapshot(): BrowserWindowModel
   requestCloseBrowserTabSession(tabId: number, prompt: (reload: boolean, reply: (accept: boolean) => void) => void,
@@ -46,7 +47,7 @@ export interface NativeUndoStore {
 }
 export function requireNativeUndoWindow(value: unknown): NativeUndoWindow {
   if (!value || typeof value !== 'object') throw Error('Native undo window is unavailable')
-  for (const method of ['getBrowserTab', 'getBrowserTabModelSnapshot', 'requestCloseBrowserTabSession', 'requestCloseBrowserTabsSession', 'restoreBrowserTabSession']) {
+  for (const method of ['getActiveBrowserTabId', 'getBrowserTab', 'getBrowserTabModelSnapshot', 'requestCloseBrowserTabSession', 'requestCloseBrowserTabsSession', 'restoreBrowserTabSession']) {
     if (typeof (value as Record<string, unknown>)[method] !== 'function') throw Error(`Electron fork is missing ${method}`)
   }
   return value as NativeUndoWindow
@@ -64,6 +65,7 @@ export interface NativeRecentlyClosedDependencies {
   restoreOptions(): Record<string, unknown>
   confirmBeforeUnload(tabId: number, reload: boolean): Promise<boolean>
   restoreWindow(entry: BrowserShellRecentlyClosedWindowEntry): boolean
+  focusRestoredTab(tabId: number): void
   changed(): void
   report(error: unknown): void
 }
@@ -294,6 +296,16 @@ export class NativeRecentlyClosedService implements WindowCapability {
         if (!result.restoredIds.length || result.diagnostics.skippedTabCount || result.diagnostics.skippedGroupCount || result.diagnostics.layoutError) {
           if (result.restoredIds.length) unconsumed.add(key)
           throw Error('Native undo did not completely restore the saved entry')
+        }
+        // Restoring native membership/selection does not complete the
+        // application's viewport-ready focus handoff. Use the same fenced
+        // path as a tab click, before awaiting the ledger write. Never focus a
+        // partial restore or a tab the user has already switched away from.
+        if (current()) {
+          try {
+            const active = this.deps.window.getActiveBrowserTabId()
+            if (active !== null && result.restoredIds.includes(active)) this.deps.focusRestoredTab(active)
+          } catch (error) { this.deps.report(error) }
         }
       }
       // A native commit already happened. Consume once even if window/auth

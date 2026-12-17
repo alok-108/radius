@@ -10,12 +10,14 @@ const json = JSON.stringify({ schemaVersion: 1, window: { tabs: [{ id: 'tab-0', 
 const accepted: NativeCloseReceipt = { closed: true, closedAt: 12345, flags: 0, warnings: 0, sessionJSON: json }
 function fixture() {
   const state = { authorized: true, persistent: true, excluded: new Set<number>(),
+    activeTabId: 70, focusRequests: [] as number[],
     profileId: `undo-unit-${++sequence}`, changed: 0, errors: [] as unknown[], captures: [] as boolean[],
     restored: [] as string[], snapshot: { version: 1, tabs: [], tabGroups: [], windows: [] } as BrowserShellRecentlyClosedTabsSnapshot }
   const deps: NativeRecentlyClosedDependencies = {
     policy: () => ({ profileId: state.profileId, persistent: state.persistent, isTabExcluded: id => state.excluded.has(id) }),
     authorization: () => () => state.authorized,
     window: {
+      getActiveBrowserTabId: () => state.activeTabId,
       getBrowserTab: id => id === 7 ? { url: 'https://closed.test/two' } : null,
       getBrowserTabModelSnapshot: () => ({ revision: 1, layoutRevision: 1, ids: [7], activeTabId: 7,
         states: [{ id: 7, url: 'https://closed.test/two' }], groups: [], layout: { slots: [], activeSlotId: null, focusedCellId: null } }),
@@ -42,6 +44,7 @@ function fixture() {
     },
     restoreOptions: () => ({ preloadPath: '/trusted/preload', allowPopups: true }),
     confirmBeforeUnload: async () => true, restoreWindow: () => true,
+    focusRestoredTab: tabId => { state.focusRequests.push(tabId) },
     changed: () => { state.changed++ }, report: error => state.errors.push(error),
   }
   return { state, deps, service: new NativeRecentlyClosedService(deps) }
@@ -172,6 +175,47 @@ test('page closes use the native authorization fence but never capture or persis
   assert.equal(state.changed, 0)
   await assert.rejects(service.close(7, () => false, false), /not authorized/)
   assert.deepEqual(state.captures, [false])
+})
+
+test('focuses the restored active tab before asynchronous ledger consumption', async () => {
+  const f = fixture()
+  await f.service.close(7, () => true)
+  const store = f.deps.store
+  f.deps.store = id => ({ ...store(id), remove: async entry => {
+    assert.deepEqual(f.state.focusRequests, [70])
+    await Promise.resolve()
+    await store(id).remove(entry)
+  } })
+  await f.service.execute('restore', undefined)
+  assert.deepEqual(f.state.focusRequests, [70])
+  assert.equal(f.state.snapshot.tabs.length, 0)
+})
+
+for (const race of ['new-selection', 'authorization', 'disposed'] as const) test(`committed Undo does not steal focus after ${race}`, async () => {
+  const f = fixture()
+  await f.service.close(7, () => true)
+  const restore = f.deps.window.restoreBrowserTabSession
+  f.deps.window.restoreBrowserTabSession = async (...args) => {
+    const result = await restore(...args)
+    if (race === 'new-selection') f.state.activeTabId = 99
+    else if (race === 'authorization') f.state.authorized = false
+    else f.service.dispose()
+    return result
+  }
+  await f.service.execute('restore', undefined)
+  assert.deepEqual(f.state.focusRequests, [])
+  assert.equal(f.state.snapshot.tabs.length, 0, 'A committed restore must still consume its ledger entry')
+})
+
+test('a focus handoff failure never makes a committed Undo replayable', async () => {
+  const f = fixture()
+  await f.service.close(7, () => true)
+  f.deps.focusRestoredTab = () => { throw Error('focus failed') }
+  await f.service.execute('restore', undefined)
+  assert.equal(f.state.snapshot.tabs.length, 0)
+  assert.equal(f.state.errors.length, 1)
+  assert.deepEqual(await f.service.execute('restore', undefined), { restored: false })
+  assert.equal(f.state.restored.length, 1)
 })
 
 test('records only native accepted-close data and restores/consumes it without a UI', async () => {
