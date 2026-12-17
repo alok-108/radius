@@ -48,7 +48,7 @@
     "physicalFrameLatencyAndBlankFrames": "pending",
     "checkpointAbortRecovery": "Three native regressions passed. Current-toolchain combined run Z569pi reached natural retirement: three checkpointed hosts, two observed stably checkpointed, 24 discarded tabs, no sampled aborting hosts or unexpected cold-host wakes. Overall run failed the interaction deadline; retirement observations do not qualify the complete workload.",
     "repeatedCloseAndMemorySettlement": "Matched repeat yvuGFu versus native-cache candidate fjQVLS completed three normal-close cycles each. All 48 interactions and exact output/drafts passed on both. Before retained all 24 closed pages; after retained none. Final app physical footprint 3922.36 versus 533.86 MiB (86.39% lower). One sequential memory comparison, not a hard-cap, long-soak or latency qualification. Cold chat state remains pending; historical failures preserved.",
-    "draftAttachmentSelectionScrollAndExactOutput": "Warm switching passes, including latest-base vhlMTQ: three surfaces, 12 switches and two exact replay streams. First cold Undo on the latest-base package restores the exact draft and attachment bytes, but loses selection and historical scroll. This is a real outstanding restoration gate; the corrected fixture verifies durable history before closing.",
+    "draftAttachmentSelectionScrollAndExactOutput": "Warm switching passes: three surfaces, 12 switches and two exact replay streams. Cold draft/attachment bytes and historical anchor/offset now survive. ZTBtgr verifies the native-focus fix but still finds no editor selection; readiness fix 9e504578 passes regression tests, while its first VM retest aborted for host storage before the workload. Full cold-state gate remains open.",
     "finalCommitCIAndPackage": "pending"
   },
   "focusedChecks": {
@@ -434,7 +434,40 @@
         "outcome": "Aborted before workload startup: host free space dropped below the unchanged 8-GiB safety reserve. Zero workload samples; no product pass/fail inference."
       }
     },
-    "next": "Complete the actual-foreground packaged run on the rebuilt focus-fix source, preserving all original exact-state assertions. No full cold-state acceptance yet."
+    "editorReadinessFix": {
+      "implementationCommit": "9e504578eaca560458457db953ff1aaf5a06e450",
+      "focusedReadinessAndFocusTests": { "passed": 52, "failed": 0 },
+      "beforeFixRegression": "Native focus before editor mount was lost: expected one focus at readiness, observed zero. Same regression passes after the fix.",
+      "canonicalBuildAndCompletePackageVerifier": "passed before subsequent upstream merge",
+      "packageReceipt": "tmp/validation-package-cold-editor-readiness-receipt.json",
+      "asarSha256": "469a5fa18344b30f3d68b8ff8576be7eae2587c24127103779885e01ab226b1c",
+      "chatTreeSha256": "12c0d0bcf3e190ac7822d449d80a97dce1c90be3029b438fd75750828b54246b",
+      "vmAttempt": {
+        "run": "packaged-space-vm-uT6Agf",
+        "resultSha256": "9d7dfa026cf7f85410532b2f5a22f43775f1f8e7b35ee23f70d2eb2a3b2f7f54",
+        "cleanupSha256": "d049d1789c6eedcfcbbb6a388897151fcac7d4f4d97d1c0f316aa17ceb49d201",
+        "cleanupVerified": true,
+        "outcome": "Host storage guard aborted before application startup; zero workload samples. Not a product pass or failure. Do not relax the 8-GiB floor or reuse older success as evidence for the latest fix."
+      }
+    },
+    "next": "Restore sufficient host storage reserve, rebuild the newer merged source, and complete actual-foreground cold Undo with every original exact-state assertion. No full cold-state acceptance yet."
+  },
+  "latestIntegration": {
+    "observedAt": "2026-12-16 America/Los_Angeles",
+    "radiusMain": "09323ecdf3c52491a40e41be4aa13a14781a2692",
+    "radiusMerge": "9f3f9d12fa009f63ef0f910bb2d81b3c10b66056",
+    "electronStable": "aede00f8776af54068fb273a263c7daa9a95f661",
+    "electronMerge": "ac5666b3ef0f10473068c4d10d9e8916cf9620c6",
+    "merges": "Both clean, without rewriting branch history. Radius includes upstream chat/file-viewer changes, keychain backoff and install attribution. Electron updates the Mac Studio build-tools revision only.",
+    "chatSurfaceTests": { "passed": 899, "failed": 0, "files": 63 },
+    "streamingTests": { "passed": 217, "failed": 0 },
+    "focusAndUndoTests": { "passed": 142, "failed": 0 },
+    "upstreamAuthAndInstallTests": { "passed": 42, "failed": 0 },
+    "scopedProductionLint": "passed",
+    "electronBuildScriptTests": { "passed": 27, "failed": 0 },
+    "runtime": "Not yet built/qualified at these merge commits. Prior exact artifacts remain pinned to their original commits; no relabeling.",
+    "storage": "Host free space about 7.3 GiB after startup abort/verified cleanup, below the unchanged 8-GiB VM and 14-GiB canonical build floors. Removed only confirmed unused generated packages/downloaded build caches; source edits, active apps, profiles and evidence retained. Package-manager prune found zero unreferenced packages. No workload was accepted under the reserve.",
+    "acceptance": "Not merge/release-qualified. Cold-state runtime, complete long combined workload, alternating paired comparisons, physical frames and final CI remain open."
   },
   "limitations": [
     "Previous 15-minute candidate-only results do not prove a whole-app speedup or establish whether stress failures are regressions.",
