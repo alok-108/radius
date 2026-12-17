@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "date": "2026-12-16",
-  "status": "two-runtime-repeats-passed-third-aborted-before-vm-for-host-storage",
+  "status": "three-completed-runtime-repeats-passed-with-separate-storage-abort-preserved",
   "releaseReady": false,
   "radiusMain": "62dc5d07d4fa09e8e7625cdc3fb543815f51a747",
   "radiusCorrection": "5d323abc398231b4b92c419989ae002bb647b02e",
@@ -55,7 +55,7 @@
     "resources": {"cpus": 2, "memoryGiB": 4},
     "perRun": "12 warm switches, two exact 1200-tick output replays, three cold restores with distinct 33K drafts/files, backwards selections and historical reading anchors. Native close/Undo and explicit test cache pressure, not direct page destruction or DOM repair.",
     "failurePolicy": "Stop on first failure; preserve result, cleanup and original error. A passing retry does not replace failed evidence.",
-    "afterResult": "Two completed repetitions pass; the third aborts during immutable host staging before VM launch because free space falls below the unchanged storage guard. The three-run acceptance gate is not met.",
+    "afterResult": "Three completed repetitions pass with identical package, harness, resource and VM-configuration hashes. The original third attempt aborted before VM launch for storage; after space recovered, a separately recorded repetition passed. Nine cold restores, 36 warm switches and six exact 1200-tick stream replays pass. This does not prove the intermittent failure impossible or qualify combined performance.",
     "aggregateSha256": "47e5da2a0527f8c9a1c07e43240c8d273a2391d587360ce0dd1fa4ee88937338"
   },
   "afterRuntime": [
@@ -80,6 +80,19 @@
       "resultSha256": "6d9eb22b4b290dc49f0844d50ebc7a4492dd0bd36ce9b7e27120deca820ae886",
       "cleanupSha256": "bd9c4182d35a0d388945ee41c4928ce7bc311ea9834f1ef74fe17f5d324a04b8",
       "cleanupVerified": true
+    },
+    {
+      "run": "packaged-space-vm-CRVKfT",
+      "statePassed": true,
+      "coldRestoresPassed": 3,
+      "warmSwitches": 12,
+      "exactStreams": 2,
+      "ticksPerStream": 1200,
+      "resultSha256": "34b61a5c0f2e58c283cf1cae2232f9155c464f64683de04abbc0b4be1f9627bf",
+      "cleanupSha256": "47deef121e7555baa1e74eb226ee6fbabea9496bc044c7eb75aad8d154242afd",
+      "cleanupVerified": true,
+      "repeatReceipt": "tmp/cold-handle-lifetime-storage-recovery-cold-repeats.json",
+      "repeatReceiptSha256": "5a643daecdbde0e3ff4f5dca3d0823f3a2c665d1475d7abdc0450ce2ed3944d3"
     }
   ],
   "thirdAttempt": {

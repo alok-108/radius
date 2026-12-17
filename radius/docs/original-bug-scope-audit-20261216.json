@@ -163,6 +163,18 @@
         }
       ],
       "reportedEvidence": "Concurrent distinct-device capture bookkeeping failure reproduced with fake inputs and before/after videos; fix preserves capture protection. PR explicitly does not claim audible real-device dropout reproduced/resolved.",
+      "recoveredHistoricalControl": {
+        "source": "tmp/audio-loopback-final-summary.json in the original inspector checkout",
+        "sha256": "e4de913ac8f1b3d0a1d6ee69f9c11323fa6167927e15999bb6e9d8cdd5061564",
+        "radius": "0.1.106-nightly.13",
+        "electron": "44.2.0-sandbox.2.0.57",
+        "durationSeconds": 332.9667,
+        "samples": 336,
+        "audioPacketsReceived": 16646,
+        "audioPacketsLost": 0,
+        "concealedSamples": 0,
+        "scope": "Connected synthetic local WebRTC with Document PiP, video PiP and background Space changes; no hardware microphone, remote Meet session or audible speaker output. Historical negative control, not proof of the reported bug being fixed."
+      },
       "remaining": "Real-device call/media continuity, protected-state stress and original dropout diagnosis; synthetic capture checks are not this acceptance."
     },
     {
@@ -188,8 +200,15 @@
       "id": "spaceship-namecheap-login",
       "requirement": "Namecheap sign-in launched from Spaceship remains open while waiting for verification and allows password entry on retry.",
       "prs": [],
-      "reportedEvidence": "Current PR search found only the translation integration's explicit qualification caveat, not a dedicated reproduced/fixed Namecheap case.",
-      "remaining": "Recover original investigation notes; reproduce real redirect/verification lifecycle and identify cause. Dedicated fix and before/after evidence remain unproven; do not substitute generic window.open success."
+      "reportedEvidence": "Recovered original ledger: actual logged-out Spaceship-to-Namecheap popup and manual-close/retry both opened and accepted harmless synthetic password-field input, cleared without submission. The authenticated OTP stage was not reached. Separate local 302/opener-message controls also passed, but do not reproduce the report.",
+      "recoveredOriginalNotes": {
+        "ledgerSha256": "b83cda88a05c28f15d230801ca0b2e3a90d6c88c413764549e6547828dc11fd7",
+        "handoffSha256": "8a3e2e8a3e3f8d4ca3b8f4bf447e04e468c73e64deb78ef74512f6d704cc1bb3",
+        "source": "tmp/electron-bugbash-20261211-ledger.json and tmp/electron-bugbash-20261211-handoff.json in the original inspector checkout",
+        "passwordObservation": "Original report screenshot shows Choose Your Own / Use Strong Password over the sign-in password field. Password suggestion behavior may be independent of popup lifetime.",
+        "historicalVideoLimit": "A current-behavior password retry recording is documented, not an accepted failing-before/fixed-after pair; bytes have not been revalidated in this audit."
+      },
+      "remaining": "Requires the affected authenticated verification flow, with the user handling sign-in and OTP. Identify the actual failure before selecting a fix; do not purchase domains, change the account or substitute generic window.open success. Dedicated fix and before/after evidence remain unproven."
     },
     {
       "id": "chat-split-header",
