@@ -2,7 +2,11 @@
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import vm from 'node:vm'
 import { bindChatComposerSelection, chatComposerSelectionKey } from '../../src/renderer/internal-pages/chat/chat-composer-selection'
+import { focusPageEditor, mountedPageEditorView } from '../../src/renderer/internal-pages/shared/page-editor-focus'
 
 const editors: Editor[] = []
 const releases: Array<() => void> = []
@@ -72,6 +76,75 @@ it('keeps two surfaces of one conversation independent', async () => {
   expect(coldA.state.selection.anchor).toBe(121)
   expect(coldB.state.selection.anchor).toBe(41)
   expect(chatComposerSelectionKey('other', 'surface-a')).not.toBe(key)
+})
+
+it('keeps a restored selection through identical draft hydration transactions', async () => {
+  const text = await seed()
+  const cold = editor(text)
+  const binding = bind(cold)
+  await Promise.resolve()
+  expect(binding.prepareFocus()).toBe(true)
+  cold.commands.setContent({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }, { emitUpdate: false })
+  await Promise.resolve()
+  expect(cold.state.selection.anchor).toBe(121)
+  expect(cold.state.selection.head).toBe(61)
+  expect(binding.prepareFocus()).toBe(true)
+})
+
+it('does not move an already focused live composer selection on a repeated authorized focus request', async () => {
+  const value = editor('draft '.repeat(5500))
+  const binding = bind(value)
+  await Promise.resolve()
+  value.commands.setTextSelection({ from: 121, to: 61 })
+  value.view.focus()
+  await Promise.resolve()
+  expect(document.activeElement).toBe(value.view.dom)
+  expect(binding.prepareFocus()).toBe(false)
+  const source = readFileSync(resolve(import.meta.dirname, '../../src/renderer/internal-pages/chat/use-chat-focus.ts'), 'utf8')
+  const start = source.indexOf('  const focusChatInput = React.useCallback(')
+  const end = source.indexOf('\n  }, [cancelTerminalFocus])', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const callback = source.slice(start, end + '\n  }, [cancelTerminalFocus])'.length)
+    .replace(' as BrowserShellRichEditorHandle | null', '')
+  const result = vm.runInNewContext(callback + '\nfocusChatInput()', {
+    React: { useCallback: (run: () => boolean) => run },
+    pageFocus: { canFocus: () => true },
+    omnibarFocusLeaseRef: { current: { isActive: () => false } },
+    pendingChatInputFocusRef: { current: false }, cancelTerminalFocus() {},
+    editorRef: { current: value }, inputShellRef: { current: null },
+    selectionBindingRef: { current: binding }, focusPageEditor, mountedPageEditorView,
+  })
+  expect(result).toBe(true)
+  expect(value.state.selection.anchor).toBe(121)
+  expect(value.state.selection.head).toBe(61)
+})
+
+it('does not replay restored selection after new input even when draft hydration repeats', async () => {
+  const text = await seed()
+  const cold = editor(text)
+  const binding = bind(cold)
+  await Promise.resolve()
+  cold.view.dom.dispatchEvent(new Event('keydown', { bubbles: true }))
+  cold.commands.setContent({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }, { emitUpdate: false })
+  cold.commands.setTextSelection({ from: 31, to: 11 })
+  await Promise.resolve()
+  expect(cold.state.selection.anchor).toBe(31)
+  expect(cold.state.selection.head).toBe(11)
+  expect(binding.prepareFocus()).toBe(false)
+})
+
+it('releases a restored selection hold when the hydrated document actually changes', async () => {
+  const text = await seed()
+  const cold = editor(text)
+  const binding = bind(cold)
+  await Promise.resolve()
+  cold.commands.setContent({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: text.replace('Surface', 'Changed') }] }] }, { emitUpdate: false })
+  cold.commands.setTextSelection(17)
+  await Promise.resolve()
+  expect(cold.state.selection.anchor).toBe(17)
+  expect(binding.prepareFocus()).toBe(false)
+  expect(cold.getText()).toBe(text.replace('Surface', 'Changed'))
 })
 
 it.each(['pointerdown', 'keydown', 'beforeinput', 'compositionstart'])('new %s wins over pending hydration', async event => {

@@ -49,7 +49,11 @@ export function bindChatComposerSelection(editor: SelectionEditor, key: string |
     if (document === editor.state.doc) return
     document = editor.state.doc
     textFingerprint = fingerprint(editor.getText())
-    retainRestoredSelection = false
+    // History/draft hydration may replace the immutable document with the
+    // same content. That is not new user intent and must not let setContent's
+    // default end selection overwrite the restored range. Real input cancels
+    // the hold explicitly; a different document still invalidates it here.
+    if (!matches()) retainRestoredSelection = false
   }
   function matches() {
     return saved?.size === document.content.size && saved.fingerprint === textFingerprint

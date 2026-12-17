@@ -81,9 +81,13 @@ export function useChatFocus({ chatId, surfaceId }: { chatId: string | null; sur
       null
     if (!editor && !editorDom) return false
 
+    // Native handoffs can repeat while this composer still owns focus. Focus
+    // is idempotent: do not turn that request into an unsolicited caret move.
+    const preserveSelection = selectionBindingRef.current?.prepareFocus() === true ||
+      (editorDom !== null && editorDom.ownerDocument.activeElement === editorDom)
     pendingChatInputFocusRef.current = !focusPageEditor(
       editor ?? { view: { dom: editorDom ?? undefined } },
-      selectionBindingRef.current?.prepareFocus() ? undefined : 'end',
+      preserveSelection ? undefined : 'end',
     )
     return !pendingChatInputFocusRef.current
   }, [cancelTerminalFocus])

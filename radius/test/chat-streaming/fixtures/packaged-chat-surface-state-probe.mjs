@@ -155,7 +155,12 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
         for(let i=0;i<128;i++) assert(ids.includes(id+'-message-'+i),
           'Seeded history must still be durable after streaming, before cold Undo')
       }
+      result.coldUndo.beforeClose=[]
       for (const target of targets) {
+        // Read-only attribution: distinguish a selection overwritten before
+        // close from one lost during cold hydration. Never repair either.
+        const savedSelection=await page(target.pageId,`localStorage.getItem('browser-shell.chat.selection.v1:'+encodeURIComponent(JSON.stringify([${JSON.stringify(target.surfaceId)},${JSON.stringify(target.conversationId)}])))`)
+        result.coldUndo.beforeClose.push({surfaceId:target.surfaceId,savedSelection:JSON.parse(savedSelection||'null')});save()
         const originalPageId=target.pageId, originalTabId=target.tabId
         const closed=await host(`window.__surfaceHost.client().execute({type:'close',tabId:${originalTabId}})`)
         assert.equal(closed.closed,true,'Normal close must be accepted')
@@ -211,7 +216,14 @@ export async function exercisePackagedChatSurfaceState({ evaluate, until, pause,
           bodyTail:document.body.innerText.slice(-400)};})()`)
         .catch(failure=>({error:String(failure)}))
       const sameSession=coldUndo?await main(`return e.webContents.fromId(${target.pageId})?.session===globalThis.__stateFixtureSessions?.get(${JSON.stringify(target.surfaceId)});`).catch(()=>null):null
-      result.failureObservations.push({tabId:target.tabId,pageId:target.pageId,surfaceId:target.surfaceId,sameSession,observation})
+      const hostObservation=await host(`(async()=>{const h=window.__surfaceHost,s=h.store.getSnapshot(),id=${JSON.stringify(target.conversationId)},scope=${JSON.stringify(target.scope)};
+        const request=h.historyRequests?.get(id),context=h.context(scope,id);
+        return {expectedConversationId:id,expectedScope:scope,selectedConversationId:s.activeConversationIdByBrowserTabId[${target.tabId}]??null,
+          openConversationIds:(s.conversationsByScopeId[scope]??[]).map(c=>c.id),historyConversationIds:(s.conversationHistoryByScopeId[scope]??[]).map(c=>c.id),
+          tabExtras:s.tabExtrasById[${target.tabId}]??null,contextPersistenceRoot:context?.identity?.persistenceRootPath??null,
+          durableMessageCount:request?(await window.browserShell.loadChatHistory(request)).messages.length:null};})()`)
+        .catch(error=>({error:String(error)}))
+      result.failureObservations.push({tabId:target.tabId,pageId:target.pageId,surfaceId:target.surfaceId,sameSession,observation,hostObservation})
     }
     save()
     throw error
