@@ -6,10 +6,18 @@ const failedOperations = new Set<string>()
 const DECLINE_REASON_PATTERN = /^[a-z0-9:-]{1,64}$/
 const EXPECTED_FLUSH_DECLINE_REASONS = new Set(['not-ready', 'off-the-record'])
 type Details = { error?: unknown; phase?: string; declineReason?: string; elapsedMs?: number; uptimeSeconds?: number; windowCount?: number; tabCount?: number; groupCount?: number }
+
+const defaultDeps = { withSentryMain }
+
+/** Where diagnostics are sent. The app uses the default; a test passes its own. */
+export type TabSessionMonitorDeps = typeof defaultDeps
+
 /** One issue per failure class per process; never include paths, URLs, titles,
  * snapshots or native exception messages in persistence diagnostics. */
 export function reportTabSessionFailure(operation: 'read' | 'write' | 'clear' | 'startup' | 'flush',
-  reason: 'api-unavailable' | 'invalid-snapshot' | 'native-error' | 'round-trip-mismatch' | 'failed', details: Details = {}): void {
+  reason: 'api-unavailable' | 'invalid-snapshot' | 'native-error' | 'round-trip-mismatch' | 'failed', details: Details = {},
+  deps: TabSessionMonitorDeps = defaultDeps): void {
+  const { withSentryMain } = deps
   const key = `${operation}:${reason}`
   failedOperations.add(operation)
   try { withSentryMain(Sentry => {

@@ -139,7 +139,7 @@ function startPrewarm(projectPath: string, api: ProjectGitPrewarmApi): () => voi
   }
 }
 
-function makeBrowserShellPrewarmApi(): ProjectGitPrewarmApi | null {
+export function makeBrowserShellPrewarmApi(): ProjectGitPrewarmApi | null {
   const projectGit = window.browserShell?.projectGit
   if (!projectGit) return null
   return {

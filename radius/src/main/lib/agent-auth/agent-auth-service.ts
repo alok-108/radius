@@ -217,12 +217,19 @@ function notifyAgentAuthDeviceCodeSubscriber(
   }
 }
 
+const defaultConnectDeps = { emitAgentAuthChanged, loginToPiOAuthProvider, resetIdlePiSessions }
+
+/** What a provider login calls outside this file. The app uses the defaults; a test passes its own. */
+export type AgentAuthConnectDeps = typeof defaultConnectDeps
+
 async function connectAgentAuthOnce(
   providerId: PiInferenceProviderId,
   signal: AbortSignal,
   deviceCodeState: AgentAuthDeviceCodeState,
   getSubscribers: () => readonly AgentAuthConnectOptions[],
+  deps: AgentAuthConnectDeps,
 ): Promise<AgentAuthResult> {
+  const { emitAgentAuthChanged, loginToPiOAuthProvider, resetIdlePiSessions } = deps
   const provider = getPiInferenceProviderDefinition(providerId)
   if (provider.authKind !== 'oauth') {
     return {
@@ -295,6 +302,7 @@ function agentAuthSubscriberKey(options: AgentAuthConnectOptions): AgentAuthSubs
 export function connectAgentAuth(
   provider: PiInferenceProviderId = PI_DEFAULT_INFERENCE_PROVIDER_ID,
   options: AgentAuthConnectOptions = {},
+  deps: AgentAuthConnectDeps = defaultConnectDeps,
 ): Promise<AgentAuthResult> {
   const providerId = parsePiInferenceProviderId(provider)
   const existing = connectInFlightByProvider.get(providerId)
@@ -316,6 +324,7 @@ export function connectAgentAuth(
     controller.signal,
     deviceCodeState,
     () => [...subscribers.values()],
+    deps,
   ).finally(() => {
     if (connectInFlightByProvider.get(providerId)?.promise === promise) {
       connectInFlightByProvider.delete(providerId)

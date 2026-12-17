@@ -9,11 +9,23 @@ import { readTabSessionProfile, writeTabSessionProfileSnapshot } from '@main/fea
 import { BrowserImportReceiptStore } from './browser-import-receipts'
 import { nuxAppearancePreview } from '@main/features/nux/nux-appearance-preview'
 
+const defaultDeps = {
+  getProfileRegistry,
+  getSpaceRegistry,
+  readTabSessionProfile,
+  session,
+  writeTabSessionProfileSnapshot,
+}
+
+/** The live catalog and stores a prepared import publishes to. The app uses the defaults; a test passes its own. */
+export type PreparedBrowserImportDeps = typeof defaultDeps
+
 export type PreparedBrowserImport = ReturnType<typeof createPreparedBrowserImport>
 
 /** Private catalog for work completed while the transfer screen is visible.
  * No profile or Space is advertised by the live registry before review. */
-export function createPreparedBrowserImport() {
+export function createPreparedBrowserImport(deps: PreparedBrowserImportDeps = defaultDeps) {
+  const { getProfileRegistry, getSpaceRegistry, readTabSessionProfile, session, writeTabSessionProfileSnapshot } = deps
   const registry = createProfileRegistry({ initialData: { version: 1, profiles: [] }, persist: () => {} })
   const spaces = new SpaceRegistry({ profiles: () => registry.listProfiles(), load: () => null, save: () => {} })
   // Preparation receipts are durable but private. They must never be offered as

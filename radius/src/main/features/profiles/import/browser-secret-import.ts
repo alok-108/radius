@@ -156,6 +156,21 @@ const COOKIE_STORE_OPERATION_TIMEOUT_MS = 15_000
 const GOOGLE_AUTH_COOKIE_NAMES = new Set(['SID', 'SSID', 'HSID', 'SIDCC', 'SAPISID', 'APISID', 'LSID', 'NID', 'OTZ'])
 const GOOGLE_BROWSER_BOUND_COOKIE_NAMES = new Set(['__Host-GAPS', '__Host-1PLSID', '__Host-3PLSID'])
 
+const defaultDeps = {
+  ChromiumDestinationWriter,
+  ChromiumImportReader,
+  ImportContext,
+  app,
+  extractBrowserProfiles,
+  extractChromiumCookiesFromProfile,
+  getChromiumSafeStoragePassword,
+  querySqliteSnapshot,
+  session,
+}
+
+/** What a secret import reads from the source and writes to the destination. The app uses the defaults; a test passes its own. */
+export type BrowserSecretImportDeps = typeof defaultDeps
+
 function chromiumSameSiteToElectron(value: number | undefined): CookieSameSite | undefined {
   if (value === undefined) return undefined
 
@@ -299,7 +314,7 @@ async function convertBrowserSecretsToProfile(options: {
   profile: BrowserShellProfileRecord
   stores: Pick<BrowserShellProfileImportStores, 'cookies' | 'passwords' | 'creditCards'>
   warning?: string
-}): Promise<BrowserSecretImportResult> {
+}, deps: BrowserSecretImportDeps): Promise<BrowserSecretImportResult> {
   const result: BrowserSecretImportResult = {
     imported: [],
     counts: {},
@@ -338,7 +353,7 @@ async function convertBrowserSecretsToProfile(options: {
             sourceProfilePath: options.sourceProfilePath,
             cookieDbPath,
             profile: options.profile,
-          }),
+          }, deps),
         )
       } else {
         result.counts.cookies = 0
@@ -389,7 +404,8 @@ export async function importBrowserSecretsToProfile(options: {
   allowKeychainPrompt?: boolean
   conflictPolicy?: PasswordConflictPolicy
   context?: ImportContext
-}): Promise<BrowserSecretImportResult> {
+}, deps: BrowserSecretImportDeps = defaultDeps): Promise<BrowserSecretImportResult> {
+  const { ChromiumDestinationWriter, ChromiumImportReader, ImportContext, session } = deps
   const requestedSurfaces = SECRET_IMPORT_SURFACES.filter((surface) => options.stores[surface] === true)
   if (requestedSurfaces.length === 0) {
     return { imported: [], counts: {}, skipped: {}, warnings: [], warningDetails: [] }
@@ -430,14 +446,14 @@ export async function importBrowserSecretsToProfile(options: {
       if (!options.context) await context.dispose()
     }
   }
-  if (options.sourceBrowser !== 'safari') return convertBrowserSecretsToProfile(options)
+  if (options.sourceBrowser !== 'safari') return convertBrowserSecretsToProfile(options, deps)
 
   const browserSession: BrowserProfileDataImportSession = session.fromPartition(options.profile.partition)
   if (typeof browserSession.importBrowserProfileData !== 'function') {
     return convertBrowserSecretsToProfile({
       ...options,
       warning: 'This Electron build does not expose session.importBrowserProfileData(); Safari password import was skipped.',
-    })
+    }, deps)
   }
 
   const importOptions = {
@@ -475,7 +491,7 @@ export async function importBrowserSecretsToProfile(options: {
     return convertBrowserSecretsToProfile({
       ...options,
       warning: error instanceof Error ? error.message : String(error),
-    })
+    }, deps)
   }
 }
 
@@ -542,7 +558,9 @@ function readChromiumCookies(
   sourceBrowser: BrowserImportSource,
   sourceProfilePath: string,
   secret: Buffer,
+  deps: BrowserSecretImportDeps,
 ): ImportedCookie[] {
+  const { extractChromiumCookiesFromProfile } = deps
   const warnings: ProfileExtractorWarning[] = []
   const cookieSet = extractChromiumCookiesFromProfile({
     profilePath: sourceProfilePath,
@@ -558,7 +576,8 @@ function readChromiumCookies(
   return (cookieSet?.entries ?? []).map(importedCookieFromExtracted)
 }
 
-function readFirefoxCookies(cookieDbPath: string): { cookies: ImportedCookie[]; skippedCount: number; warnings: string[] } {
+function readFirefoxCookies(cookieDbPath: string, deps: BrowserSecretImportDeps): { cookies: ImportedCookie[]; skippedCount: number; warnings: string[] } {
+  const { querySqliteSnapshot } = deps
   const rows = querySqliteSnapshot(cookieDbPath, `
     SELECT *
     FROM moz_cookies
@@ -574,7 +593,8 @@ function readFirefoxCookies(cookieDbPath: string): { cookies: ImportedCookie[]; 
   return { cookies, skippedCount: rows.length - cookies.length, warnings: read.warnings.map(warning => warning.message) }
 }
 
-function readSafariCookies(profilePath: string): { cookies: ImportedCookie[]; warnings: string[] } {
+function readSafariCookies(profilePath: string, deps: BrowserSecretImportDeps): { cookies: ImportedCookie[]; warnings: string[] } {
+  const { extractBrowserProfiles } = deps
   const homeDir = dirname(dirname(profilePath))
   const result = extractBrowserProfiles({
     homeDir,
@@ -709,7 +729,8 @@ function toElectronCookie(cookie: ImportedCookie): CookieSetDetails | null {
 
 class CookieImportInterruptedError extends Error {}
 
-async function runCookieStoreOperation(operation: () => Promise<void>): Promise<void> {
+async function runCookieStoreOperation(operation: () => Promise<void>, deps: BrowserSecretImportDeps): Promise<void> {
+  const { app } = deps
   let cleanup = () => {}
   try {
     await new Promise<void>((resolve, reject) => {
@@ -734,7 +755,8 @@ async function runCookieStoreOperation(operation: () => Promise<void>): Promise<
   }
 }
 
-async function setCookiesOnProfile(profile: BrowserShellProfileRecord, cookies: ImportedCookie[]): Promise<SecretImportResult> {
+async function setCookiesOnProfile(profile: BrowserShellProfileRecord, cookies: ImportedCookie[], deps: BrowserSecretImportDeps): Promise<SecretImportResult> {
+  const { session } = deps
   const browserSession: CookieImportSession = session.fromPartition(profile.partition)
   let importedCount = 0
   let skippedCount = 0
@@ -750,7 +772,7 @@ async function setCookiesOnProfile(profile: BrowserShellProfileRecord, cookies: 
       continue
     }
     try {
-      await runCookieStoreOperation(() => browserSession.cookies.set(details))
+      await runCookieStoreOperation(() => browserSession.cookies.set(details), deps)
       importedCount += 1
     } catch (error) {
       if (error instanceof CookieImportInterruptedError) throw error
@@ -758,7 +780,7 @@ async function setCookiesOnProfile(profile: BrowserShellProfileRecord, cookies: 
     }
   }
 
-  await runCookieStoreOperation(async () => { await browserSession.cookies.flushStore?.() })
+  await runCookieStoreOperation(async () => { await browserSession.cookies.flushStore?.() }, deps)
 
   return { importedCount, skippedCount, warnings: [] }
 }
@@ -768,11 +790,12 @@ export async function importCookiesToProfile(options: {
   sourceProfilePath: string
   cookieDbPath: string
   profile: BrowserShellProfileRecord
-}): Promise<SecretImportResult> {
+}, deps: BrowserSecretImportDeps = defaultDeps): Promise<SecretImportResult> {
+  const { getChromiumSafeStoragePassword } = deps
   try {
     if (options.sourceBrowser === 'firefox') {
-      const read = readFirefoxCookies(options.cookieDbPath)
-      const result = await setCookiesOnProfile(options.profile, read.cookies)
+      const read = readFirefoxCookies(options.cookieDbPath, deps)
+      const result = await setCookiesOnProfile(options.profile, read.cookies, deps)
       return {
         ...result,
         skippedCount: result.skippedCount + read.skippedCount,
@@ -782,8 +805,8 @@ export async function importCookiesToProfile(options: {
       }
     }
     if (options.sourceBrowser === 'safari') {
-      const result = readSafariCookies(options.cookieDbPath)
-      const imported = await setCookiesOnProfile(options.profile, result.cookies)
+      const result = readSafariCookies(options.cookieDbPath, deps)
+      const imported = await setCookiesOnProfile(options.profile, result.cookies, deps)
       return {
         ...imported,
         warnings: [...result.warnings, ...imported.warnings],
@@ -794,7 +817,8 @@ export async function importCookiesToProfile(options: {
     const secret = deriveChromiumMacSecret(password)
     return await setCookiesOnProfile(
       options.profile,
-      readChromiumCookies(options.sourceBrowser, options.sourceProfilePath, secret),
+      readChromiumCookies(options.sourceBrowser, options.sourceProfilePath, secret, deps),
+      deps,
     )
   } catch (error) {
     // Let the orchestrator mark this profile failed and close the progress

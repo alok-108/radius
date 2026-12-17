@@ -20,13 +20,26 @@ export type SafariArchiveImportResult = {
   warningDetails?: BrowserImportWarningDetail[]
 }
 
+const defaultDeps = {
+  captureBrowserImportFailure,
+  captureBrowserImportStage,
+  importPasswordEntriesToProfile,
+  readSafariDirectProfile,
+  readSafariExport,
+  session,
+}
+
+/** What a Safari import reads, writes and reports outside this file. The app uses the defaults; a test passes its own. */
+export type SafariArchiveImportDeps = typeof defaultDeps
+
 async function applySafariData(options: {
   data: SafariImportData
   profile: BrowserShellProfileRecord
   stores: BrowserShellProfileImportStores
   sourceProfileId?: string
   direct: boolean
-}): Promise<SafariArchiveImportResult> {
+}, deps: SafariArchiveImportDeps): Promise<SafariArchiveImportResult> {
+  const { captureBrowserImportFailure, captureBrowserImportStage, importPasswordEntriesToProfile, session } = deps
   const { data, stores } = options
   const warnings = data.warnings.map(warning => warning.message)
   let selectedProfiles = data.profiles
@@ -89,11 +102,12 @@ export async function importSafariArchiveToProfile(options: {
   profile: BrowserShellProfileRecord
   stores: BrowserShellProfileImportStores
   sourceProfileId?: string
-}): Promise<SafariArchiveImportResult> {
+}, deps: SafariArchiveImportDeps = defaultDeps): Promise<SafariArchiveImportResult> {
+  const { captureBrowserImportFailure, captureBrowserImportStage, readSafariExport } = deps
   captureBrowserImportStage('safari', 'archive-read', options.stores)
   try {
     const data = readSafariExport({ sourcePath: options.archivePath, stores: options.stores })
-    return await applySafariData({ ...options, data, direct: false })
+    return await applySafariData({ ...options, data, direct: false }, deps)
   } catch (error) {
     captureBrowserImportFailure('safari', 'archive-read', options.stores, error, { sensitivePaths: [options.archivePath] })
     throw error
@@ -105,7 +119,8 @@ export async function importSafariDirectToProfile(options: {
   sourceProfilePath: string
   profile: BrowserShellProfileRecord
   stores: BrowserShellProfileImportStores
-}): Promise<SafariArchiveImportResult> {
+}, deps: SafariArchiveImportDeps = defaultDeps): Promise<SafariArchiveImportResult> {
+  const { readSafariDirectProfile } = deps
   const data = readSafariDirectProfile(options)
-  return applySafariData({ ...options, data, direct: true })
+  return applySafariData({ ...options, data, direct: true }, deps)
 }

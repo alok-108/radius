@@ -9,6 +9,11 @@ const pending = new Set<number>()
 let enabled = true
 let initialized = false
 
+const defaultDeps = { app, webContents, queueMicrotask }
+
+/** Electron's registries and the microtask queue. The app uses the defaults; a test passes its own. */
+export type PdfSplitViewDeps = typeof defaultDeps
+
 function isDisposedFrameError(error: unknown): boolean {
   return error instanceof Error &&
     error.message === 'Render frame was disposed before WebFrameMain could be accessed'
@@ -26,7 +31,8 @@ function liveFrames(page: WebContents): WebFrameMain[] {
   }
 }
 
-function schedule(id: number): void {
+function schedule(id: number, deps: PdfSplitViewDeps): void {
+  const { webContents, queueMicrotask } = deps
   if (!initialized || pending.has(id)) return
   pending.add(id)
   queueMicrotask(() => {
@@ -53,37 +59,39 @@ function schedule(id: number): void {
   })
 }
 
-function watch(page: WebContents): void {
+function watch(page: WebContents, deps: PdfSplitViewDeps): void {
   if (watched.has(page)) return
   watched.add(page)
   const refresh = () => {
     if (page.isDestroyed()) return
     // A new document in a reused frame needs the current policy again.
     for (const frame of liveFrames(page)) applied.delete(frame)
-    if (knownTabs.has(page.id)) schedule(page.id)
+    if (knownTabs.has(page.id)) schedule(page.id, deps)
   }
   page.on('did-frame-finish-load', refresh)
   page.on('did-stop-loading', refresh)
   page.once('destroyed', () => { knownTabs.delete(page.id) })
 }
 
-export function initializePdfSplitView(fit: boolean): void {
+export function initializePdfSplitView(fit: boolean, deps: PdfSplitViewDeps = defaultDeps): void {
+  const { app, webContents } = deps
   enabled = fit
   if (!initialized) {
     initialized = true
-    app.on('web-contents-created', (_event, page) => watch(page))
-    for (const page of webContents.getAllWebContents()) watch(page)
+    app.on('web-contents-created', (_event, page) => watch(page, deps))
+    for (const page of webContents.getAllWebContents()) watch(page, deps)
   }
-  for (const id of knownTabs) schedule(id)
+  for (const id of knownTabs) schedule(id, deps)
 }
 
-export function syncPdfSplitView(shellId: string, slots: Parameters<typeof splitPdfTabIds>[0] | null): void {
+export function syncPdfSplitView(shellId: string, slots: Parameters<typeof splitPdfTabIds>[0] | null,
+  deps: PdfSplitViewDeps = defaultDeps): void {
   const previous = splits.get(shellId) ?? new Set<number>()
   const next = slots ? splitPdfTabIds(slots) : new Set<number>()
   if (slots) splits.set(shellId, next)
   else splits.delete(shellId)
   for (const id of new Set([...previous, ...next])) {
     knownTabs.add(id)
-    if (previous.has(id) !== next.has(id)) schedule(id)
+    if (previous.has(id) !== next.has(id)) schedule(id, deps)
   }
 }

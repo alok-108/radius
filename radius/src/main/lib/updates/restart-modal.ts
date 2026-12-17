@@ -40,7 +40,17 @@ export const globalRestart = new RestartCoordinator({
   },
 })
 
-export async function prepareGlobalRestart(persist: (signal: AbortSignal) => Promise<void>, version?: string): Promise<boolean> {
+const defaultDeps = { BrowserWindow, dialog, loadNativeModule }
+
+/** What the warning touches outside this file. The app uses the defaults; a test passes its own. */
+export type RestartModalDeps = typeof defaultDeps
+
+export async function prepareGlobalRestart(
+  persist: (signal: AbortSignal) => Promise<void>,
+  version?: string,
+  deps: RestartModalDeps = defaultDeps,
+): Promise<boolean> {
+  const { BrowserWindow, dialog, loadNativeModule } = deps
   if (globalRestart.active) {
     if (modal && !modal.parent.isDestroyed()) modal.parent.focus()
     return false

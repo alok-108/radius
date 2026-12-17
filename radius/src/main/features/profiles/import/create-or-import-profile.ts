@@ -102,9 +102,33 @@ const BROWSER_IMPORT_SOURCE_LABELS: Record<BrowserImportSource, string> = {
   firefox: 'Firefox',
 }
 
+const defaultDeps = {
+  loadRadiusCoreExtensionForProfile,
+  readTabSessionProfile,
+  registerDisplayMediaForSession,
+  registerDownloadsForSession,
+  registerFilePreviewProtocolForProfile,
+  registerRadiusWebUiResourceBundlesForProfile,
+  registerWebAuthnAccountSelectionForSession,
+  sanitizeImportedChromiumPreferences,
+  session,
+  startPreparingProfileBuiltIns,
+  writeImportedTabsArchive,
+  writeTabSessionProfileSnapshot,
+}
+
+/** What creating a profile touches outside this file. The app uses the defaults; a test passes its own. */
+export type ProfileCreationDeps = typeof defaultDeps
+
 export async function prepareProfileBuiltIns(
   profile: BrowserShellProfileRecord,
+  deps: ProfileCreationDeps = defaultDeps,
 ): Promise<void> {
+  const {
+    loadRadiusCoreExtensionForProfile,
+    registerFilePreviewProtocolForProfile,
+    registerRadiusWebUiResourceBundlesForProfile,
+  } = deps
   await registerFilePreviewProtocolForProfile(profile)
   await registerRadiusWebUiResourceBundlesForProfile(profile)
   await loadRadiusCoreExtensionForProfile(profile)
@@ -224,7 +248,8 @@ function createElectronProfileSession(options: {
   pendingImportedTabsSnapshot?: BrowserShellImportedTabsSnapshot
   importOptions?: BrowserShellProfileImportStores
   searchProvider?: SearchProvider
-}): BrowserProfileSession {
+}, deps: ProfileCreationDeps): BrowserProfileSession {
+  const { session } = deps
   const profileSessionFactory: typeof session & {
     createBrowserProfile?: (options: Record<string, unknown>) => BrowserProfileSession
   } = session
@@ -268,7 +293,9 @@ function createElectronProfileSession(options: {
 function enableChromeInternalPages(
   browserSession: BrowserProfileSession,
   profileOrPartition: BrowserShellProfileRecord | string,
+  deps: ProfileCreationDeps,
 ): BrowserProfileMetadata {
+  const { registerDisplayMediaForSession, registerDownloadsForSession, registerWebAuthnAccountSelectionForSession } = deps
   browserSession.setChromeHistoryEnabled?.(true)
   browserSession.setChromeSettingsEnabled?.(true)
   browserSession.setChromeWebUIEnabled?.(true)
@@ -343,7 +370,9 @@ function seedImportedTabSessionForProfile(
   profileId: string,
   snapshot: BrowserShellImportedTabsSnapshot | undefined,
   registry: ProfileRegistry = getProfileRegistry(),
+  deps: ProfileCreationDeps,
 ): void {
+  const { writeTabSessionProfileSnapshot } = deps
   const tabSession = importedTabsSnapshotToTabSessionSnapshot(snapshot)
   if (!tabSession) return
   const written = writeTabSessionProfileSnapshot(profileId, {
@@ -364,7 +393,14 @@ function seedImportedTabSessionForProfile(
 function createOrImportProfileInternal(
   options: CreateOrImportOptions,
   registry: ProfileRegistry = getProfileRegistry(),
+  deps: ProfileCreationDeps,
 ): BrowserShellProfileRecord {
+  const {
+    registerDownloadsForSession,
+    sanitizeImportedChromiumPreferences,
+    startPreparingProfileBuiltIns,
+    writeImportedTabsArchive,
+  } = deps
   const createdAtMs = Date.now()
   const importPath = options.browserProfilePath ?? options.chromeProfilePath ?? options.importedFrom
   const fallbackName = importPath ? basename(importPath) : 'Profile'
@@ -410,7 +446,7 @@ function createOrImportProfileInternal(
     pendingImportedTabsSnapshot: startupImportedTabsSnapshot,
     importOptions,
     searchProvider,
-  })
+  }, deps)
   if (importPath) {
     const importedStoragePath = browserSession.getBrowserProfile?.().storagePath
     if (importedStoragePath) {
@@ -423,7 +459,7 @@ function createOrImportProfileInternal(
   }
   applyDefaultSearchProvider(browserSession, searchProvider)
 
-  const metadata = enableChromeInternalPages(browserSession, partition)
+  const metadata = enableChromeInternalPages(browserSession, partition, deps)
   const startupTabsSnapshot = toStartupTabsSnapshot(startupImportedTabsSnapshot)
   preloadStartupTabsForProfile(id, browserSession, startupTabsSnapshot)
   const record = toProfileRecord(metadata, {
@@ -450,7 +486,7 @@ function createOrImportProfileInternal(
     && !writeImportedTabsArchive(persistedProfile.id, importedTabsPlan.archiveSnapshot)) {
     throw new Error('The imported tab recovery archive could not be saved.')
   }
-  seedImportedTabSessionForProfile(persistedProfile.id, startupImportedTabsSnapshot, registry)
+  seedImportedTabSessionForProfile(persistedProfile.id, startupImportedTabsSnapshot, registry, deps)
   return persistedProfile
 }
 
@@ -470,7 +506,9 @@ export async function publishDeferredImportedStartupTabs(
   profile: BrowserShellProfileRecord,
   sourceSnapshot: BrowserShellImportedTabsSnapshot | undefined,
   registry: ProfileRegistry = getProfileRegistry(),
+  deps: ProfileCreationDeps = defaultDeps,
 ): Promise<BrowserShellProfileRecord> {
+  const { readTabSessionProfile, session } = deps
   const { startupSnapshot } = planImportedTabsForStartup(sourceSnapshot)
   if (!startupSnapshot) return profile
   const current = registry.getProfile(profile.id)
@@ -479,7 +517,7 @@ export async function publishDeferredImportedStartupTabs(
   // Profile meanwhile; never replace sessions they have already created.
   const previous = readTabSessionProfile(profile.id, true, registry)
   if (previous?.windows.length) throw new Error('This Profile already has browser tabs. Imported tabs remain in the recovery archive.')
-  seedImportedTabSessionForProfile(profile.id, startupSnapshot, registry)
+  seedImportedTabSessionForProfile(profile.id, startupSnapshot, registry, deps)
   const published = registry.upsertProfile({ ...current, pendingImportedTabsSnapshot: startupSnapshot })
   preloadStartupTabsForProfile(profile.id, session.fromPartition(profile.partition) as BrowserProfileSession, toStartupTabsSnapshot(startupSnapshot))
   await waitForImportedStartupTabs(profile.id)
@@ -489,14 +527,16 @@ export async function publishDeferredImportedStartupTabs(
 export function enableChromeInternalPagesForProfile(
   profileId: string,
   registry: ProfileRegistry = getProfileRegistry(),
+  deps: ProfileCreationDeps = defaultDeps,
 ): BrowserShellProfileRecord | null {
+  const { registerDownloadsForSession, session, startPreparingProfileBuiltIns } = deps
   const profile = registry.getProfile(profileId)
   if (!profile) {
     return null
   }
 
   const browserSession = session.fromPartition(profile.partition) as BrowserProfileSession
-  const metadata = enableChromeInternalPages(browserSession, profile)
+  const metadata = enableChromeInternalPages(browserSession, profile, deps)
   registerDownloadsForSession(browserSession, profile)
   startPreparingProfileBuiltIns(profile)
   return registry.upsertProfile({
@@ -509,16 +549,18 @@ export function enableChromeInternalPagesForProfile(
 
 export function enableChromeInternalPagesForAllProfiles(
   registry: ProfileRegistry = getProfileRegistry(),
+  deps: ProfileCreationDeps = defaultDeps,
 ): BrowserShellProfileRecord[] {
   return registry
     .listProfiles()
-    .map((profile) => enableChromeInternalPagesForProfile(profile.id, registry))
+    .map((profile) => enableChromeInternalPagesForProfile(profile.id, registry, deps))
     .filter((profile): profile is BrowserShellProfileRecord => profile !== null)
 }
 
 export function createProfile(
   input: CreateProfileInput = {},
   registry: ProfileRegistry = getProfileRegistry(),
+  deps: ProfileCreationDeps = defaultDeps,
 ): BrowserShellProfileRecord {
   return createOrImportProfileInternal(
     {
@@ -528,12 +570,14 @@ export function createProfile(
       searchProvider: DEFAULT_SEARCH_PROVIDER,
     },
     registry,
+    deps,
   )
 }
 
 export function importChromeProfile(
   input: ImportChromeProfileInput,
   registry: ProfileRegistry = getProfileRegistry(),
+  deps: ProfileCreationDeps = defaultDeps,
 ): BrowserShellProfileRecord {
   return createOrImportProfileInternal(
     {
@@ -543,6 +587,7 @@ export function importChromeProfile(
       importOptions: input.importOptions,
     },
     registry,
+    deps,
   )
 }
 
@@ -550,6 +595,7 @@ export function importBrowserProfile(
   input: ImportBrowserProfileInput,
   registry: ProfileRegistry = getProfileRegistry(),
   options: { deferStartupTabs?: boolean; id?: string; operationId?: string } = {},
+  deps: ProfileCreationDeps = defaultDeps,
 ): BrowserShellProfileRecord {
   const chromiumCompatible = isChromiumImportSource(input.sourceBrowser)
   const safeImportOptions: BrowserShellProfileImportStores = {
@@ -579,6 +625,7 @@ export function importBrowserProfile(
       importOptions: safeImportOptions,
     },
     registry,
+    deps,
   )
 }
 
@@ -595,6 +642,7 @@ export function consumePendingImportedTabs(
 export function ensureProfileRecord(
   options: CreateOrImportOptions,
   registry: ProfileRegistry = getProfileRegistry(),
+  deps: ProfileCreationDeps = defaultDeps,
 ): BrowserShellProfileRecord {
-  return createOrImportProfileInternal(options, registry)
+  return createOrImportProfileInternal(options, registry, deps)
 }

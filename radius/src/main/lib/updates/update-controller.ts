@@ -108,7 +108,13 @@ function withRadiusUpdateState(next: ReleaseKitElectronUpdateState): ReleaseKitE
   }
 }
 
-function broadcastState(next: BrowserShellUpdateState): void {
+const defaultBroadcastDeps = { BrowserWindow }
+
+/** Where a state broadcast finds its windows. The app uses the default; a test passes its own. */
+export type UpdateStateBroadcastDeps = typeof defaultBroadcastDeps
+
+export function broadcastState(next: BrowserShellUpdateState, deps: UpdateStateBroadcastDeps = defaultBroadcastDeps): void {
+  const { BrowserWindow } = deps
   for (const window of BrowserWindow.getAllWindows()) {
     if (window.isDestroyed()) continue
     const { webContents } = window

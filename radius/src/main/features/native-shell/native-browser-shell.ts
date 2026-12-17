@@ -105,6 +105,24 @@ type NativeBrowserShellOwner = {
   panePreviewPolicyCleanup?: () => void
 }
 
+const defaultDeps = {
+  BrowserWindow,
+  activeProfileSpaceWindow,
+  clearTimeout,
+  electronWebContents,
+  getNativeBrowserShellBridge,
+  prepareChatCreationDocument,
+  profileSpaceHost,
+  recordStartupReadiness,
+  setTimeout,
+  stableProfileWindowEnabled,
+  syncPdfSplitView,
+  updateSplitPaneShortcutScope,
+}
+
+/** What the shell reaches outside this file. The app uses the defaults; a test passes its own. */
+export type NativeBrowserShellDeps = typeof defaultDeps
+
 const owners = new Map<string, NativeBrowserShellOwner>()
 
 /** Main session selection does not wait for a host document or React cell.
@@ -161,7 +179,8 @@ export function subscribeNativeBrowserShellPresentation(sender: WebContents, lis
   }
 }
 
-function notifyPresentation(owner: NativeBrowserShellOwner): void {
+function notifyPresentation(owner: NativeBrowserShellOwner, deps: NativeBrowserShellDeps): void {
+  const { syncPdfSplitView, updateSplitPaneShortcutScope } = deps
   updateSplitPaneShortcutScope(owner.sender.id, owners.has(owner.state.shellId) ? owner.state : null)
   syncPdfSplitView(owner.state.shellId, owners.has(owner.state.shellId) ? owner.state.splitLayout.slots : null)
   // A small window-scoped push keeps previews live without reloading Profiles
@@ -240,8 +259,33 @@ export function getNativeBrowserShellCursorPresentation(targetWebContentsId: num
   return null
 }
 
+const previewResumeSnapshotDeps = {
+  activeProfileSpaceWindow,
+  getNativeBrowserShellCursorPresentation,
+  ownerForSender,
+  owners,
+  profileSpaceHost,
+  resolveNativeBrowserShellPreviewVisibility,
+}
+
+/** What the resume snapshot reads outside itself. The app uses the defaults; a test passes its own. */
+export type NativeBrowserShellPreviewResumeSnapshotDeps = typeof previewResumeSnapshotDeps
+
 /** A resumed chat must itself be authoritatively presented before answering. */
-export function getNativeBrowserShellPreviewResumeSnapshot(sender: WebContents, chatId: number, targetIds: number[]) {
+export function getNativeBrowserShellPreviewResumeSnapshot(
+  sender: WebContents,
+  chatId: number,
+  targetIds: number[],
+  deps: NativeBrowserShellPreviewResumeSnapshotDeps = previewResumeSnapshotDeps,
+) {
+  const {
+    activeProfileSpaceWindow,
+    getNativeBrowserShellCursorPresentation,
+    ownerForSender,
+    owners,
+    profileSpaceHost,
+    resolveNativeBrowserShellPreviewVisibility,
+  } = deps
   const chat = getNativeBrowserShellCursorPresentation(chatId)
   if (!chat?.viewport || chat.sender !== sender) return null
   const revisions: string[] = []
@@ -371,7 +415,8 @@ export function nativeBrowserShellTearOutSource(
   return getNativeBrowserShellBridge().tearOutSource(owner.state.shellId, operationId, tabId, action, returnFromRect)
 }
 
-function windowContentBounds(window: BrowserWindow): NativeBrowserShellRect {
+function windowContentBounds(window: BrowserWindow, deps: NativeBrowserShellDeps): NativeBrowserShellRect {
+  const { profileSpaceHost } = deps
   const bounds = profileSpaceHost(window).getContentBounds()
   return { x: 0, y: 0, width: bounds.width, height: bounds.height }
 }
@@ -480,7 +525,8 @@ function readViewportDiagnostics(
   }
 }
 
-function clearGeometryRetry(owner: NativeBrowserShellOwner): void {
+function clearGeometryRetry(owner: NativeBrowserShellOwner, deps: NativeBrowserShellDeps): void {
+  const { clearTimeout } = deps
   if (owner.geometryRetryTimer === null) return
   clearTimeout(owner.geometryRetryTimer)
   owner.geometryRetryTimer = null
@@ -488,7 +534,8 @@ function clearGeometryRetry(owner: NativeBrowserShellOwner): void {
 
 // Publish the sidebar immediately. Keep the outgoing single pane in place
 // until the incoming chat paints, provided that pane still belongs to the window.
-function applyViewportGeometry(owner: NativeBrowserShellOwner, geometry?: NativeBrowserShellGeometry) {
+function applyViewportGeometry(owner: NativeBrowserShellOwner, deps: NativeBrowserShellDeps, geometry?: NativeBrowserShellGeometry) {
+  const { electronWebContents, prepareChatCreationDocument } = deps
   const state = owner.state
   const target = geometry ?? owner.latestGeometry
   const pane = state.singlePaneLayout
@@ -503,7 +550,7 @@ function applyViewportGeometry(owner: NativeBrowserShellOwner, geometry?: Native
         if (owner.pendingViewportDocument !== pending || owners.get(state.shellId) !== owner ||
           owner.sender.isDestroyed() || owner.sourceWindow.isDestroyed()) return
         owner.pendingViewportDocument = undefined
-        reconcileGeometry(owner)
+        reconcileGeometry(owner, deps)
       })
     }
     return 'applied'
@@ -516,7 +563,8 @@ function applyViewportGeometry(owner: NativeBrowserShellOwner, geometry?: Native
   return owner.viewportGeometry.reconcile(state)
 }
 
-function scheduleGeometryRetry(owner: NativeBrowserShellOwner): void {
+function scheduleGeometryRetry(owner: NativeBrowserShellOwner, deps: NativeBrowserShellDeps): void {
+  const { setTimeout } = deps
   if (
     owner.geometryRetryTimer !== null
     || owner.geometryRetryAttempts >= GEOMETRY_RETRY_LIMIT
@@ -526,10 +574,10 @@ function scheduleGeometryRetry(owner: NativeBrowserShellOwner): void {
     owner.geometryRetryTimer = null
     if (owners.get(owner.state.shellId) !== owner) return
     const mainRendererResult = applyMainRendererGeometry(owner)
-    const viewportResult = applyViewportGeometry(owner)
-    notifyPresentation(owner)
+    const viewportResult = applyViewportGeometry(owner, deps)
+    notifyPresentation(owner, deps)
     if (mainRendererResult === 'pending' || viewportResult === 'pending') {
-      scheduleGeometryRetry(owner)
+      scheduleGeometryRetry(owner, deps)
     } else owner.geometryRetryAttempts = 0
   }, GEOMETRY_RETRY_DELAY_MILLISECONDS)
 }
@@ -541,14 +589,14 @@ function applyMainRendererGeometry(
   return owner.mainRendererGeometry.reapplyLatest(owner.state)
 }
 
-function reconcileGeometry(owner: NativeBrowserShellOwner): void {
+function reconcileGeometry(owner: NativeBrowserShellOwner, deps: NativeBrowserShellDeps): void {
   const mainRendererResult = applyMainRendererGeometry(owner)
-  const viewportResult = applyViewportGeometry(owner)
-  notifyPresentation(owner)
+  const viewportResult = applyViewportGeometry(owner, deps)
+  notifyPresentation(owner, deps)
   if (mainRendererResult === 'pending' || viewportResult === 'pending') {
-    scheduleGeometryRetry(owner)
+    scheduleGeometryRetry(owner, deps)
   } else {
-    clearGeometryRetry(owner)
+    clearGeometryRetry(owner, deps)
     owner.geometryRetryAttempts = 0
   }
 }
@@ -570,14 +618,16 @@ export function hasNativeBrowserShellMounted(sender: WebContents): boolean {
   return !getNativeBrowserShellBridge().isAvailable() || shellReadiness.hasEverAttached(sender)
 }
 
-export function waitForNativeBrowserShell(sender: WebContents): Promise<void> {
+export function waitForNativeBrowserShell(sender: WebContents, deps: NativeBrowserShellDeps = defaultDeps): Promise<void> {
+  const { getNativeBrowserShellBridge } = deps
   return getNativeBrowserShellBridge().isAvailable() ? shellReadiness.wait(sender) : Promise.resolve()
 }
 
 /** Startup needs both chrome and its restored content viewports. Shell attach
  * can precede the renderer's first native-tab projection. Wait on geometry
  * events, not first paint (which an inactive Space cannot produce). */
-export async function waitForNativeBrowserSpace(sender: WebContents): Promise<void> {
+export async function waitForNativeBrowserSpace(sender: WebContents, deps: NativeBrowserShellDeps = defaultDeps): Promise<void> {
+  const { clearTimeout, getNativeBrowserShellBridge, setTimeout, stableProfileWindowEnabled } = deps
   if (!getNativeBrowserShellBridge().isAvailable()) {
     if (stableProfileWindowEnabled) throw new Error('Same-window Spaces require the native browser shell.')
     return
@@ -622,7 +672,13 @@ export function transitionNativeBrowserShellSpace(source: WebContents, target: W
   return Boolean(sourceId && targetId && getNativeBrowserShellBridge().transitionSpace(sourceId, targetId, direction))
 }
 
-export function presentNativeBrowserShellSpace(source: WebContents, target: WebContents, direction: -1 | 1): boolean {
+export function presentNativeBrowserShellSpace(
+  source: WebContents,
+  target: WebContents,
+  direction: -1 | 1,
+  deps: NativeBrowserShellDeps = defaultDeps,
+): boolean {
+  const { getNativeBrowserShellBridge } = deps
   const sourceId = getNativeBrowserShellIdForWebContents(source)
   const targetId = getNativeBrowserShellIdForWebContents(target)
   if (!sourceId || !targetId || !getNativeBrowserShellBridge().presentSpace(sourceId, targetId, direction)) return false
@@ -633,13 +689,14 @@ export function presentNativeBrowserShellSpace(source: WebContents, target: WebC
   if (owner) {
     const result = owner.pendingViewportDocument || (owner.latestGeometry &&
       owner.latestGeometry.sequence > (owner.lastForwardedViewportGeometrySequence ?? -1))
-      ? applyViewportGeometry(owner) : owner.viewportGeometry.resumePresentation(owner.state)
-    if (result === 'pending') scheduleGeometryRetry(owner)
+      ? applyViewportGeometry(owner, deps) : owner.viewportGeometry.resumePresentation(owner.state)
+    if (result === 'pending') scheduleGeometryRetry(owner, deps)
   }
   return true
 }
 
-export function rehostNativeBrowserShell(sender: WebContents): boolean {
+export function rehostNativeBrowserShell(sender: WebContents, deps: NativeBrowserShellDeps = defaultDeps): boolean {
+  const { activeProfileSpaceWindow, getNativeBrowserShellBridge, profileSpaceHost } = deps
   const owner = ownerForSender(sender)
   // Cold runtimes resolve their host when they eventually attach.
   if (!owner) return true
@@ -648,7 +705,7 @@ export function rehostNativeBrowserShell(sender: WebContents): boolean {
   const bridge = getNativeBrowserShellBridge()
   if (!bridge.rehost(owner.state.shellId, host.getNativeWindowHandle())) return false
   if (!bridge.setSpacePresented(owner.state.shellId, activeProfileSpaceWindow(owner.sourceWindow) === owner.sourceWindow)) return false
-  reconcileGeometry(owner)
+  reconcileGeometry(owner, deps)
   return true
 }
 
@@ -696,7 +753,16 @@ export function registerNativeBrowserShellHandlers(options: {
     run: (action: NativeSidebarUpdatePresentation['action']) => Promise<BrowserShellUpdateActionResult>
   }
   createSpace?: (source: BrowserWindow, input: CreateSpaceInput, draftId: string, signal: AbortSignal) => Promise<void>
-} = {}): () => void {
+} = {}, deps: NativeBrowserShellDeps = defaultDeps): () => void {
+  const {
+    BrowserWindow,
+    activeProfileSpaceWindow,
+    electronWebContents,
+    getNativeBrowserShellBridge,
+    profileSpaceHost,
+    recordStartupReadiness,
+    stableProfileWindowEnabled,
+  } = deps
   const bridge = getNativeBrowserShellBridge()
   options.updates?.subscribe((state) => {
     const presentation = getNativeSidebarUpdatePresentation(state)
@@ -776,7 +842,7 @@ export function registerNativeBrowserShellHandlers(options: {
       recordStartupReadiness('native-shell:detached', { windowId: owner.sourceWindow.id, webContentsId: owner.sender.id })
       shellReadiness.markDetached(owner.sender)
       options.pageReadinessChanged?.(owner.sourceWindow, false)
-      clearGeometryRetry(owner)
+      clearGeometryRetry(owner, deps)
       owner.viewportFocus.release()
       owner.agentControlFocus.release()
       owner.mainRendererGeometry.release()
@@ -788,7 +854,7 @@ export function registerNativeBrowserShellHandlers(options: {
       owners.delete(shellId)
       owner.spaceCommands?.dispose()
       owner.panePreviewPolicyCleanup?.()
-      notifyPresentation(owner)
+      notifyPresentation(owner, deps)
     }
     return hide ? bridge.hide(shellId) : owner !== undefined
   }
@@ -857,7 +923,7 @@ export function registerNativeBrowserShellHandlers(options: {
       if (existingOwner) releaseOwner(state.shellId, true)
       traceNativeShell('show', { replacedOwner: Boolean(existingOwner), state: traceStateSummary(state) })
       if (
-        mainRendererGeometry.applyState(state, windowContentBounds(sourceWindow)) !== 'applied'
+        mainRendererGeometry.applyState(state, windowContentBounds(sourceWindow, deps)) !== 'applied'
       ) return refuse('initial-geometry-pending')
       const onDestroyed = () => {
         if (owners.get(state.shellId)?.sender !== sender) return
@@ -969,13 +1035,13 @@ export function registerNativeBrowserShellHandlers(options: {
             owner.latestGeometry = geometry
             owner.mainRendererGeometry.receive(geometry, owner.state)
             const mainRendererResult = applyMainRendererGeometry(owner)
-            clearGeometryRetry(owner)
+            clearGeometryRetry(owner, deps)
             owner.geometryRetryAttempts = 0
-            const viewportResult = applyViewportGeometry(owner, geometry)
+            const viewportResult = applyViewportGeometry(owner, deps, geometry)
             traceNativeShell('geometry', { sequence: geometry.sequence, nativeLayoutRevision: geometry.nativeLayoutRevision, layoutRevision: geometry.layoutRevision, enabled: geometry.enabled, target: geometry.targetWebContentsId, managed: geometry.managedViewportTargetWebContentsIds, visible: geometry.visibleViewportTargetWebContentsIds, authoritative: geometry.viewportVisibilityAuthoritative, mainRendererResult, viewportResult, state: traceStateSummary(owner.state) })
-            notifyPresentation(owner)
+            notifyPresentation(owner, deps)
             if (mainRendererResult === 'pending' || viewportResult === 'pending') {
-              scheduleGeometryRetry(owner)
+              scheduleGeometryRetry(owner, deps)
             }
           }
         },
@@ -1012,7 +1078,7 @@ export function registerNativeBrowserShellHandlers(options: {
       if (options.updates) {
         bridge.updateAppUpdate(state.shellId, getNativeSidebarUpdatePresentation(options.updates.getState()))
       }
-      reconcileGeometry(owner)
+      reconcileGeometry(owner, deps)
       diagnostic('native-shell:attached')
       shellReadiness.markAttached(sender)
       options.pageReadinessChanged?.(sourceWindow, true)
@@ -1045,13 +1111,13 @@ export function registerNativeBrowserShellHandlers(options: {
       const previousState = owner.state
       owner.state = state
       traceNativeShell('update', traceStateSummary(state))
-      const bounds = windowContentBounds(owner.sourceWindow)
+      const bounds = windowContentBounds(owner.sourceWindow, deps)
       if (owner.mainRendererGeometry.applyState(state, bounds) !== 'applied' || !bridge.update(state.shellId, state)) {
         owner.state = previousState
         owner.mainRendererGeometry.applyState(previousState, bounds)
         return false
       }
-      reconcileGeometry(owner)
+      reconcileGeometry(owner, deps)
       return true
   }
   ipcMain.handle(NATIVE_BROWSER_SHELL_UPDATE_CHANNEL, (event, rawState: NativeBrowserShellState) => {
@@ -1120,7 +1186,7 @@ export function registerNativeBrowserShellHandlers(options: {
       const previous = owner.state
       owner.state = next
       if (!bridge.update(next.shellId, next)) owner.state = previous
-      notifyPresentation(owner)
+      notifyPresentation(owner, deps)
     }
   }
   return publishSpaces

@@ -95,7 +95,12 @@ export function syncSettingsRows(): NativeSettingsInfoRowSnapshot[] {
   return rows
 }
 
-async function saveRecoveryFile(recovery: SyncRecovery): Promise<boolean> {
+const defaultDeps = { browserSync, dialog }
+
+/** What a settings action calls outside this file. The app uses the defaults; a test passes its own. */
+export type SyncSettingsActionDeps = typeof defaultDeps
+
+async function saveRecoveryFile(recovery: SyncRecovery, { dialog }: SyncSettingsActionDeps): Promise<boolean> {
   const result = await dialog.showSaveDialog({ title: 'Save Your Radius Sync Recovery File', defaultPath: 'Radius Sync Recovery.radius-sync', filters: [{ name: 'Radius Sync Recovery', extensions: ['radius-sync'] }] })
   if (result.canceled || !result.filePath) return false
   // Never overwrite another recovery key. The file deliberately contains the
@@ -104,13 +109,14 @@ async function saveRecoveryFile(recovery: SyncRecovery): Promise<boolean> {
   try { await file.writeFile(JSON.stringify(recovery, null, 2)); await file.sync() } finally { await file.close() }
   return true
 }
-export async function handleSyncSettingsAction(request: Action): Promise<void> {
+export async function handleSyncSettingsAction(request: Action, deps: SyncSettingsActionDeps = defaultDeps): Promise<void> {
   if (syncSettingsActionInFlight) return
   syncSettingsActionInFlight = true
-  try { await performSyncSettingsAction(request) } finally { syncSettingsActionInFlight = false }
+  try { await performSyncSettingsAction(request, deps) } finally { syncSettingsActionInFlight = false }
 }
 
-async function performSyncSettingsAction(request: Action): Promise<void> {
+async function performSyncSettingsAction(request: Action, deps: SyncSettingsActionDeps): Promise<void> {
+  const { browserSync, dialog } = deps
   switch (request.operation) {
     case 'details':
       await dialog.showMessageBox({ type: 'info', message: 'Browser Sync', detail: browserSync.status().error ?? 'Sync is ready.' })
@@ -119,7 +125,7 @@ async function performSyncSettingsAction(request: Action): Promise<void> {
       const confirmation = await dialog.showMessageBox({ type: 'warning', message: 'Set up encrypted browser sync?', detail: 'Save your recovery file somewhere safe. You will need it to connect another device. Radius cannot recover the data if you lose the file and all connected devices. No profiles are uploaded until you choose them.', buttons: ['Cancel', 'Save Recovery File'], defaultId: 0, cancelId: 0 })
       if (confirmation.response !== 1) return
       const recovery = await browserSync.recovery('create')
-      if (await saveRecoveryFile(recovery)) await browserSync.enroll('create', recovery)
+      if (await saveRecoveryFile(recovery, deps)) await browserSync.enroll('create', recovery)
       return
     }
     case 'join': {
@@ -133,7 +139,7 @@ async function performSyncSettingsAction(request: Action): Promise<void> {
       await browserSync.enroll('join', checked)
       return
     }
-    case 'export': await saveRecoveryFile(await browserSync.exportRecovery()); return
+    case 'export': await saveRecoveryFile(await browserSync.exportRecovery(), deps); return
     case 'pause': await browserSync.pause(); return
     case 'resume': await browserSync.resume(); return
     case 'now': await browserSync.syncNow(); return

@@ -28,14 +28,41 @@ import { recordedSpaceImportProfile, settingsSpaceImportJournal, syncSettingsSpa
 import { addTabsToLiveSpace } from './space-live-tabs'
 import { importedProfileForSource } from './import-identity'
 
+const defaultDeps = {
+  addTabsToLiveSpace,
+  app,
+  BrowserWindow,
+  ChromiumDestinationWriter,
+  ChromiumImportReader,
+  createProfile,
+  createSourceFaviconLookup,
+  faviconForImportedTab,
+  getProfileRegistry,
+  getSpaceRegistry,
+  getTabSessionWindowId,
+  readChromiumLastTabsSnapshot,
+  readDiaEncryptedTabTree,
+  readTabSessionProfile,
+  recordedSpaceImportProfile,
+  runBrowserImport,
+  session,
+  settingsSpaceImportJournal,
+  syncSettingsSpaceCatalog,
+  writeTabSessionProfileSnapshot,
+}
+
+/** What a Space import reaches outside this file. The app uses the defaults; a test passes its own. */
+export type SpaceWriterDeps = typeof defaultDeps
+
 const profiles = new WeakMap<ImportJob, BrowserShellProfileRecord>()
 const spaces = new WeakMap<ImportJob, Map<string, string>>()
 
 /** A space keeps its source profile's website sessions. This stage runs before
  * the tabs are published so their first request can carry cookies.
  * The flow tracks it separately: retrying sign-ins must not recreate spaces. */
-export async function importSpaceProfileSession(job: ImportJob, context: ImportContext) {
-  const profile = await ensureImportedProfile(job)
+export async function importSpaceProfileSession(job: ImportJob, context: ImportContext, deps: SpaceWriterDeps = defaultDeps) {
+  const { ChromiumDestinationWriter, ChromiumImportReader, session } = deps
+  const profile = await ensureImportedProfile(job, deps)
   if (!isChromiumImportSource(job.candidate.source)) return {
     label: 'Sign-ins', count: 0, warnings: [],
     notes: ['This source’s website sessions are not imported with its tabs.'],
@@ -55,7 +82,8 @@ export async function importSpaceProfileSession(job: ImportJob, context: ImportC
 }
 
 /** Registers a profile without selecting it, opening windows or restoring source tabs. */
-export async function ensureImportedProfile(job: ImportJob): Promise<BrowserShellProfileRecord> {
+export async function ensureImportedProfile(job: ImportJob, deps: SpaceWriterDeps = defaultDeps): Promise<BrowserShellProfileRecord> {
+  const { createProfile, getProfileRegistry, recordedSpaceImportProfile, runBrowserImport } = deps
   // A selected export is read by runtime.ts, not by a live-browser importer.
   // File candidates have no source profile path: never stat it or use that
   // empty path as provenance to reuse another archive's destination.
@@ -116,7 +144,24 @@ export async function ensureImportedProfile(job: ImportJob): Promise<BrowserShel
 export async function writeImportedSpaces(
   job: ImportJob,
   context: ImportContext,
+  deps: SpaceWriterDeps = defaultDeps,
 ): Promise<{ profile: BrowserShellProfileRecord; count: number; warnings: string[]; notes: string[] }> {
+  const {
+    addTabsToLiveSpace,
+    BrowserWindow,
+    createSourceFaviconLookup,
+    faviconForImportedTab,
+    getSpaceRegistry,
+    getTabSessionWindowId,
+    readChromiumLastTabsSnapshot,
+    readDiaEncryptedTabTree,
+    readTabSessionProfile,
+    recordedSpaceImportProfile,
+    session,
+    settingsSpaceImportJournal,
+    syncSettingsSpaceCatalog,
+    writeTabSessionProfileSnapshot,
+  } = deps
   let candidates = job.spaces ?? [job.candidate]
   assertSingleSpaceImportProfile(job.candidate, candidates)
   // Reconcile interrupted publication before hydration can read source data.
@@ -168,7 +213,7 @@ export async function writeImportedSpaces(
   }
   candidates = hydrated
 
-  const profile = await ensureImportedProfile(job)
+  const profile = await ensureImportedProfile(job, deps)
   const warnings = new Set<string>()
   const faviconLookups = new Map<string, ReturnType<typeof createSourceFaviconLookup>>()
   const faviconEntries = new Map<string, ImportedFavicon>()
@@ -230,7 +275,7 @@ export async function writeImportedSpaces(
     syncCatalog: syncSettingsSpaceCatalog,
     isSessionLive: sessionId => BrowserWindow.getAllWindows()
       .some(window => !window.isDestroyed() && getTabSessionWindowId(window.id) === sessionId),
-    hasSessionAssociation: spaceHasVisitedSession,
+    hasSessionAssociation: spaceId => spaceHasVisitedSession(spaceId, deps),
     addToLiveSpace: addTabsToLiveSpace,
   })
   const notes: string[] = []
@@ -247,7 +292,8 @@ export async function writeImportedSpaces(
 
 /** Reads the persisted Space/session associations. Unknown means visited: a
  * surface that already chose a session for the Space would not adopt a seed. */
-function spaceHasVisitedSession(spaceId: string): boolean {
+function spaceHasVisitedSession(spaceId: string, deps: SpaceWriterDeps): boolean {
+  const { app } = deps
   try {
     const path = join(app.getPath('userData'), 'browser-shell-space-sessions.json')
     if (!existsSync(path)) return false

@@ -5,7 +5,28 @@ import { getNativeBrowserShellCursorPresentation, getNativeBrowserShellPreviewRe
 import { waitForPreviewResume } from './preview-resume-waiter'
 import { ownsAgentBrowserPreviewTargets } from './agent-browser-preview'
 
-export function registerPreviewResumeHandler(): void {
+const defaultDeps = {
+  getBrowserHarnessTurnByTurnId,
+  getNativeBrowserShellCursorPresentation,
+  getNativeBrowserShellPreviewResumeSnapshot,
+  ownsAgentBrowserPreviewTargets,
+  subscribeNativeBrowserShellPresentation,
+  waitForPreviewResume,
+}
+
+/** What the handler calls outside this file. The app uses the defaults; a test passes its own. */
+export type PreviewResumeIpcDeps = typeof defaultDeps
+
+export function registerPreviewResumeHandler(deps: PreviewResumeIpcDeps = defaultDeps): void {
+  const {
+    getBrowserHarnessTurnByTurnId,
+    getNativeBrowserShellCursorPresentation,
+    getNativeBrowserShellPreviewResumeSnapshot,
+    ownsAgentBrowserPreviewTargets,
+    subscribeNativeBrowserShellPresentation,
+    waitForPreviewResume,
+  } = deps
+
   ipcMain.handle(BROWSER_HARNESS_PREVIEW_RESUME_CHANNEL, (event, request: BrowserHarnessPreviewResumeRequest & { chatWebContentsId: number }) => {
     if (!request || !Number.isSafeInteger(request.epoch) || request.epoch < 0
       || !Number.isSafeInteger(request.chatWebContentsId) || request.chatWebContentsId <= 0

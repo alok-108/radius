@@ -33,7 +33,28 @@ import { withPreviewCancellation } from './playground-lifecycle'
 const ORIGIN = 'https://dialog-playground.example.invalid'
 const activePreviews = new Map<number, { ownerId: number; controller: AbortController }>()
 
-function previewOwner(event: IpcMainInvokeEvent, ownerId: unknown) {
+const defaultDeps = {
+  BrowserWindow,
+  confirmInstallPwa,
+  confirmOpenPwaAppWindow,
+  getNativeChooserDialogBridge,
+  getNativePasswordSavePromptBridge,
+  getNativePermissionPopoverBridge,
+  getNativeWorktreeDeleteDialogBridge,
+  presentDownloadWarning,
+  showAuthDialog,
+  showChooserFallbackDialog,
+  showExternalProtocolDialog,
+  showFileDialog,
+  showProtocolHandlerPickerDialog,
+  showRepostFormDialog,
+  showSecurityInterstitialDialog,
+}
+
+/** What the handlers call outside this file. The app uses the defaults; a test passes its own. */
+export type DialogPlaygroundDeps = typeof defaultDeps
+
+function previewOwner({ BrowserWindow }: DialogPlaygroundDeps, event: IpcMainInvokeEvent, ownerId: unknown) {
   const parent = BrowserWindow.fromWebContents(event.sender)
   // Only the main shell frame may forward a host-authorized playground request.
   if (!parent || parent.isDestroyed() || parent.webContents !== event.sender || event.senderFrame !== event.sender.mainFrame) {
@@ -61,10 +82,27 @@ function longCopy(text: string, stress: boolean): string {
 // IPC actions: those can install apps, save credentials, grant permissions or
 // mutate download/worktree state after the dialog returns.
 async function presentPreview(
+  deps: DialogPlaygroundDeps,
   parent: BrowserWindow,
   request: DialogPlaygroundRequest,
   signal: AbortSignal,
 ): Promise<unknown> {
+  const {
+    confirmInstallPwa,
+    confirmOpenPwaAppWindow,
+    getNativeChooserDialogBridge,
+    getNativePasswordSavePromptBridge,
+    getNativePermissionPopoverBridge,
+    getNativeWorktreeDeleteDialogBridge,
+    presentDownloadWarning,
+    showAuthDialog,
+    showChooserFallbackDialog,
+    showExternalProtocolDialog,
+    showFileDialog,
+    showProtocolHandlerPickerDialog,
+    showRepostFormDialog,
+    showSecurityInterstitialDialog,
+  } = deps
   const { scenarioId: id, variant } = request
   const stress = variant === 'stress'
   const empty = variant === 'empty'
@@ -183,10 +221,10 @@ async function presentPreview(
   throw new Error('No presenter for this preview')
 }
 
-export function registerDialogPlaygroundHandlers(): void {
+export function registerDialogPlaygroundHandlers(deps: DialogPlaygroundDeps = defaultDeps): void {
   ipcMain.handle(DIALOG_PLAYGROUND_SHOW_CHANNEL, async (event, input: DialogPlaygroundHostRequest): Promise<DialogPlaygroundResult> => {
     const request = parseDialogPlaygroundRequest(input)
-    const { parent, owner } = previewOwner(event, input.ownerBrowserTabId)
+    const { parent, owner } = previewOwner(deps, event, input.ownerBrowserTabId)
     const windowId = parent.id
     const host = parent.webContents
     if (activePreviews.has(windowId)) throw new Error('Dismiss the current playground preview in this window first')
@@ -214,7 +252,7 @@ export function registerDialogPlaygroundHandlers(): void {
     host.once('destroyed', cancel)
     host.on('did-start-navigation', onNavigation)
     try {
-      const result = await presentPreview(parent, request, controller.signal)
+      const result = await presentPreview(deps, parent, request, controller.signal)
       return controller.signal.aborted ? { action: 'cancel' } : sanitizeDialogPlaygroundResult(result)
     } finally {
       owner.removeListener('destroyed', cancel)
@@ -229,7 +267,7 @@ export function registerDialogPlaygroundHandlers(): void {
     }
   })
   ipcMain.handle(DIALOG_PLAYGROUND_CANCEL_CHANNEL, (event, input: { ownerBrowserTabId: number }): boolean => {
-    const { parent, owner } = previewOwner(event, input?.ownerBrowserTabId)
+    const { parent, owner } = previewOwner(deps, event, input?.ownerBrowserTabId)
     const preview = activePreviews.get(parent.id)
     if (!preview || preview.ownerId !== owner.id) return false
     preview.controller.abort()

@@ -61,6 +61,11 @@ import {
   bookmarksHTML,
 } from './file-parsers'
 
+const defaultDeps = { dialog, ensureImportedProfile, getProfileRegistry, session }
+
+/** What an import reaches outside this file. The app uses the defaults; a test passes its own. */
+export type SettingsImportRuntimeDeps = typeof defaultDeps
+
 let refresh = () => {}
 let present: () => Promise<void> = async () => {}
 export function setSettingsImportRefresh(callback: () => void, presentNow?: () => Promise<void>): void {
@@ -88,7 +93,7 @@ let activeContext: ImportContext | undefined
 const createdProfiles = new WeakMap<ImportJob, BrowserShellProfileRecord>()
 const historyCursors = new WeakMap<ImportJob, number>()
 const jobProgress = new WeakMap<ImportJob, ImportProgress>()
-const destination = (id: string) => {
+const destination = (id: string, { getProfileRegistry }: SettingsImportRuntimeDeps) => {
   const profile = getProfileRegistry().getProfile(id)
   if (!profile || profile.offTheRecord)
     throw new Error('Choose a regular Radius profile.')
@@ -329,10 +334,10 @@ async function importHistory(
 function observed(run: () => void): void {
   try { run() } catch { /* Best-effort. */ }
 }
-async function importJob(job: ImportJob): Promise<ImportOutcome> {
+async function importJob(job: ImportJob, deps: SettingsImportRuntimeDeps): Promise<ImportOutcome> {
   const startedAt = performance.now()
   try {
-    return await runImportJob(job)
+    return await runImportJob(job, deps)
   } catch (error) {
     observed(() => recordImportJobFailure(job, error))
     throw error
@@ -340,7 +345,8 @@ async function importJob(job: ImportJob): Promise<ImportOutcome> {
     observed(() => flushImportDiagnostics(job, performance.now() - startedAt))
   }
 }
-async function runImportJob(job: ImportJob): Promise<ImportOutcome> {
+async function runImportJob(job: ImportJob, deps: SettingsImportRuntimeDeps): Promise<ImportOutcome> {
+  const { ensureImportedProfile, session } = deps
   const candidate = job.candidate
   const source = candidate.source
   const context = activeContext
@@ -367,7 +373,7 @@ async function runImportJob(job: ImportJob): Promise<ImportOutcome> {
       },
     })
   }
-  const target = createdProfiles.get(job) ?? destination(job.destination)
+  const target = createdProfiles.get(job) ?? destination(job.destination, deps)
   const ses = session.fromPartition(target.partition)
   const writer = new ChromiumDestinationWriter(ses)
   const write = async (
@@ -521,7 +527,12 @@ async function runImportJob(job: ImportJob): Promise<ImportOutcome> {
 }
 
 export function getSettingsImportFlow(): SettingsImportFlow {
-  return (flow ??= new SettingsImportFlow({
+  return (flow ??= createSettingsImportFlow())
+}
+
+export function createSettingsImportFlow(deps: SettingsImportRuntimeDeps = defaultDeps): SettingsImportFlow {
+  const { dialog, getProfileRegistry, session } = deps
+  return new SettingsImportFlow({
     discover,
     historySources: () => getHistoryImportService().list(),
     setHistoryEnabled: (id, enabled) =>
@@ -547,7 +558,7 @@ export function getSettingsImportFlow(): SettingsImportFlow {
         )
       return chromeAccessActive
     },
-    import: importJob,
+    import: (job) => importJob(job, deps),
     refresh: () => refresh(),
     destinations: () =>
       getProfileRegistry()
@@ -576,7 +587,7 @@ export function getSettingsImportFlow(): SettingsImportFlow {
       if (error) throw new Error(error)
     },
     exportBookmarks: async (id) => {
-      const target = destination(id)
+      const target = destination(id, deps)
       const ses = session.fromPartition(target.partition)
       const path = ses.getStoragePath()
       if (!path) throw new Error('No profile storage')
@@ -592,5 +603,5 @@ export function getSettingsImportFlow(): SettingsImportFlow {
       await writeFile(result.filePath, bookmarksHTML(nodes), { mode: 0o600 })
       return true
     },
-  }))
+  })
 }

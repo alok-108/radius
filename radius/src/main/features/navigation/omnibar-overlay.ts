@@ -207,7 +207,29 @@ function sanitizeRequest(
   }
 }
 
-export function registerOmnibarOverlayHandlers(): void {
+const defaultDeps = {
+  BrowserWindow,
+  enterNativeBrowserSurface,
+  getNativeAppearanceForWindow,
+  getNativeBrowserShellBridge,
+  getNativeBrowserShellIdForWebContents,
+  getNativeOmnibarOverlayBridge,
+  leaveNativeBrowserSurface,
+}
+
+/** What the handlers call outside this file. The app uses the defaults; a test passes its own. */
+export type OmnibarOverlayDeps = typeof defaultDeps
+
+export function registerOmnibarOverlayHandlers(deps: OmnibarOverlayDeps = defaultDeps): void {
+  const {
+    BrowserWindow,
+    enterNativeBrowserSurface,
+    getNativeAppearanceForWindow,
+    getNativeBrowserShellBridge,
+    getNativeBrowserShellIdForWebContents,
+    getNativeOmnibarOverlayBridge,
+    leaveNativeBrowserSurface,
+  } = deps
   const bridge = getNativeOmnibarOverlayBridge()
   const nativeShellBridge = getNativeBrowserShellBridge()
   const activePresenters = new Map<string, ActiveOmnibarPresenter>()

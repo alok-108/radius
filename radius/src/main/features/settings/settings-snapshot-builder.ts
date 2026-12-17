@@ -186,7 +186,7 @@ const NATIVE_TOOLBAR_SECTION_ORDER: readonly SettingsSectionId[] = [
 ]
 
 /** The native Settings toolbar, in display order. Account is not a toolbar tab. */
-function buildNativeToolbarItems(accountTitle: string): NativeSettingsToolbarItemSnapshot[] {
+export function buildNativeToolbarItems(accountTitle: string): NativeSettingsToolbarItemSnapshot[] {
   const nativePanesBySection = new Map(
     NATIVE_PANE_DEFINITIONS.map((pane) => [pane.sectionId, pane])
   )
@@ -589,10 +589,17 @@ function isHarnessExtensionSettingsLane(
   )
 }
 
-async function getHarnessExtensionAuthSnapshots(
+const defaultHarnessExtensionAuthDeps = { getRuntimeManagedAgentSettingsStatus }
+
+/** What the harness sign-in check calls outside this file. The app uses the defaults; a test passes its own. */
+export type HarnessExtensionAuthDeps = typeof defaultHarnessExtensionAuthDeps
+
+export async function getHarnessExtensionAuthSnapshots(
   configs: readonly AgentHarnessSettingsConfig[],
   mode: HarnessAuthSnapshotMode = 'refresh',
+  deps: HarnessExtensionAuthDeps = defaultHarnessExtensionAuthDeps,
 ): Promise<HarnessExtensionAuthSnapshots> {
+  const { getRuntimeManagedAgentSettingsStatus } = deps
   if (mode === 'cached') return { ...cachedHarnessExtensionAuthSnapshots }
   const entries = configs.flatMap((config) =>
     config.setupLanes.flatMap((lane) =>
@@ -1152,7 +1159,15 @@ function buildNativeChatPane(options: {
   }
 }
 
-function buildNativeProfilesPane(selectedProfileId?: string): {
+const defaultNativeProfilesPaneDeps = { getProfileRegistry, getSpaceRegistry }
+
+/** What the profiles pane reads outside this file. The app uses the defaults; a test passes its own. */
+export type NativeProfilesPaneDeps = typeof defaultNativeProfilesPaneDeps
+
+export function buildNativeProfilesPane(
+  selectedProfileId?: string,
+  deps: NativeProfilesPaneDeps = defaultNativeProfilesPaneDeps,
+): {
   items: Array<{
     id: string
     name: string
@@ -1164,6 +1179,7 @@ function buildNativeProfilesPane(selectedProfileId?: string): {
   }>
   colorOptions: Array<{ id: string; hex: string; label: string }>
 } {
+  const { getProfileRegistry, getSpaceRegistry } = deps
   const registry = getProfileRegistry()
   const profiles = registry.listProfiles()
   const defaultProfileId = registry.getDefaultProfileId()

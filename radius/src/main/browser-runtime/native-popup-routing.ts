@@ -10,6 +10,16 @@ const windows = new Map<NativeWindow, OpenDestination>()
 const observed = new WeakSet<WebContents>()
 let installed = false
 
+const defaultDeps = {
+  getAllWebContents: (): WebContents[] => webContents.getAllWebContents(),
+  onWebContentsCreated: (listener: (contents: WebContents) => void): void => {
+    app.on('web-contents-created', (_event, contents) => listener(contents))
+  },
+}
+
+/** What routing observes outside this file. The app uses the defaults; a test passes its own. */
+export type NativePopupRoutingDeps = typeof defaultDeps
+
 function observe(contents: WebContents): void {
   if (observed.has(contents)) return
   observed.add(contents)
@@ -37,11 +47,15 @@ function observe(contents: WebContents): void {
 }
 
 /** Install after native agent observation so ownership is copied before adoption. */
-export function registerNativePopupWindowRouting(window: NativeWindow, open: OpenDestination): () => void {
+export function registerNativePopupWindowRouting(
+  window: NativeWindow,
+  open: OpenDestination,
+  deps: NativePopupRoutingDeps = defaultDeps,
+): () => void {
   if (!installed) {
     installed = true
-    app.on('web-contents-created', (_event, contents) => observe(contents))
-    for (const contents of webContents.getAllWebContents()) observe(contents)
+    deps.onWebContentsCreated(observe)
+    for (const contents of deps.getAllWebContents()) observe(contents)
   }
   windows.set(window, open)
   let offClosed = () => {}

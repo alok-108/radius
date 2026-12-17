@@ -55,8 +55,17 @@ function observe(contents: WebContents): void {
   })
 }
 
+const defaultDeps = { app, webContents }
+/** What routing calls outside this file. The app uses the defaults; a test passes its own. */
+export type NativePictureInPictureRoutingDeps = typeof defaultDeps
+
 /** Main-process native events only; no renderer IPC can request a Space switch. */
-export function registerNativePictureInPictureRouting(window: NativeWindow, capture: Capture): () => void {
+export function registerNativePictureInPictureRouting(
+  window: NativeWindow,
+  capture: Capture,
+  deps: NativePictureInPictureRoutingDeps = defaultDeps,
+): () => void {
+  const { app, webContents } = deps
   if (!installed) {
     installed = true
     app.on('web-contents-created', (_event, contents) => observe(contents))

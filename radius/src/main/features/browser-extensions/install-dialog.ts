@@ -22,6 +22,16 @@ import {
 const FALLBACK_EXTENSION_NAME = 'this extension'
 const MAX_ICON_BYTES = 512 * 1024
 
+const defaultDeps = {
+  getNativeWorktreeDeleteDialogBridge,
+  showMessageBox: (parent: BrowserWindow | undefined, options: MessageBoxOptions) => parent
+    ? dialog.showMessageBox(parent, options)
+    : dialog.showMessageBox(options),
+}
+
+/** What the install dialog calls outside this file. The app uses the defaults; a test passes its own. */
+export type ExtensionInstallDialogDeps = typeof defaultDeps
+
 // Reuse the AppKit sibling overlay that powers worktree create/delete dialogs;
 // renderer or transparent-window prompts can lose to active <contentview> tabs.
 
@@ -182,6 +192,7 @@ async function showElectronFallbackDialog(
   parent: BrowserWindow | undefined,
   request: BrowserShellExtensionInstallConfirmRequest,
   appName: string,
+  deps: ExtensionInstallDialogDeps,
 ): Promise<BrowserShellExtensionInstallConfirmResponse> {
   const payload = extensionInstallPayload(request, appName)
   const options: MessageBoxOptions = {
@@ -194,9 +205,7 @@ async function showElectronFallbackDialog(
     cancelId: 0,
     noLink: true,
   }
-  const result = parent
-    ? await dialog.showMessageBox(parent, options)
-    : await dialog.showMessageBox(options)
+  const result = await deps.showMessageBox(parent, options)
 
   return { install: result.response === 1 }
 }
@@ -205,18 +214,19 @@ export async function showExtensionInstallDialog(
   sourceWindow: BrowserWindow | null,
   request: BrowserShellExtensionInstallConfirmRequest,
   appName: string,
+  deps: ExtensionInstallDialogDeps = defaultDeps,
 ): Promise<BrowserShellExtensionInstallConfirmResponse> {
   const parent = sourceWindow && !sourceWindow.isDestroyed()
     ? sourceWindow
     : undefined
-  const bridge = getNativeWorktreeDeleteDialogBridge()
+  const bridge = deps.getNativeWorktreeDeleteDialogBridge()
 
   if (
     !parent ||
     parent.isDestroyed() ||
     !bridge.isExtensionInstallAvailable()
   ) {
-    return showElectronFallbackDialog(parent, request, appName)
+    return showElectronFallbackDialog(parent, request, appName, deps)
   }
 
   const decision = await bridge.showExtensionInstallDialog(
@@ -230,7 +240,7 @@ export async function showExtensionInstallDialog(
   )
 
   if (decision === 'show-failed') {
-    return showElectronFallbackDialog(parent, request, appName)
+    return showElectronFallbackDialog(parent, request, appName, deps)
   }
 
   return { install: decision === 'accept' }

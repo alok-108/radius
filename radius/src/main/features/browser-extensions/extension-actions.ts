@@ -94,15 +94,23 @@ export interface RegisterExtensionActionHandlersOptions {
 
 export type RefreshExtensionActionSessionListeners = () => void
 
+const defaultDeps = {
+  sessionFromPartition: (partition: string): Session => session.fromPartition(partition),
+}
+
+/** What the handlers reach in Electron outside this file. The app uses the defaults; a test passes its own. */
+export type ExtensionActionHandlersDeps = typeof defaultDeps
+
 function getExtensionsApi(
   event: IpcMainInvokeEvent,
   options: RegisterExtensionActionHandlersOptions,
+  deps: ExtensionActionHandlersDeps,
 ): SessionExtensionsApi | null {
   const sourceWindow = BrowserWindow.fromWebContents(event.sender)
   if (options.allowExtensionsForWindow?.(sourceWindow) === false) return null
   const partition = options.resolvePartitionForWindow(sourceWindow)
   const browserSession = (partition
-    ? session.fromPartition(partition)
+    ? deps.sessionFromPartition(partition)
     : event.sender.session) as ExtensionActionSession
   return browserSession.extensions ?? null
 }
@@ -111,9 +119,10 @@ function getPopupSession(
   event: IpcMainInvokeEvent,
   options: RegisterExtensionActionHandlersOptions,
   sourceWindow: BrowserWindow,
+  deps: ExtensionActionHandlersDeps,
 ): Session {
   const partition = options.resolvePartitionForWindow(sourceWindow)
-  return partition ? session.fromPartition(partition) : event.sender.session
+  return partition ? deps.sessionFromPartition(partition) : event.sender.session
 }
 
 function normalizeExtensionCommand(
@@ -157,7 +166,7 @@ function extensionInfoFromUnknown(value: unknown): { extensionId?: string; exten
   }
 }
 
-function extensionActionPopupBrowserSurface(
+export function extensionActionPopupBrowserSurface(
   popupSurface: BrowserShellBrowserSurface | null | undefined,
   fallback: {
     popupUrl: string
@@ -242,6 +251,7 @@ function createActionPreferencesUpdatedListener(
 
 export function registerExtensionActionHandlers(
   options: RegisterExtensionActionHandlersOptions,
+  deps: ExtensionActionHandlersDeps = defaultDeps,
 ): RefreshExtensionActionSessionListeners {
   const extensionSessionListeners = new Map<string, {
     api: ExtensionActionEventsApi
@@ -324,7 +334,7 @@ export function registerExtensionActionHandlers(
     if (options.allowExtensionsForWindow?.(ownerWindow) === false) return null
     const partition = options.resolvePartitionForWindow(ownerWindow)
     if (!partition) return null
-    const browserSession = session.fromPartition(partition) as ExtensionActionSession
+    const browserSession = deps.sessionFromPartition(partition) as ExtensionActionSession
     const extensions = browserSession.extensions as ExtensionActionEventsApi | undefined
     if (!extensions) return null
     return { ownerWindow, browserSession, extensions, partition }
@@ -356,7 +366,7 @@ export function registerExtensionActionHandlers(
         ?? options.resolvePartitionForWindow(ownerWindow)
       if (!partition) return
 
-      const browserSession = session.fromPartition(partition) as ExtensionActionSession
+      const browserSession = deps.sessionFromPartition(partition) as ExtensionActionSession
       const extensions = browserSession.extensions as ExtensionActionEventsApi | undefined
       if (!extensions?.executeCommand) return
 
@@ -424,7 +434,7 @@ export function registerExtensionActionHandlers(
 
     for (const profile of profiles) {
       if (extensionSessionListeners.has(profile.partition)) continue
-      const browserSession = session.fromPartition(profile.partition) as ExtensionActionSession
+      const browserSession = deps.sessionFromPartition(profile.partition) as ExtensionActionSession
       const extensions = browserSession.extensions as ExtensionActionEventsApi | undefined
       if (!extensions?.on) continue
 
@@ -495,7 +505,7 @@ export function registerExtensionActionHandlers(
       event,
       request: BrowserShellExtensionActionListRequest = {},
     ): Promise<BrowserShellExtensionActionListResponse> => {
-      const extensions = getExtensionsApi(event, options)
+      const extensions = getExtensionsApi(event, options, deps)
       if (!extensions?.getAllActions) {
         return {
           supported: false,
@@ -533,7 +543,7 @@ export function registerExtensionActionHandlers(
         return { success: false, error: 'Extension id is required.' }
       }
 
-      const extensions = getExtensionsApi(event, options)
+      const extensions = getExtensionsApi(event, options, deps)
       if (!extensions?.executeAction) {
         return {
           success: false,
@@ -591,7 +601,7 @@ export function registerExtensionActionHandlers(
       const anchorRect = normalizeAnchorRect(request.anchorRect)
       const popupSurface = normalizePopupSurface(request.popupSurface, request.popupUrl)
       const popupSurfaceDimensions: BrowserSurfacePopupDimensions | undefined = popupSurface
-      const popupSession = getPopupSession(event, options, sourceWindow)
+      const popupSession = getPopupSession(event, options, sourceWindow, deps)
       try {
         const popupExtensions = (popupSession as ExtensionActionSession).extensions
         popupExtensions?.executeAction?.(extensionId, tabOptions(request.tabId))
@@ -683,7 +693,7 @@ export function registerExtensionActionHandlers(
         return { success: false, error: 'Extension id is required.' }
       }
 
-      const extensions = getExtensionsApi(event, options)
+      const extensions = getExtensionsApi(event, options, deps)
       if (!extensions?.setActionPinned) {
         return {
           success: false,

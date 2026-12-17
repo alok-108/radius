@@ -1,8 +1,16 @@
 import { getMainWindowClient } from './window-session'
 import { workspaceContextIdentity } from '@shared/tabs/workspace-context'
 
-export async function detachMainWindowWorkspace(input: { tabId: number; conversationId?: string; profileId?: string }) {
-  const client = getMainWindowClient()
+const defaultDeps = { getMainWindowClient }
+
+/** What detachment calls outside this file. The app uses the defaults; a test passes its own. */
+export type WorkspaceDetachmentDeps = typeof defaultDeps
+
+export async function detachMainWindowWorkspace(
+  input: { tabId: number; conversationId?: string; profileId?: string },
+  deps: WorkspaceDetachmentDeps = defaultDeps,
+) {
+  const client = deps.getMainWindowClient()
   const tab = client.getSnapshot().model.states.find(tab => tab.id === input.tabId)
   if (!tab) throw Error('The workspace tab is no longer owned')
   const result = await client.execute({ type: 'capability', capability: 'workspace-detachment', command: 'detach',

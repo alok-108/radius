@@ -33,7 +33,7 @@ function validRequest(value: unknown): value is GenerateTabGroupMetadataRequest 
     new Set(request.tabIds).size === request.tabIds.length
 }
 
-function trustedWindow(event: SenderEvent): BrowserWindow | null {
+function trustedWindow(event: SenderEvent, { BrowserWindow }: TabGroupMetadataDeps): BrowserWindow | null {
   if (event.sender.isDestroyed() || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return null
   const owner = BrowserWindow.fromWebContents(event.sender)
   if (!owner || owner.isDestroyed() || owner.webContents !== event.sender) return null
@@ -63,7 +63,7 @@ function publicHostname(value: string): string | null {
   return hostname
 }
 
-function inputTitle(value: string): string {
+export function inputTitle(value: string): string {
   // Browser titles sometimes contain a full URL. Never forward its path or credentials.
   const clean = value.replace(/https?:\/\/[^\s<>"']+/gi, url => publicHostname(url) ?? '')
     .replace(/[\p{Cc}\p{Cs}]/gu, ' ').replace(/\s+/g, ' ').trim()
@@ -75,12 +75,14 @@ function inputTitle(value: string): string {
   return title.trim()
 }
 
-function collectTabs(event: SenderEvent, request: GenerateTabGroupMetadataRequest): TabMetadata[] | null {
-  const owner = trustedWindow(event)
-  return collectWindowTabs(owner, request)
+function collectTabs(event: SenderEvent, request: GenerateTabGroupMetadataRequest, deps: TabGroupMetadataDeps): TabMetadata[] | null {
+  const owner = trustedWindow(event, deps)
+  return collectWindowTabs(owner, request, deps)
 }
 
-function collectWindowTabs(owner: BrowserWindow | null, request: GenerateTabGroupMetadataRequest): TabMetadata[] | null {
+function collectWindowTabs(owner: BrowserWindow | null, request: GenerateTabGroupMetadataRequest,
+  deps: TabGroupMetadataDeps): TabMetadata[] | null {
+  const { getPrivateBrowsingProfileForWindow, getProfileRegistry, getProfileWindowManager, isPrivateBrowsingProfileId, session } = deps
   if (!owner || owner.isDestroyed() || getPrivateBrowsingProfileForWindow(owner.id)) return null
   const profileId = getProfileWindowManager().getWindowProfileId(owner.id)
   if (!profileId || isPrivateBrowsingProfileId(profileId)) return null
@@ -108,7 +110,7 @@ function collectWindowTabs(owner: BrowserWindow | null, request: GenerateTabGrou
   return selected.length === request.tabIds.length ? selected : null
 }
 
-function safeBackendUrl(value: string | undefined, packaged: boolean): string | null {
+export function safeBackendUrl(value: string | undefined, packaged: boolean): string | null {
   if (!value) return null
   try {
     const url = new URL(value)
@@ -123,6 +125,23 @@ function backendBaseUrl(): string | null {
   const env = (import.meta as ImportMeta & { env?: { MAIN_VITE_INSPECTOR_API_BASE_URL?: string } }).env
   return safeBackendUrl(env?.MAIN_VITE_INSPECTOR_API_BASE_URL?.trim(), app.isPackaged)
 }
+
+const defaultDeps = {
+  BrowserWindow,
+  backendBaseUrl,
+  clearTimeout,
+  getPrivateBrowsingProfileForWindow,
+  getProfileRegistry,
+  getProfileWindowManager,
+  getWorkOSAuthAccessToken,
+  isPrivateBrowsingProfileId,
+  net,
+  session,
+  setTimeout,
+}
+
+/** What metadata generation reaches for outside its own logic. The app uses the defaults; a test passes its own. */
+export type TabGroupMetadataDeps = typeof defaultDeps
 
 async function readBoundedJson(response: Response, signal: AbortSignal): Promise<unknown> {
   if (!response.body || signal.aborted || Number(response.headers.get('content-length')) > 8_192) {
@@ -153,7 +172,7 @@ async function readBoundedJson(response: Response, signal: AbortSignal): Promise
 }
 
 async function fetchField(base: string, field: 'title' | 'emoji', tabs: TabMetadata[], token: string,
-  signal: AbortSignal): Promise<string | null> {
+  signal: AbortSignal, { net }: TabGroupMetadataDeps): Promise<string | null> {
   try {
     const response = await net.fetch(new URL(`/api/tab-group-${field}`, base).href, {
       method: 'POST',
@@ -178,9 +197,10 @@ const nativePending = new WeakMap<BrowserWindow, number>()
  * whole-group privacy gate and bounded requests protect both adapters. */
 export async function generateNativeTabGroupMetadata(owner: BrowserWindow,
   request: GenerateTabGroupMetadataRequest, signal: AbortSignal,
-  authorized: () => boolean): Promise<GenerateTabGroupMetadataResponse> {
+  authorized: () => boolean, deps: TabGroupMetadataDeps = defaultDeps): Promise<GenerateTabGroupMetadataResponse> {
+  const { backendBaseUrl, clearTimeout, getWorkOSAuthAccessToken, setTimeout } = deps
   if (signal.aborted || !authorized() || !validRequest(request)
-    || !collectWindowTabs(owner, request) || (nativePending.get(owner) ?? 0) >= MAX_IN_FLIGHT) return emptyMetadata()
+    || !collectWindowTabs(owner, request, deps) || (nativePending.get(owner) ?? 0) >= MAX_IN_FLIGHT) return emptyMetadata()
   const base = backendBaseUrl()
   if (!base) return emptyMetadata()
   nativePending.set(owner, (nativePending.get(owner) ?? 0) + 1)
@@ -198,16 +218,16 @@ export async function generateNativeTabGroupMetadata(owner: BrowserWindow,
     const work = async () => {
       const token = await getWorkOSAuthAccessToken()
       if (!token || controller.signal.aborted || !authorized()) return emptyMetadata()
-      const tabs = collectWindowTabs(owner, request)
+      const tabs = collectWindowTabs(owner, request, deps)
       if (!tabs) return emptyMetadata()
       await Promise.all((['title', 'emoji'] as const).map(async field => {
-        const value = await fetchField(base, field, tabs, token, controller.signal)
+        const value = await fetchField(base, field, tabs, token, controller.signal, deps)
         if (!controller.signal.aborted) result[field] = value
       }))
       return { ...result }
     }
     const response = await Promise.race([work().catch(emptyMetadata), aborted])
-    return authorized() && !signal.aborted && collectWindowTabs(owner, request) ? response : emptyMetadata()
+    return authorized() && !signal.aborted && collectWindowTabs(owner, request, deps) ? response : emptyMetadata()
   } finally {
     clearTimeout(timer)
     controller.abort()
@@ -220,11 +240,12 @@ export async function generateNativeTabGroupMetadata(owner: BrowserWindow,
   }
 }
 
-export function registerTabGroupMetadataHandlers(): () => void {
+export function registerTabGroupMetadataHandlers(deps: TabGroupMetadataDeps = defaultDeps): () => void {
+  const { backendBaseUrl, clearTimeout, getWorkOSAuthAccessToken, setTimeout } = deps
   const pending = new Map<WebContents, Map<string, () => void>>()
   const generate = async (event: IpcMainInvokeEvent, raw: unknown): Promise<GenerateTabGroupMetadataResponse> => {
     try {
-      if (!validRequest(raw) || !collectTabs(event, raw)) return emptyMetadata()
+      if (!validRequest(raw) || !collectTabs(event, raw, deps)) return emptyMetadata()
       const base = backendBaseUrl()
       if (!base) return emptyMetadata()
       let owned = pending.get(event.sender)
@@ -247,10 +268,10 @@ export function registerTabGroupMetadataHandlers(): () => void {
           const token = await getWorkOSAuthAccessToken()
           if (!token || controller.signal.aborted) return emptyMetadata()
           // Auth may wait/refresh: re-read privacy, membership and current metadata.
-          const tabs = collectTabs(event, raw)
+          const tabs = collectTabs(event, raw, deps)
           if (!tabs) return emptyMetadata()
           await Promise.all((['title', 'emoji'] as const).map(async field => {
-            const value = await fetchField(base, field, tabs, token, controller.signal)
+            const value = await fetchField(base, field, tabs, token, controller.signal, deps)
             if (!controller.signal.aborted) result[field] = value
           }))
           return { ...result }
@@ -269,7 +290,7 @@ export function registerTabGroupMetadataHandlers(): () => void {
   }
   const cancel = (event: IpcMainEvent, requestId: unknown): void => {
     try {
-      if (typeof requestId === 'string' && trustedWindow(event)) pending.get(event.sender)?.get(requestId)?.()
+      if (typeof requestId === 'string' && trustedWindow(event, deps)) pending.get(event.sender)?.get(requestId)?.()
     } catch { /* Fail closed for stale frames. */ }
   }
   ipcMain.handle(TAB_GROUP_METADATA_GENERATE_CHANNEL, generate)

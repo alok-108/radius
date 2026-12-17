@@ -61,6 +61,9 @@ type ApplicationMenuDeps = {
   }
 }
 
+const defaultCollaborators = { Menu, getEffectiveShortcutEntries, runBrowserShortcut }
+export type ApplicationMenuCollaborators = typeof defaultCollaborators
+
 const RECENT_CHAT_MENU_LIMIT = 5
 const HISTORY_MENU_LABEL_LENGTH = 70
 const UPDATE_MENU_ITEM_ID = 'radius-update'
@@ -204,7 +207,11 @@ const DEV_WORKTREE_CREATION_SCENARIOS: Array<{
 // fires the IPC trigger, `target:'main'` calls the registered main-
 // process handler. Both paths flow through one function so adding a
 // new shortcut never forks the menu and the keyboard accelerator.
-function shortcutMenuItems(menuId: BrowserShortcutMenuId, snapshot: ReturnType<typeof getEffectiveShortcutEntries>): MenuItemConstructorOptions[] {
+function shortcutMenuItems(
+  menuId: BrowserShortcutMenuId,
+  snapshot: ReturnType<typeof getEffectiveShortcutEntries>,
+  { runBrowserShortcut }: ApplicationMenuCollaborators,
+): MenuItemConstructorOptions[] {
   const entries = snapshot.filter(
     (shortcut) => shortcut.menu?.menuId === menuId,
   )
@@ -219,7 +226,7 @@ function shortcutMenuItems(menuId: BrowserShortcutMenuId, snapshot: ReturnType<t
   }))
 }
 
-function installDockMenu(deps: ApplicationMenuDeps): void {
+function installDockMenu(deps: ApplicationMenuDeps, { Menu }: ApplicationMenuCollaborators): void {
   if (process.platform !== 'darwin' || !app.dock) return
 
   const focusedProfileId = deps.getFocusedProfileId()
@@ -250,9 +257,13 @@ function installDockMenu(deps: ApplicationMenuDeps): void {
   ]))
 }
 
-export function installApplicationMenu(deps: ApplicationMenuDeps): void {
+export function installApplicationMenu(
+  deps: ApplicationMenuDeps,
+  collaborators: ApplicationMenuCollaborators = defaultCollaborators,
+): void {
   lastInstalledMenuDeps = deps
   if (menuAcceleratorsSuspended) return
+  const { Menu, getEffectiveShortcutEntries } = collaborators
   // One coherent configuration read for the entire menu, not one full shortcut
   // projection (and filesystem validation) per submenu.
   const shortcutSnapshot = getEffectiveShortcutEntries()
@@ -267,7 +278,7 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
   const focusedProfileId = deps.getFocusedProfileId()
   const isDefaultBrowser = deps.isDefaultBrowser()
   const showDevMenu = deps.dev?.showDevMenu === true
-  const developerMenuItems = shortcutMenuItems('developer', shortcutSnapshot)
+  const developerMenuItems = shortcutMenuItems('developer', shortcutSnapshot, collaborators)
   const profilesSubmenu: MenuItemConstructorOptions[] = deps.listProfiles().map((profile) => ({
     label: profile.name,
     type: 'radio',
@@ -311,7 +322,7 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
         { type: 'separator' },
         // `app.open-settings` is in the registry (`menuId: 'app'`), which
         // gives it the registry-driven Cmd+, accelerator.
-        ...shortcutMenuItems('app', shortcutSnapshot),
+        ...shortcutMenuItems('app', shortcutSnapshot, collaborators),
         {
           label: 'Set as Default Browser',
           enabled: !isDefaultBrowser,
@@ -339,7 +350,7 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
     submenu: [
       // Tab actions come from the shortcut registry. The "New Window for
       // Current Profile" item below is intentionally menu-only.
-      ...shortcutMenuItems('file', shortcutSnapshot),
+      ...shortcutMenuItems('file', shortcutSnapshot, collaborators),
       {
         label: 'New Window for Current Profile',
         click: () => {
@@ -358,7 +369,7 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
             // (`app.open-settings` lives in `menuId: 'app'`, but the
             // App submenu only renders on macOS, so we re-emit it here
             // for Linux/Windows).
-            ...shortcutMenuItems('app', shortcutSnapshot),
+            ...shortcutMenuItems('app', shortcutSnapshot, collaborators),
             updateMenuItem,
             { type: 'separator' as const },
             { role: 'quit' as const },
@@ -404,7 +415,7 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
       // where the main-frame ContentView preload cannot observe keydown.
       // Retain the standard editing roles above while exposing the registry's
       // Find commands as menu fallbacks, not global shortcuts.
-      ...shortcutMenuItems('edit', shortcutSnapshot),
+      ...shortcutMenuItems('edit', shortcutSnapshot, collaborators),
     ],
   })
   // View menu is fully driven by the registry — reload, navigation,
@@ -416,7 +427,7 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
   template.push({
     label: 'View',
     submenu: [
-      ...shortcutMenuItems('view', shortcutSnapshot),
+      ...shortcutMenuItems('view', shortcutSnapshot, collaborators),
       ...(showDevMenu
         ? []
         : [
@@ -431,7 +442,7 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
     ],
   })
 
-  const browserHistoryMenuItems = shortcutMenuItems('history', shortcutSnapshot)
+  const browserHistoryMenuItems = shortcutMenuItems('history', shortcutSnapshot, collaborators)
   const chatHistoryMenuItems = buildChatHistoryMenuItems(deps)
   template.push({
     label: 'History',
@@ -587,7 +598,7 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
       ...(isMac
         ? [
             { type: 'separator' as const },
-            ...shortcutMenuItems('window', shortcutSnapshot),
+            ...shortcutMenuItems('window', shortcutSnapshot, collaborators),
             { type: 'separator' as const },
             { role: 'front' as const },
             { type: 'separator' as const },
@@ -601,12 +612,12 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
             // Shift+W for "Close Window" to match Chromium browsers.
             // Driven by the registry (`app.close-window` is platform-
             // gated to non-mac so the menu only renders here).
-            ...shortcutMenuItems('window', shortcutSnapshot),
+            ...shortcutMenuItems('window', shortcutSnapshot, collaborators),
           ]),
     ],
   })
 
-  const helpItems = shortcutMenuItems('help', shortcutSnapshot)
+  const helpItems = shortcutMenuItems('help', shortcutSnapshot, collaborators)
   if (helpItems.length) {
     // Explicit registry accelerator also handles AppKit's usual Cmd+? Help
     // chord when a native ContentView owns the first responder.
@@ -614,5 +625,5 @@ export function installApplicationMenu(deps: ApplicationMenuDeps): void {
   }
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
-  installDockMenu(deps)
+  installDockMenu(deps, collaborators)
 }

@@ -81,6 +81,10 @@ export interface ExtensionCommandShortcutProvider {
   list: () => ExtensionCommandShortcut[]
   execute: (shortcut: ExtensionCommandShortcut) => void
 }
+
+const defaultDeps = { globalShortcut, getFocusedBrowserShellWindow }
+export type BrowserShortcutsDeps = typeof defaultDeps
+let deps: BrowserShortcutsDeps = defaultDeps
 let installed = false
 let cloudVmKeyboardCaptureActive = false
 let mainHandlersRef: BrowserShortcutMainHandlers = {}
@@ -100,7 +104,7 @@ let sidebarDragDebugMarkerShortcutRegistered = false
 // taking down the whole main process.
 function safeIsRegistered(accelerator: string): boolean {
   try {
-    return globalShortcut.isRegistered(accelerator)
+    return deps.globalShortcut.isRegistered(accelerator)
   } catch (error) {
     console.error(
       `[browser-shortcuts] isRegistered("${accelerator}") threw`,
@@ -112,8 +116,8 @@ function safeIsRegistered(accelerator: string): boolean {
 
 function safeUnregister(accelerator: string): void {
   try {
-    if (globalShortcut.isRegistered(accelerator)) {
-      globalShortcut.unregister(accelerator)
+    if (deps.globalShortcut.isRegistered(accelerator)) {
+      deps.globalShortcut.unregister(accelerator)
     }
   } catch (error) {
     console.error(
@@ -124,7 +128,7 @@ function safeUnregister(accelerator: string): void {
 }
 
 function getBrowserShortcutKeyboardScopeWindow(): BrowserWindow | null {
-  return getFocusedBrowserShellWindow() ??
+  return deps.getFocusedBrowserShellWindow() ??
     (isNativeBrowserSurfaceKeyboardScopeActive()
       ? getActiveNativeBrowserSurfaceOwnerWindow()
       : null)
@@ -258,15 +262,15 @@ function unregisterSidebarDragDebugMarkerShortcut(): void {
 }
 
 function updateSidebarDragDebugMarkerShortcutRegistration(): void {
-  const target = getFocusedBrowserShellWindow()
+  const target = deps.getFocusedBrowserShellWindow()
   if (!sidebarDragDebugMarkerEnabled() || !target) {
     unregisterSidebarDragDebugMarkerShortcut()
     return
   }
   if (sidebarDragDebugMarkerShortcutRegistered) return
   if (safeIsRegistered(SIDEBAR_DRAG_DEBUG_MARKER_ACCELERATOR)) return
-  const registered = globalShortcut.register(SIDEBAR_DRAG_DEBUG_MARKER_ACCELERATOR, () => {
-    const focusedTarget = getFocusedBrowserShellWindow()
+  const registered = deps.globalShortcut.register(SIDEBAR_DRAG_DEBUG_MARKER_ACCELERATOR, () => {
+    const focusedTarget = deps.getFocusedBrowserShellWindow()
     if (!focusedTarget || focusedTarget.isDestroyed()) return
     const payload: SidebarDragDebugMarkerEvent = {
       mainReceivedMonotonicNs: process.hrtime.bigint().toString(),
@@ -331,7 +335,7 @@ function updateRegistration(): void {
   // (e.g.) Cmd+T inside another app's window when ours is in the
   // background.
   const focusedIsBrowserShell = !cloudVmKeyboardCaptureActive && isFocusedBrowserShellWindow()
-  const actualFocusedBrowserShellWindow = getFocusedBrowserShellWindow()
+  const actualFocusedBrowserShellWindow = deps.getFocusedBrowserShellWindow()
   const nativeSurfaceOwner = getActiveNativeBrowserSurfaceOwnerWindow()
   const nativeSurfaceScopeActive = isNativeBrowserSurfaceKeyboardScopeActive()
   const focusedWindow = BrowserWindow.getFocusedWindow()
@@ -412,7 +416,7 @@ function updateRegistration(): void {
         logShortcutDebug('registration.attempt', { id, accelerator })
       }
       const registration = { id }
-      const registered = globalShortcut.register(accelerator, () => {
+      const registered = deps.globalShortcut.register(accelerator, () => {
         // A queued callback may outlive unregister, even if the same command
         // and accelerator have since been registered again.
         if (registeredAccelerators.get(accelerator) !== registration) return
@@ -459,7 +463,7 @@ function updateRegistration(): void {
       continue
     }
     try {
-      const registered = globalShortcut.register(shortcut.accelerator, () => {
+      const registered = deps.globalShortcut.register(shortcut.accelerator, () => {
         extensionCommandShortcutProvider?.execute(shortcut)
       })
       if (registered) {
@@ -493,7 +497,9 @@ export interface RegisterBrowserShortcutsOptions {
 
 export function registerBrowserShortcuts(
   options: RegisterBrowserShortcutsOptions,
+  shortcutDeps: BrowserShortcutsDeps = defaultDeps,
 ): void {
+  deps = shortcutDeps
   mainHandlersRef = options.mainHandlers
   resolveMainHandler = options.resolveMainHandler
   if (installed) {

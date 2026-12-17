@@ -20,6 +20,16 @@ type InFlightScans = Map<string, Promise<DiscoverBrowserImportsResult>>
 const inFlightDiscovery: InFlightScans = new Map()
 const inFlightGrantedDiscovery: InFlightScans = new Map()
 
+const defaultDeps = {
+  Worker,
+  captureBrowserImportFlowEvent,
+  discoveryWorkerEntryPath,
+  forkUtilityProcess: (...args: Parameters<typeof utilityProcess.fork>) => utilityProcess.fork(...args),
+}
+
+/** What a scan starts and reports to outside this file. The app uses the defaults; a test passes its own. */
+export type BrowserImportDiscoveryDeps = typeof defaultDeps
+
 /**
  * Runs `discoverBrowserImports()` in a utility process so its synchronous
  * filesystem sweep and execFileSync probes (sqlite3, osascript, python) never
@@ -28,26 +38,33 @@ const inFlightGrantedDiscovery: InFlightScans = new Map()
  * import wizard's picker needs. Concurrent callers asking for the same scope
  * share one scan; results are not cached beyond the in-flight call.
  */
-export function discoverBrowserImportsInBackground(scope?: DiscoveryScope): Promise<DiscoverBrowserImportsResult> {
-  return sharedScan(inFlightDiscovery, false, scope)
+export function discoverBrowserImportsInBackground(
+  scope?: DiscoveryScope,
+  deps: BrowserImportDiscoveryDeps = defaultDeps,
+): Promise<DiscoverBrowserImportsResult> {
+  return sharedScan(inFlightDiscovery, false, scope, deps)
 }
 
 /** Keep the picker's process-wide security scope, without running on the UI thread. */
-export function discoverBrowserImportsWithGrantedAccess(scope?: DiscoveryScope): Promise<DiscoverBrowserImportsResult> {
+export function discoverBrowserImportsWithGrantedAccess(
+  scope?: DiscoveryScope,
+  deps: BrowserImportDiscoveryDeps = defaultDeps,
+): Promise<DiscoverBrowserImportsResult> {
   // Never reuse an unprivileged prewarm scan that started before the grant.
-  return sharedScan(inFlightGrantedDiscovery, true, scope)
+  return sharedScan(inFlightGrantedDiscovery, true, scope, deps)
 }
 
 function sharedScan(
   inFlight: InFlightScans,
   preserveProcessAccess: boolean,
-  scope?: DiscoveryScope,
+  scope: DiscoveryScope | undefined,
+  deps: BrowserImportDiscoveryDeps,
 ): Promise<DiscoverBrowserImportsResult> {
   const scopeArgs = discoveryScopeArgs(scope)
   const key = scopeArgs.join(' ')
   const existing = inFlight.get(key)
   if (existing) return existing
-  const scan = runDiscoveryWorker(preserveProcessAccess, scopeArgs).finally(() => {
+  const scan = runDiscoveryWorker(preserveProcessAccess, scopeArgs, deps).finally(() => {
     inFlight.delete(key)
   })
   inFlight.set(key, scan)
@@ -68,7 +85,12 @@ function discoveryWorkerEntryPath(): string {
   return candidates[0]
 }
 
-function runDiscoveryWorker(preserveProcessAccess: boolean, scopeArgs: string[]): Promise<DiscoverBrowserImportsResult> {
+function runDiscoveryWorker(
+  preserveProcessAccess: boolean,
+  scopeArgs: string[],
+  deps: BrowserImportDiscoveryDeps,
+): Promise<DiscoverBrowserImportsResult> {
+  const { Worker, captureBrowserImportFlowEvent, discoveryWorkerEntryPath, forkUtilityProcess } = deps
   const startedAt = Date.now()
   const accessMode = preserveProcessAccess ? 'granted' : 'initial'
   captureBrowserImportFlowEvent('discovery', 'started', { accessMode })
@@ -76,7 +98,7 @@ function runDiscoveryWorker(preserveProcessAccess: boolean, scopeArgs: string[])
   try {
     worker = preserveProcessAccess
       ? new Worker(discoveryWorkerEntryPath(), { argv: scopeArgs })
-      : utilityProcess.fork(discoveryWorkerEntryPath(), scopeArgs, {
+      : forkUtilityProcess(discoveryWorkerEntryPath(), scopeArgs, {
           serviceName: 'browser-import-discovery',
         })
   } catch (error) {

@@ -7,7 +7,11 @@ import { getNativeWorktreeDeleteDialogBridge } from './native-worktree-delete-di
 
 const pendingWindows = new Set<number>()
 
-function nativeFailurePresentation(error: string) {
+const defaultDeps = { clipboard, dialog, getNativeWorktreeDeleteDialogBridge, nativeTheme }
+/** What the dialogs call outside this file. The app uses the defaults; a test passes its own. */
+export type WorktreeFailureDialogDeps = typeof defaultDeps
+
+function nativeFailurePresentation(error: string, nativeTheme: WorktreeFailureDialogDeps['nativeTheme']) {
   return {
     technicalDetails: error,
     technicalDetailsInitiallyExpanded: true,
@@ -26,7 +30,9 @@ function nativeFailurePresentation(error: string) {
 export async function showWorktreePreparationFailureDialog(
   parent: BrowserWindow | undefined,
   rawError: string,
+  deps: WorktreeFailureDialogDeps = defaultDeps,
 ): Promise<void> {
+  const { clipboard, dialog, getNativeWorktreeDeleteDialogBridge, nativeTheme } = deps
   if (parent?.isDestroyed()) return
   const error = rawError.trim() || 'Radius could not create this worktree.'
   const title = 'Couldn’t create worktree'
@@ -36,7 +42,7 @@ export async function showWorktreePreparationFailureDialog(
     const decision = await bridge.showWorktreeDeleteDialogWithShowFailure(
       `worktree-preparation-failure-${parent.id}-${crypto.randomUUID()}`,
       parent.getNativeWindowHandle(),
-      { ...nativeFailurePresentation(error), title, detail, primaryLabel: 'OK' },
+      { ...nativeFailurePresentation(error, nativeTheme), title, detail, primaryLabel: 'OK' },
     ).catch((error: unknown) => {
       console.warn('[worktrees] native preparation failure dialog could not be shown:', error)
       return 'show-failed' as const
@@ -59,7 +65,9 @@ export async function showWorktreePreparationFailureDialog(
 export async function showWorktreeFailureDialog(
   parent: BrowserWindow,
   request: BrowserShellWorktreeFailureDialogRequest,
+  deps: WorktreeFailureDialogDeps = defaultDeps,
 ): Promise<BrowserShellWorktreeFailureDialogAction> {
+  const { clipboard, dialog, getNativeWorktreeDeleteDialogBridge, nativeTheme } = deps
   // A second page must never consume another page's dialog result.
   if (parent.isDestroyed() || pendingWindows.has(parent.id)) return 'dismiss'
   pendingWindows.add(parent.id)
@@ -73,7 +81,7 @@ export async function showWorktreeFailureDialog(
         `worktree-failure-${parent.id}-${crypto.randomUUID()}`,
         parent.getNativeWindowHandle(),
         {
-          ...nativeFailurePresentation(error),
+          ...nativeFailurePresentation(error, nativeTheme),
           title: 'Couldn’t create worktree', detail,
           primaryLabel: 'Close tab group', secondaryLabel: 'Try again',
         },

@@ -1,13 +1,24 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { AGENT_TABS_CONNECT, AGENT_TABS_DISCONNECT, AGENT_TABS_PROJECTION } from '@shared/tabs/agent-tabs'
 import { agentTabsProjection, observeAgentTabsProjection } from './native-agent-tabs-registry'
 
+const defaultDeps = {
+  agentTabsProjection,
+  observeAgentTabsProjection,
+  windowFromWebContents: (contents: WebContents) => BrowserWindow.fromWebContents(contents),
+}
+
+/** What the handlers call outside this file. The app uses the defaults; a test passes its own. */
+export type AgentTabsProjectionIpcDeps = typeof defaultDeps
+
 /** Projection leases are document-scoped; ownership is native-window-scoped. */
-export function registerAgentTabsProjectionIpc(trusted: (window: BrowserWindow, url: string) => boolean): void {
+export function registerAgentTabsProjectionIpc(trusted: (window: BrowserWindow, url: string) => boolean,
+  deps: AgentTabsProjectionIpcDeps = defaultDeps): void {
+  const { agentTabsProjection, observeAgentTabsProjection, windowFromWebContents } = deps
   const clients = new Map<number, { token: string; dispose(): void }>()
   ipcMain.handle(AGENT_TABS_CONNECT, (event, token: unknown) => {
     const sender = event.sender
-    const window = BrowserWindow.fromWebContents(sender)
+    const window = windowFromWebContents(sender)
     if (!window || window.webContents !== sender || event.senderFrame !== sender.mainFrame
       || !trusted(window, event.senderFrame.url)) throw new Error('Untrusted Agent Tabs document')
     if (typeof token !== 'string' || !token || token.length > 128) throw new Error('Invalid Agent Tabs subscription')

@@ -19,10 +19,23 @@ export type ImportReadResult<T extends ImportReadTask> = T extends { kind: 'chro
   : T extends { kind: 'dia-favicons' } ? Array<string | null>
   : { maps: SourceFaviconMaps; arc: Map<string, string> }
 
+const defaultDeps = {
+  /** Where the main bundle, and the reader worker beside it, was built. */
+  bundleDirectory: () => __dirname,
+}
+
+/** What the reader needs from the build. The app uses the default; a test passes its own. */
+export type BackgroundImportDeps = typeof defaultDeps
+
 /** Source reads must never fall back to synchronous execution on AppKit's
  * thread. Workers share process-wide security-scoped folder grants. */
-export function readImportInBackground<T extends ImportReadTask>(task: T, context?: Pick<ImportContext, 'key'>): Promise<ImportReadResult<T>> {
-  const candidates = [join(__dirname, 'browser-import-read-worker.js'), join(__dirname, '..', 'browser-import-read-worker.js')]
+export function readImportInBackground<T extends ImportReadTask>(
+  task: T,
+  context?: Pick<ImportContext, 'key'>,
+  deps: BackgroundImportDeps = defaultDeps,
+): Promise<ImportReadResult<T>> {
+  const bundleDirectory = deps.bundleDirectory()
+  const candidates = [join(bundleDirectory, 'browser-import-read-worker.js'), join(bundleDirectory, '..', 'browser-import-read-worker.js')]
   const entry = candidates.find(existsSync)
   if (!entry) return Promise.reject(new Error('The browser import reader is unavailable.'))
   return new Promise((resolve, reject) => {

@@ -23,11 +23,15 @@ import {
 } from '@shared/observability/browser-import-flow-telemetry'
 import { captureTelemetryError } from '@shared/observability/sentry-telemetry-adapter-core'
 
+const defaultDeps = { withSentryMain }
+export type BrowserImportFlowEventDeps = typeof defaultDeps
+
 export function captureBrowserImportFlowEvent(
   stage: BrowserImportFlowStage,
   outcome: BrowserImportFlowOutcome,
   attributes?: BrowserImportFlowAttributes,
   error?: unknown,
+  deps: BrowserImportFlowEventDeps = defaultDeps,
 ): void {
   // Observability must not interrupt consent, discovery, or worker cleanup.
   try {
@@ -35,7 +39,7 @@ export function captureBrowserImportFlowEvent(
       if (reportedErrors.has(error)) return
       reportedErrors.add(error)
     }
-    withSentryMain((sentry) => logBrowserImportFlowEvent(sentry, stage, outcome, attributes))
+    deps.withSentryMain((sentry) => logBrowserImportFlowEvent(sentry, stage, outcome, attributes))
   } catch { /* Best-effort telemetry. */ }
 }
 

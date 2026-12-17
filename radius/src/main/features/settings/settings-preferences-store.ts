@@ -189,7 +189,7 @@ function getPreferencesPath(): string {
   return join(app.getPath('userData'), SETTINGS_PREFERENCES_FILE)
 }
 
-function sanitizePreferences(input: NativeSettingsPreferencesInput | null | undefined): NativeSettingsPreferences {
+export function sanitizePreferences(input: NativeSettingsPreferencesInput | null | undefined): NativeSettingsPreferences {
   const next = {
     ...DEFAULT_SETTINGS_PREFERENCES,
     ...(input ?? {}),

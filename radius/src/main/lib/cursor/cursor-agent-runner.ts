@@ -294,7 +294,7 @@ export function cursorAutoReview(mode: BrowserShellPermissionMode | undefined): 
   return mode !== 'auto-approve' && mode !== 'bypass'
 }
 
-function cursorAgentStorePath(): string {
+export function cursorAgentStorePath(): string {
   const userDataPath = process.env.RADIUS_USER_DATA_PATH?.trim()
   return join(userDataPath || join(homedir(), '.radius'), 'cursor-agent-store')
 }

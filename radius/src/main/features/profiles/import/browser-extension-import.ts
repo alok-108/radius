@@ -30,6 +30,16 @@ type ExtensionSession = Session & {
   }
 }
 
+const defaultDeps = {
+  discoverChromiumExtensions,
+  downloadStoreExtension,
+  loadExtensionIntoSession,
+  sessionFromPartition: (partition: string): Session => session.fromPartition(partition),
+}
+
+/** What the import calls outside this file. The app uses the defaults; a test passes its own. */
+export type BrowserExtensionImportDeps = typeof defaultDeps
+
 export type BrowserExtensionImportResult = {
   importedCount: number
   skippedCount: number
@@ -99,7 +109,8 @@ export async function importBrowserExtensionsToProfile(options: {
   profile: BrowserShellProfileRecord
   extensionIds?: readonly string[]
   skipExisting?: boolean
-}): Promise<BrowserExtensionImportResult> {
+}, deps: BrowserExtensionImportDeps = defaultDeps): Promise<BrowserExtensionImportResult> {
+  const { discoverChromiumExtensions, downloadStoreExtension, loadExtensionIntoSession } = deps
   if (!isChromiumExtensionImportSource(options.sourceBrowser)) {
     return { importedCount: 0, skippedCount: 0, warnings: [] }
   }
@@ -118,7 +129,7 @@ export async function importBrowserExtensionsToProfile(options: {
     return { importedCount: 0, skippedCount: 0, warnings: [] }
   }
 
-  const ses = session.fromPartition(options.profile.partition) as ExtensionSession
+  const ses = deps.sessionFromPartition(options.profile.partition) as ExtensionSession
   if (!ses.extensions) {
     return {
       importedCount: 0,

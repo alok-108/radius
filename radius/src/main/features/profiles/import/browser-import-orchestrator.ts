@@ -58,6 +58,36 @@ function waitForImportProfileStageYield(): Promise<void> {
   })
 }
 
+const defaultDeps = {
+  attachImportedSpace,
+  captureBrowserImportFailure,
+  captureBrowserImportStage,
+  fingerprintBrowserImport,
+  fingerprintImportedNativeSession,
+  getBrowserImportReceiptStore,
+  getChromiumCookiePathForProfile,
+  getProfileRegistry,
+  getSpaceRegistry,
+  importBrowserExtensionsToProfile,
+  importBrowserProfile,
+  importBrowserSecretsToProfile,
+  importChromiumBookmarksToProfile,
+  importCookiesToProfile,
+  importFirefoxProfileToProfile,
+  importSafariArchiveToProfile,
+  importSafariDirectToProfile,
+  orderImportedSpaces,
+  prepareBrowserImportSource,
+  prepareProfileBuiltIns,
+  publishDeferredImportedStartupTabs,
+  registerDownloadsForSession,
+  waitForImportProfileStageYield,
+  waitForImportedStartupTabs,
+}
+
+/** What an import reads and writes outside this file. The app uses the defaults; a test passes its own. */
+export type BrowserImportOrchestratorDeps = typeof defaultDeps
+
 function defaultImportOptions(input: ImportBrowserProfileInput): BrowserShellProfileImportStores {
   if (input.sourceBrowser === 'safari') {
     return {
@@ -213,7 +243,9 @@ async function importCookies(
   input: ImportBrowserProfileInput,
   profile: BrowserShellProfileRecord,
   summary: BrowserShellProfileImportSummary,
+  deps: BrowserImportOrchestratorDeps,
 ): Promise<boolean> {
+  const { getChromiumCookiePathForProfile, importCookiesToProfile } = deps
   if (!summary.stores?.cookies) return true
 
   let cookieDbPath: string | null = null
@@ -261,13 +293,15 @@ async function importBrowserSecrets(
   input: ImportBrowserProfileInput,
   profile: BrowserShellProfileRecord,
   summary: BrowserShellProfileImportSummary,
-  context?: ImportContext,
+  context: ImportContext | undefined,
   stores: BrowserShellProfileImportStores = summary.stores ?? {},
+  deps: BrowserImportOrchestratorDeps,
 ): Promise<boolean> {
+  const { importBrowserSecretsToProfile } = deps
   if (!stores.cookies && !stores.passwords && !stores.creditCards) return true
 
   if (input.sourceBrowser === 'firefox') {
-    const cookieReady = stores.cookies ? await importCookies(input, profile, summary) : true
+    const cookieReady = stores.cookies ? await importCookies(input, profile, summary, deps) : true
     if (stores.passwords) {
       summary.counts = { ...summary.counts, passwords: 0 }
       summary.warnings.push('Firefox password import requires NSS/key4.db support and is reported as skipped in this build.')
@@ -358,7 +392,9 @@ async function importSafariArchive(
   input: ImportBrowserProfileInput,
   profile: BrowserShellProfileRecord,
   summary: BrowserShellProfileImportSummary,
+  deps: BrowserImportOrchestratorDeps,
 ): Promise<boolean> {
+  const { captureBrowserImportFailure, captureBrowserImportStage, importSafariArchiveToProfile, importSafariDirectToProfile } = deps
   if (input.sourceBrowser !== 'safari') return true
 
   const stores = summary.stores ?? {}
@@ -382,7 +418,7 @@ async function importSafariArchive(
 
   captureBrowserImportStage(input.sourceBrowser, 'cookies-import', stores)
   try {
-    return await importCookies(input, profile, summary)
+    return await importCookies(input, profile, summary, deps)
   } catch (error) {
     captureBrowserImportFailure(input.sourceBrowser, 'cookies-import', stores, error, {
       sensitivePaths: sensitiveImportPaths(input),
@@ -395,7 +431,9 @@ async function importBrowserExtensions(
   input: ImportBrowserProfileInput,
   profile: BrowserShellProfileRecord,
   summary: BrowserShellProfileImportSummary,
+  deps: BrowserImportOrchestratorDeps,
 ): Promise<void> {
+  const { importBrowserExtensionsToProfile } = deps
   if (summary.stores?.extensions !== true) return
   if (!isChromiumSource(input.sourceBrowser)) return
 
@@ -426,14 +464,27 @@ async function importBrowserExtensions(
 }
 
 export async function runSingleBrowserImport(input: ImportBrowserProfileInput, context?: ImportContext,
-  registry: ProfileRegistry = getProfileRegistry(), identity?: { id: string; operationId: string }): Promise<BrowserImportProfileResult> {
-  return observeOperation('browser.import', () => runSingleBrowserImportImpl(input, context, registry, identity), {}, {
+  registry: ProfileRegistry = getProfileRegistry(), identity?: { id: string; operationId: string },
+  deps: BrowserImportOrchestratorDeps = defaultDeps): Promise<BrowserImportProfileResult> {
+  return observeOperation('browser.import', () => runSingleBrowserImportImpl(input, context, registry, identity, deps), {}, {
     isSuccess: result => result.profile !== null,
   })
 }
 
 async function runSingleBrowserImportImpl(input: ImportBrowserProfileInput, context: ImportContext | undefined,
-  registry: ProfileRegistry, identity?: { id: string; operationId: string }): Promise<BrowserImportProfileResult> {
+  registry: ProfileRegistry, identity: { id: string; operationId: string } | undefined,
+  deps: BrowserImportOrchestratorDeps): Promise<BrowserImportProfileResult> {
+  const {
+    captureBrowserImportFailure,
+    captureBrowserImportStage,
+    importBrowserProfile,
+    importChromiumBookmarksToProfile,
+    importFirefoxProfileToProfile,
+    prepareProfileBuiltIns,
+    publishDeferredImportedStartupTabs,
+    registerDownloadsForSession,
+    waitForImportedStartupTabs,
+  } = deps
   const options = defaultImportOptions(input)
   const summary = buildInitialSummary(input, options)
   let importStage: BrowserImportTelemetryStage = 'profile-create'
@@ -483,7 +534,7 @@ async function runSingleBrowserImportImpl(input: ImportBrowserProfileInput, cont
 
     if (input.sourceBrowser === 'safari') {
       importStage = 'archive-import'
-      try { cookiesReady = await importSafariArchive(input, profile, mergedSummary) }
+      try { cookiesReady = await importSafariArchive(input, profile, mergedSummary, deps) }
       catch (error) {
         if (!options.cookies) throw error
         mergedSummary.warnings.push('The archive or website sign-ins could not be fully imported.')
@@ -499,13 +550,13 @@ async function runSingleBrowserImportImpl(input: ImportBrowserProfileInput, cont
       // Isolate the cookie result: a password/card warning cannot certify or
       // invalidate website-session readiness. Keep summary.stores unchanged.
       if (options.cookies) {
-        try { cookiesReady = await importBrowserSecrets(input, profile, mergedSummary, context, { cookies: true }) }
+        try { cookiesReady = await importBrowserSecrets(input, profile, mergedSummary, context, { cookies: true }, deps) }
         catch { mergedSummary.warnings.push('Website sign-ins could not be fully imported.') }
       }
       try {
         await importBrowserSecrets(input, profile, mergedSummary, context, {
           passwords: options.passwords, creditCards: options.creditCards,
-        })
+        }, deps)
       } catch (error) {
         if (!options.cookies) throw error
         mergedSummary.warnings.push('Some selected passwords or cards could not be imported.')
@@ -532,7 +583,7 @@ async function runSingleBrowserImportImpl(input: ImportBrowserProfileInput, cont
       importStage = 'extensions-import'
       captureBrowserImportStage(input.sourceBrowser, importStage, options)
     }
-    await importBrowserExtensions(input, profile, mergedSummary)
+    await importBrowserExtensions(input, profile, mergedSummary, deps)
 
     const importedSurfaces: BrowserImportSurface[] = []
     if ((mergedSummary.counts?.cookies ?? 0) > 0) importedSurfaces.push('cookies')
@@ -596,7 +647,8 @@ async function runSingleBrowserImportImpl(input: ImportBrowserProfileInput, cont
  * import runs from issuing writes into that directory in this process. */
 let importRunning = false
 
-export function findMatchingBrowserImport(input: BrowserImportRunInput) {
+export function findMatchingBrowserImport(input: BrowserImportRunInput, deps: BrowserImportOrchestratorDeps = defaultDeps) {
+  const { fingerprintBrowserImport, getBrowserImportReceiptStore, prepareBrowserImportSource } = deps
   const profiles = input.profiles.map(member => prepareBrowserImportSource({ ...member, importOptions: defaultImportOptions(member) }))
   if (!profiles.length) return null
   const store = getBrowserImportReceiptStore()
@@ -609,7 +661,8 @@ export function findMatchingBrowserImport(input: BrowserImportRunInput) {
 }
 
 export async function runBrowserImport(input: BrowserImportRunInput, sharedContext?: ImportContext,
-  prepared?: PreparedBrowserImport): Promise<BrowserImportRunResult> {
+  prepared?: PreparedBrowserImport, deps: BrowserImportOrchestratorDeps = defaultDeps): Promise<BrowserImportRunResult> {
+  const { getBrowserImportReceiptStore, getProfileRegistry, getSpaceRegistry } = deps
   if (importRunning) throw new Error('A browser import is already running. Wait for it to finish before retrying.')
   importRunning = true
   let release: (() => void) | undefined
@@ -618,14 +671,23 @@ export async function runBrowserImport(input: BrowserImportRunInput, sharedConte
     const store = prepared?.receipts ?? getBrowserImportReceiptStore()
     release = store.acquireLease()
     return await runJournaledBrowserImport(input, store, context,
-      prepared?.registry ?? getProfileRegistry(), prepared?.spaces ?? getSpaceRegistry())
+      prepared?.registry ?? getProfileRegistry(), prepared?.spaces ?? getSpaceRegistry(), deps)
   } finally {
     try { release?.(); if (!sharedContext) await context.dispose() } finally { importRunning = false }
   }
 }
 
 async function runJournaledBrowserImport(input: BrowserImportRunInput, store: BrowserImportReceiptStore,
-  context: ImportContext, registry: ProfileRegistry, spaces: SpaceRegistry): Promise<BrowserImportRunResult> {
+  context: ImportContext, registry: ProfileRegistry, spaces: SpaceRegistry,
+  deps: BrowserImportOrchestratorDeps): Promise<BrowserImportRunResult> {
+  const {
+    attachImportedSpace,
+    fingerprintBrowserImport,
+    fingerprintImportedNativeSession,
+    orderImportedSpaces,
+    prepareBrowserImportSource,
+    waitForImportProfileStageYield,
+  } = deps
   const selectedInputs = input.profiles.map(member => prepareBrowserImportSource({ ...member, importOptions: defaultImportOptions(member) }))
   const plan = planBrowserImport({ profiles: selectedInputs })
   // Validate every selected Space before the first account is copied.
@@ -676,7 +738,7 @@ async function runJournaledBrowserImport(input: BrowserImportRunInput, store: Br
     checkpoint()
     await waitForImportProfileStageYield()
     const first = group.members[0]
-    const result = await runSingleBrowserImport(first.input, context, registry, { id: account.destinationProfileId, operationId: receipt.id })
+    const result = await runSingleBrowserImport(first.input, context, registry, { id: account.destinationProfileId, operationId: receipt.id }, deps)
     profiles[first.index] = result
     for (const [offset, member] of group.members.entries()) {
       if (!result.profile) {

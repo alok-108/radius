@@ -9,6 +9,11 @@ import type { BrowserShellUpdateState } from '@shared/updates/contracts'
 const UPDATE_PROGRESS_WINDOW_WIDTH = 420
 const UPDATE_PROGRESS_WINDOW_HEIGHT = 132
 
+const defaultDeps = { BrowserWindow, findHostBrowserShellWindow, nativeImage, screen }
+
+/** What the progress window touches outside this file. The app uses the defaults; a test passes its own. */
+export type UpdateProgressWindowDeps = typeof defaultDeps
+
 let progressWindow: BrowserWindow | null = null
 let progressWindowReady = false
 let pendingState: BrowserShellUpdateState | null = null
@@ -35,7 +40,8 @@ function isUsableProgressWindowParent(
   )
 }
 
-function getProgressWindowParent(): BrowserWindow | undefined {
+function getProgressWindowParent(deps: UpdateProgressWindowDeps): BrowserWindow | undefined {
+  const { BrowserWindow, findHostBrowserShellWindow } = deps
   const browserShellWindow = findHostBrowserShellWindow()
   if (isUsableProgressWindowParent(browserShellWindow)) {
     return browserShellWindow
@@ -47,8 +53,10 @@ function getProgressWindowParent(): BrowserWindow | undefined {
 }
 
 function getProgressWindowBounds(
-  parent: BrowserWindow | undefined = getProgressWindowParent(),
+  deps: UpdateProgressWindowDeps,
+  parent: BrowserWindow | undefined = getProgressWindowParent(deps),
 ): { x: number; y: number; width: number; height: number } {
+  const { screen } = deps
   const parentBounds = isUsableProgressWindowParent(parent) ? parent.getBounds() : undefined
   const display = parentBounds
     ? screen.getDisplayMatching(parentBounds)
@@ -73,7 +81,8 @@ function escapeScriptJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c')
 }
 
-function getRadiusAppIconImage(): NativeImage | null {
+function getRadiusAppIconImage(deps: UpdateProgressWindowDeps): NativeImage | null {
+  const { nativeImage } = deps
   const resourcesPath = typeof process.resourcesPath === 'string' ? process.resourcesPath : ''
   const appPath = typeof app?.getAppPath === 'function' ? app.getAppPath() : process.cwd()
   const candidates = [
@@ -99,8 +108,8 @@ function getRadiusAppIconImage(): NativeImage | null {
   return null
 }
 
-function getRadiusAppIconDataUrl(): string {
-  return getRadiusAppIconImage()?.resize({ width: 128, height: 128, quality: 'best' }).toDataURL() ?? ''
+function getRadiusAppIconDataUrl(deps: UpdateProgressWindowDeps): string {
+  return getRadiusAppIconImage(deps)?.resize({ width: 128, height: 128, quality: 'best' }).toDataURL() ?? ''
 }
 
 function statusTitle(state: BrowserShellUpdateState): string {
@@ -139,10 +148,11 @@ function updateWindowState(state: BrowserShellUpdateState): void {
     })
 }
 
-function createProgressWindow(parent: BrowserWindow): BrowserWindow {
-  const icon = getRadiusAppIconImage()
+function createProgressWindow(parent: BrowserWindow, deps: UpdateProgressWindowDeps): BrowserWindow {
+  const { BrowserWindow } = deps
+  const icon = getRadiusAppIconImage(deps)
   const window = new BrowserWindow({
-    ...getProgressWindowBounds(parent),
+    ...getProgressWindowBounds(deps, parent),
     parent,
     modal: false,
     show: false,
@@ -180,7 +190,7 @@ function createProgressWindow(parent: BrowserWindow): BrowserWindow {
     if (pendingState) updateWindowState(pendingState)
     window.showInactive()
   })
-  void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(updateProgressWindowHtml())}`)
+  void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(updateProgressWindowHtml(deps))}`)
     .catch((error) => {
       console.warn('[updates] Failed to load progress window:', error)
     })
@@ -203,6 +213,7 @@ function closeProgressWindow(options: { preservePendingState?: boolean } = {}): 
 export function syncUpdateProgressWindow(
   state: BrowserShellUpdateState,
   options: { showProgress: boolean } = { showProgress: false },
+  deps: UpdateProgressWindowDeps = defaultDeps,
 ): void {
   if (suppressed) return
   const shouldShow = options.showProgress && (state.status === 'downloading' || state.status === 'installing')
@@ -211,7 +222,7 @@ export function syncUpdateProgressWindow(
     return
   }
 
-  const parent = getProgressWindowParent()
+  const parent = getProgressWindowParent(deps)
   if (!parent) {
     pendingState = state
     closeProgressWindow({ preservePendingState: true })
@@ -219,7 +230,7 @@ export function syncUpdateProgressWindow(
   }
 
   if (!progressWindow || progressWindow.isDestroyed()) {
-    createProgressWindow(parent)
+    createProgressWindow(parent, deps)
   } else {
     const currentParent = progressWindow.getParentWindow()
     if (currentParent !== parent) {
@@ -233,8 +244,8 @@ export function syncUpdateProgressWindow(
   updateWindowState(state)
 }
 
-function updateProgressWindowHtml(): string {
-  const iconDataUrl = getRadiusAppIconDataUrl()
+function updateProgressWindowHtml(deps: UpdateProgressWindowDeps): string {
+  const iconDataUrl = getRadiusAppIconDataUrl(deps)
   return `<!doctype html>
 <html>
   <head>

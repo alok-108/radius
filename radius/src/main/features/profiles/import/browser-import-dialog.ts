@@ -74,6 +74,29 @@ const BROWSER_LOGO_ASSETS: Partial<
 
 const IMPORT_PROGRESS_PAINT_DELAY_MS = 50
 
+const defaultDeps = {
+  ImportContext,
+  addImportAppearance,
+  browserImportFidelityWarnings,
+  captureBrowserImportFlowEvent,
+  chooseBrowserImportRecovery,
+  createMacNativeSettingsBridge,
+  createPreparedBrowserImport,
+  dialog,
+  discoverBrowserImportsInBackground,
+  discoverBrowserImportsWithGrantedAccess,
+  getSpaceRegistry,
+  prepareBrowserImportSource,
+  readImportInBackground,
+  refreshDiaPinnedTabsForSelectedProfiles,
+  runBrowserImport,
+  unlockChromiumImportTabs,
+  waitForImportProgressPaint,
+}
+
+/** What the wizard reads, shows and writes outside this file. The app uses the defaults; a test passes its own. */
+export type BrowserImportWizardDeps = typeof defaultDeps
+
 export type BrowserImportWizardOptions = {
   presentationMode?: BrowserImportDialogPresentationMode
   discovered?: DiscoverBrowserImportsResult
@@ -276,7 +299,8 @@ function importedProfileForSource(
   )?.profile ?? null
 }
 
-async function showBrowserImportFailureIfNeeded(result: BrowserImportRunResult): Promise<void> {
+async function showBrowserImportFailureIfNeeded(result: BrowserImportRunResult, deps: BrowserImportWizardDeps): Promise<void> {
+  const { dialog } = deps
   const failedCount = result.profiles.filter((entry) => entry.profile === null).length
   if (failedCount === 0 && result.warnings.length === 0) return
 
@@ -479,14 +503,17 @@ export async function runChromeBrowserImportWizard(
 
 export async function runBrowserImportWizard(
   options: BrowserImportWizardOptions = {},
+  deps: BrowserImportWizardDeps = defaultDeps,
 ): Promise<BrowserShellProfileRecord[]> {
   // Settings/in-app callers retain the existing profile-array contract.
-  return (await runBrowserImportWizardWithOutcome(options)).profiles
+  return (await runBrowserImportWizardWithOutcome(options, deps)).profiles
 }
 
 export async function runBrowserImportWizardWithOutcome(
   options: BrowserImportWizardOptions = {},
+  deps: BrowserImportWizardDeps = defaultDeps,
 ): Promise<BrowserImportWizardOutcome> {
+  const { ImportContext, captureBrowserImportFlowEvent, createMacNativeSettingsBridge } = deps
   const startedAt = Date.now()
   const presentationMode = options.presentationMode ?? 'standalone'
   captureBrowserImportFlowEvent('wizard', 'started', { presentationMode })
@@ -496,7 +523,7 @@ export async function runBrowserImportWizardWithOutcome(
   let profiles: BrowserShellProfileRecord[] = []
   try {
     skip.checkpoint()
-    profiles = await runBrowserImportWizardFlow(options, context, (reported) => { outcome = reported }, skip)
+    profiles = await runBrowserImportWizardFlow(options, context, (reported) => { outcome = reported }, skip, deps)
   } catch (error) {
     if (error instanceof BrowserImportSkipped) {
       outcome = { status: 'cancelled' }
@@ -522,7 +549,26 @@ async function runBrowserImportWizardFlow(
   context: ImportContext,
   reportOutcome: (outcome: BrowserImportOutcome) => void,
   skip: BrowserImportSkip,
+  deps: BrowserImportWizardDeps,
 ): Promise<BrowserShellProfileRecord[]> {
+  const {
+    addImportAppearance,
+    browserImportFidelityWarnings,
+    captureBrowserImportFlowEvent,
+    chooseBrowserImportRecovery,
+    createMacNativeSettingsBridge,
+    createPreparedBrowserImport,
+    dialog,
+    discoverBrowserImportsInBackground,
+    discoverBrowserImportsWithGrantedAccess,
+    getSpaceRegistry,
+    prepareBrowserImportSource,
+    readImportInBackground,
+    refreshDiaPinnedTabsForSelectedProfiles,
+    runBrowserImport,
+    unlockChromiumImportTabs,
+    waitForImportProgressPaint,
+  } = deps
   const isCurrent = options.isCurrent ?? (() => true)
   const ensureCurrent = () => {
     if (!isCurrent()) throw new Error('This browser import is no longer active.')
@@ -1030,7 +1076,7 @@ async function runBrowserImportWizardFlow(
   })
   // NUX acknowledges the typed result before advancing. Settings keeps its
   // existing failure dialog and array-returning API.
-  if (presentationMode !== 'nux') await showBrowserImportFailureIfNeeded(importResult)
+  if (presentationMode !== 'nux') await showBrowserImportFailureIfNeeded(importResult, deps)
   ensureCurrent()
   const preferredImportedProfile = importedProfileForSource(
     importResult,

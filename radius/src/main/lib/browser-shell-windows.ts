@@ -8,6 +8,14 @@ import { activeProfileSpaceWindow, isProfileSpacePresentationHost } from '../fea
 let isBrowserShellWindowImpl: (windowId: number) => boolean = () => false
 const browserShellAuxiliaryWindowOwners = new Map<number, number>()
 
+const defaultDeps = {
+  getFocusedWindow: (): BrowserWindow | null => BrowserWindow.getFocusedWindow(),
+  windowFromId: (id: number): BrowserWindow | null => BrowserWindow.fromId(id),
+}
+
+/** What window lookup reaches in Electron outside this file. The app uses the defaults; a test passes its own. */
+export type BrowserShellWindowsDeps = typeof defaultDeps
+
 export function setIsBrowserShellWindow(predicate: (windowId: number) => boolean): void {
   isBrowserShellWindowImpl = predicate
 }
@@ -34,11 +42,11 @@ export function registerBrowserShellAuxiliaryWindow(
   return unregister
 }
 
-function ownerWindowForAuxiliaryWindow(window: BrowserWindow): BrowserWindow | null {
+function ownerWindowForAuxiliaryWindow(window: BrowserWindow, deps: BrowserShellWindowsDeps): BrowserWindow | null {
   const ownerWindowId = browserShellAuxiliaryWindowOwners.get(window.id)
   if (ownerWindowId === undefined) return null
 
-  const ownerWindow = BrowserWindow.fromId(ownerWindowId)
+  const ownerWindow = deps.windowFromId(ownerWindowId)
   if (
     !ownerWindow ||
     ownerWindow.isDestroyed() ||
@@ -50,15 +58,18 @@ function ownerWindowForAuxiliaryWindow(window: BrowserWindow): BrowserWindow | n
   return ownerWindow
 }
 
-export function browserShellWindowForWindow(window: BrowserWindow | null): BrowserWindow | null {
+export function browserShellWindowForWindow(
+  window: BrowserWindow | null,
+  deps: BrowserShellWindowsDeps = defaultDeps,
+): BrowserWindow | null {
   if (!window || window.isDestroyed()) return null
   if (isBrowserShellWindowImpl(window.id) || isProfileSpacePresentationHost(window)) return activeProfileSpaceWindow(window)
-  const owner = ownerWindowForAuxiliaryWindow(window)
+  const owner = ownerWindowForAuxiliaryWindow(window, deps)
   return owner ? activeProfileSpaceWindow(owner) : null
 }
 
-export function getFocusedBrowserShellWindow(): BrowserWindow | null {
-  return browserShellWindowForWindow(BrowserWindow.getFocusedWindow())
+export function getFocusedBrowserShellWindow(deps: BrowserShellWindowsDeps = defaultDeps): BrowserWindow | null {
+  return browserShellWindowForWindow(deps.getFocusedWindow(), deps)
 }
 
 // Pick the most reasonable browser-shell BrowserWindow to dispatch into.

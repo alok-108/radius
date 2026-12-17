@@ -15,7 +15,10 @@ import { useBookmarkBarVisibilityPreference } from '@renderer/features/bookmarks
 import { buildRadiusCoreProjectGitDiffPageUrl, isNewtabUrl } from '@shared/internal-pages/urls'
 import { isChatPageUrl } from '@shared/chat/chat-url'
 import { recordBenchmarkEvent } from '@renderer/features/tabs/lib/benchmark-diagnostics'
-import type { WebContentsHandle } from '@renderer/features/tabs/runtime/tab-manager'
+import {
+  postTerminalToggleToWebContents,
+  type TerminalToggleOptions,
+} from '@renderer/features/shell/components/terminal-toggle-message'
 import {
   getCachedPageTopBarTintColor,
   rememberPageTopBarTintColor,
@@ -32,14 +35,6 @@ const MemoizedBrowserTopBar = React.memo(BrowserTopBar)
 const EMPTY_CHAT_CHROME_STATE: ChatChromeState = {
   addressBarDisplay: null,
   hasMessageActivity: false,
-}
-
-type InternalPageMessageWebContents = WebContentsHandle & {
-  internalPages?: {
-    postMessage?: (channel: string, payload?: unknown) => void
-    send?: (channel: string, payload?: unknown) => void
-  }
-  sendToInternalPage?: (channel: string, payload?: unknown) => void
 }
 
 function traceProjectGit(event: string, details: Record<string, unknown> = {}) {
@@ -70,35 +65,6 @@ function useStableTopBarTabs(tabs: BrowserTab[]): BrowserTab[] {
     stableRef.current = { signature, tabs }
   }
   return stableRef.current.tabs
-}
-
-interface TerminalToggleOptions {
-  focusIfOpen?: boolean
-}
-
-function buildTerminalTogglePayload(options: TerminalToggleOptions = {}): Record<string, never> | TerminalToggleOptions {
-  return options.focusIfOpen === true ? { focusIfOpen: true } : {}
-}
-
-function postTerminalToggleToWebContents(
-  webContents: WebContentsHandle | null | undefined,
-  options: TerminalToggleOptions = {},
-): boolean {
-  const wc = webContents as InternalPageMessageWebContents | null | undefined
-  const payload = buildTerminalTogglePayload(options)
-  if (typeof wc?.sendToInternalPage === 'function') {
-    wc.sendToInternalPage('newtab:toggle-terminal', payload)
-    return true
-  }
-  if (typeof wc?.internalPages?.postMessage === 'function') {
-    wc.internalPages.postMessage('newtab:toggle-terminal', payload)
-    return true
-  }
-  if (typeof wc?.internalPages?.send === 'function') {
-    wc.internalPages.send('newtab:toggle-terminal', payload)
-    return true
-  }
-  return false
 }
 
 type BrowserCellTopBarRenderCauseInputs = Record<string, unknown>

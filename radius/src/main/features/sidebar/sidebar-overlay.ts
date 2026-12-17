@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 
 import { isFocusModeTabsOverlayEnabled } from '@main/features/settings/feature-gates'
 import { getNativeSidebarOverlayBridge } from '@main/features/sidebar/native-sidebar-overlay-bridge'
@@ -54,13 +54,23 @@ function sanitizeRequest(request: SidebarOverlayShowRequest): SidebarOverlayShow
   }
 }
 
-export function registerSidebarOverlayHandlers(): void {
+const defaultDeps = {
+  getNativeSidebarOverlayBridge,
+  isFocusModeTabsOverlayEnabled,
+  windowFromWebContents: (contents: WebContents) => BrowserWindow.fromWebContents(contents),
+}
+
+/** What the handlers call outside this file. The app uses the defaults; a test passes its own. */
+export type SidebarOverlayDeps = typeof defaultDeps
+
+export function registerSidebarOverlayHandlers(deps: SidebarOverlayDeps = defaultDeps): void {
+  const { getNativeSidebarOverlayBridge, isFocusModeTabsOverlayEnabled, windowFromWebContents } = deps
   const bridge = getNativeSidebarOverlayBridge()
 
   ipcMain.handle(
     SIDEBAR_OVERLAY_SHOW_CHANNEL,
     (event, rawRequest: SidebarOverlayShowRequest): boolean => {
-      const sourceWindow = BrowserWindow.fromWebContents(event.sender)
+      const sourceWindow = windowFromWebContents(event.sender)
       if (!sourceWindow || sourceWindow.isDestroyed()) return false
       if (!isFocusModeTabsOverlayEnabled()) return false
 

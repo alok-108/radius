@@ -106,8 +106,7 @@ function parsePiRuntimeSettingsFromRuntime(runtime: BrowserShellRuntimeSelection
   }
 }
 
-function parsePiRuntimeSettings(request: BrowserShellChatStartRequest): PiRuntimeSettings {
-  const preferences = getNativeSettingsPreferences()
+function parsePiRuntimeSettings(request: BrowserShellChatStartRequest, preferences = getNativeSettingsPreferences()): PiRuntimeSettings {
   const requestExtras = request.request as {
     intelligenceLevel?: unknown
     speed?: unknown
@@ -184,12 +183,20 @@ function toPiImages(
   }))
 }
 
-export async function runPiChat(opts: RunOptions): Promise<void> {
+const defaultDeps = {
+  hasPiProviderAuth,
+  buildBrowserHarnessPromptHint,
+  getNativeSettingsPreferences,
+  startPiTurn: (...args: Parameters<typeof radiusAgentHostManager.startPiTurn>) => radiusAgentHostManager.startPiTurn(...args),
+}
+export type PiRunnerDeps = typeof defaultDeps
+
+export async function runPiChat(opts: RunOptions, deps: PiRunnerDeps = defaultDeps): Promise<void> {
   const { requestId, chatId, cwd, request } = opts
   const selectedModel = parseRuntimeModelForCurrentDefault(
     request.context.runtime.model?.trim() || request.request.model?.trim(),
   )
-  const runtimeSettings = clampPiRuntimeSettingsForModel(parsePiRuntimeSettings(request), selectedModel)
+  const runtimeSettings = clampPiRuntimeSettingsForModel(parsePiRuntimeSettings(request, deps.getNativeSettingsPreferences()), selectedModel)
   const modelId = selectedModel.runtimeModelId
   const runId = opts.runId ?? `pi-run-${randomUUID()}`
   const active: ActiveRun = {}
@@ -217,7 +224,7 @@ export async function runPiChat(opts: RunOptions): Promise<void> {
       }
     }
 
-    if (!await hasPiProviderAuth(selectedModel.provider)) {
+    if (!await deps.hasPiProviderAuth(selectedModel.provider)) {
       const provider = getPiInferenceProviderDefinition(selectedModel.provider)
       const message = `Connect ${provider.label} in Settings > Agents before starting the selected agent harness.`
       sink.authFallback(message)
@@ -233,7 +240,7 @@ export async function runPiChat(opts: RunOptions): Promise<void> {
     const currentUserText = extractCurrentUserText(request)
     const [preparedRequest, browserHarnessHint] = await Promise.all([
       prepareBrowserShellTurn(request, cwd),
-      buildBrowserHarnessPromptHint(browserHarness, currentUserText),
+      deps.buildBrowserHarnessPromptHint(browserHarness, currentUserText),
     ])
     if (!preparedRequest) {
       sink.end({
@@ -255,10 +262,10 @@ export async function runPiChat(opts: RunOptions): Promise<void> {
       )
     }
 
-    const preferences = getNativeSettingsPreferences()
+    const preferences = deps.getNativeSettingsPreferences()
     const hideReasoningEvents = preferences.hideReasoningEvents
 
-    const end = await radiusAgentHostManager.startPiTurn({
+    const end = await deps.startPiTurn({
       requestId,
       chatId,
       conversationId: request.conversationId,

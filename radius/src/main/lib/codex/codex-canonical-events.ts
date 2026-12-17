@@ -185,7 +185,7 @@ function stripCodexCitationBlocks(text: string): string {
 // silently dropped. item/* entries listed here still flow through the generic
 // item branch first — listing them records that they have no dedicated
 // handling, not that they are filtered out.
-const IGNORED_CODEX_NOTIFICATION_METHODS = new Set([
+export const IGNORED_CODEX_NOTIFICATION_METHODS = new Set([
   // Account setup and thread attachment metadata do not alter chat items.
   'account/gatewayOAuth/changed',
   'account/login/completed',

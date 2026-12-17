@@ -2,7 +2,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { withSentryMain, type SentryMainSdk } from '@main/lib/observability/sentry-runtime'
 import type { SpaceSessionDecision, SpaceSessionReference } from './space-session-router'
 
-function emitDiagnostic(callback: (sentry: SentryMainSdk) => void): void {
+const defaultDeps = { withSentryMain }
+
+/** Where diagnostics are sent. The app uses the default; a test passes its own. */
+export type SpaceSessionMonitorDeps = typeof defaultDeps
+
+function emitDiagnostic(callback: (sentry: SentryMainSdk) => void, deps: SpaceSessionMonitorDeps): void {
+  const { withSentryMain } = deps
   try { withSentryMain(callback) } catch { /* Telemetry must not prevent restoring or saving Spaces. */ }
 }
 
@@ -26,7 +32,7 @@ export function projectSpaceSessionDecision(decision: SpaceSessionDecision) {
   }
 }
 
-export function reportSpaceSessionDecision(decision: SpaceSessionDecision): void {
+export function reportSpaceSessionDecision(decision: SpaceSessionDecision, deps: SpaceSessionMonitorDeps = defaultDeps): void {
   const anomaly = decision.reason === 'missing-associated' || decision.reason === 'unassigned'
   const data = projectSpaceSessionDecision(decision)
   emitDiagnostic(Sentry => {
@@ -41,15 +47,15 @@ export function reportSpaceSessionDecision(decision: SpaceSessionDecision): void
       level: 'warning', fingerprint: ['space-session-restore', decision.reason],
       tags: { component: 'space-session-restore', restoreOutcome: decision.reason }, extra: data,
     })
-  })
+  }, deps)
 }
 
-export function reportSpaceSessionStorageFailure(operation: 'read' | 'write' | 'invalid'): void {
+export function reportSpaceSessionStorageFailure(operation: 'read' | 'write' | 'invalid', deps: SpaceSessionMonitorDeps = defaultDeps): void {
   emitDiagnostic(Sentry => {
     Sentry.logger.error('radius.space.session-storage', { operation })
     Sentry.captureMessage('Space session association storage failed', {
       level: 'error', fingerprint: ['space-session-storage', operation],
       tags: { component: 'space-session-restore', operation },
     })
-  })
+  }, deps)
 }

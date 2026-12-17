@@ -5,6 +5,15 @@ import { app } from 'electron'
 
 const moduleCache = new Map<string, unknown>()
 
+const defaultDeps = {
+  existsSync: (path: string): boolean => existsSync(path),
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  requireModule: (path: string): unknown => require(path),
+}
+
+/** What the loader touches outside this file. The app uses the defaults; a test passes its own. */
+export type LoadNativeModuleDeps = typeof defaultDeps
+
 type ProcessWithResourcesPath = NodeJS.Process & {
   resourcesPath?: string
 }
@@ -32,6 +41,7 @@ export function loadNativeModule<T>(
   nativeDir: string,
   nodeFile: string,
   cacheKey?: string,
+  deps: LoadNativeModuleDeps = defaultDeps,
 ): T | null {
   if (process.platform !== 'darwin') {
     return null
@@ -43,13 +53,12 @@ export function loadNativeModule<T>(
   }
 
   for (const candidatePath of getCandidatePaths(nativeDir, nodeFile)) {
-    if (!existsSync(candidatePath)) {
+    if (!deps.existsSync(candidatePath)) {
       continue
     }
 
     try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const mod = require(candidatePath) as T
+      const mod = deps.requireModule(candidatePath) as T
       moduleCache.set(key, mod)
       return mod
     } catch {

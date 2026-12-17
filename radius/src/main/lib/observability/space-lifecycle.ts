@@ -45,17 +45,24 @@ function project(input: SpaceOperationAttributes): Record<string, string | numbe
   return result
 }
 
+const defaultDeps = { withSentryMain, now: () => performance.now() }
+export type SpaceLifecycleDeps = typeof defaultDeps
+
 const reportedFailures = new Set<string>()
 /** Lifecycle boundaries only, never per-frame state. Raw errors, Space names,
  * URLs, paths and session payloads cannot pass this projection. */
-export const beginSpaceOperation: BeginSpaceOperation = (operation, attributes) => {
-  const operationId = randomUUID(), started = performance.now(), initial = project(attributes)
+export const beginSpaceOperation = (
+  operation: SpaceOperation,
+  attributes: SpaceOperationAttributes,
+  deps: SpaceLifecycleDeps = defaultDeps,
+): ReturnType<BeginSpaceOperation> => {
+  const operationId = randomUUID(), started = deps.now(), initial = project(attributes)
   let finished = false
   const emit = (outcome: 'started' | SpaceOperationOutcome, extra: SpaceOperationAttributes = {}) => {
     try {
       const data: Record<string, string | number | boolean> = { ...initial, ...project(extra), operation, operationId, outcome,
-        elapsedMs: Math.max(0, Math.round(performance.now() - started)) }
-      withSentryMain(Sentry => {
+        elapsedMs: Math.max(0, Math.round(deps.now() - started)) }
+      deps.withSentryMain(Sentry => {
         if (outcome === 'failed') Sentry.logger.error('radius.space.lifecycle', data)
         else Sentry.logger.info('radius.space.lifecycle', data)
         Sentry.addBreadcrumb({ category: 'space-lifecycle', message: operation,

@@ -3,6 +3,7 @@ import {
   screen,
   WebContentsView,
   type BrowserWindowConstructorOptions,
+  type Display,
   type Rectangle,
   type Session,
   type WebContents,
@@ -19,6 +20,14 @@ const MAX_POPUP_HEIGHT = 700
 const POPUP_ANCHOR_GAP = 6
 const POPUP_WINDOW_TRANSACTION_DELAY_MS = 50
 const POPUP_CONTENT_AUTOSIZE_REMEASURE_DELAYS_MS = [100, 250, 500]
+
+const defaultDeps = {
+  createWindow: (options: BrowserWindowConstructorOptions): BrowserWindow => new BrowserWindow(options),
+  getDisplayMatching: (bounds: Rectangle): Display => screen.getDisplayMatching(bounds),
+}
+
+/** What the popup host reaches in Electron outside this file. The app uses the defaults; a test passes its own. */
+export type BrowserSurfacePopupDeps = typeof defaultDeps
 
 export interface BrowserSurfacePopupAnchorRect {
   x: number
@@ -272,9 +281,10 @@ export function getBrowserSurfacePopupBounds(
   width: number,
   height: number,
   placement: BrowserSurfacePopupPlacement = 'below',
+  deps: BrowserSurfacePopupDeps = defaultDeps,
 ): Rectangle {
   const contentBounds = ownerWindow.getContentBounds()
-  const display = screen.getDisplayMatching(contentBounds)
+  const display = deps.getDisplayMatching(contentBounds)
   const workArea = display.workArea
   if (placement === 'center') {
     const desiredX = contentBounds.x + Math.round((contentBounds.width - width) / 2)
@@ -304,7 +314,10 @@ export function getBrowserSurfacePopupBounds(
 export class BrowserSurfacePopupHost<Metadata, Reason extends string> {
   private readonly entries = new Map<number, BrowserSurfacePopupEntry<Metadata, Reason>>()
 
-  constructor(private readonly options: BrowserSurfacePopupHostOptions<Metadata, Reason> = {}) {}
+  constructor(
+    private readonly options: BrowserSurfacePopupHostOptions<Metadata, Reason> = {},
+    private readonly deps: BrowserSurfacePopupDeps = defaultDeps,
+  ) {}
 
   closeForOwner(
     ownerWindow: BrowserWindow | null,
@@ -372,6 +385,7 @@ export class BrowserSurfacePopupHost<Metadata, Reason extends string> {
       width,
       height,
       options.placement,
+      this.deps,
     )
 
     const popupWindowOptions: BrowserWindowConstructorOptions = {
@@ -409,7 +423,7 @@ export class BrowserSurfacePopupHost<Metadata, Reason extends string> {
         webviewTag: false,
       },
     }
-    const popupWindow = new BrowserWindow(popupWindowOptions)
+    const popupWindow = this.deps.createWindow(popupWindowOptions)
     const ownerWindowId = browserSurfaceOwnerWindowId(options.browserSurface)
     if (ownerWindowId !== undefined) {
       const popupWindowWithOwner = popupWindow as BrowserWindowWithBrowserSurfaceOwner
@@ -496,6 +510,7 @@ export class BrowserSurfacePopupHost<Metadata, Reason extends string> {
         nextWindowBounds.width,
         nextWindowBounds.height,
         options.placement,
+        this.deps,
       ))
       onPopupResized()
     }

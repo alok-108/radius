@@ -193,6 +193,16 @@ const CHAT_SEND_DEBUG_ENABLED =
 const HEARTBEAT_INTERVAL_MS = 15_000
 const MAX_HARNESS_CONVERSATION_TITLE_LENGTH = 120
 
+const defaultDeps = {
+  BrowserWindow,
+  getRuntimeManagedAgentExtensionForProvider,
+  ensureAgentRuntimeReadyForProvider,
+  getRuntimeManagedAgentSecretValuesForTurn,
+  ensureBrowserHarnessRpcStarted,
+  runPiChat,
+}
+export type ChatTurnServiceDeps = typeof defaultDeps
+
 function requestHasUserInput(request: BrowserShellChatTurnStartRequest): boolean {
   return (request.request.messages ?? []).some((message) => {
     if (message.role !== 'user') return false
@@ -527,7 +537,7 @@ function transcriptCapabilitiesForSource(source: string): AgentHarnessTranscript
   return getAgentHarnessTranscriptCapabilitiesForProvider(source as BrowserShellRuntimeProvider)
 }
 
-function activeTurnSourceForRequest(request: BrowserShellChatTurnStartRequest): BrowserShellRuntimeProvider | null {
+function activeTurnSourceForRequest(request: BrowserShellChatTurnStartRequest, deps: ChatTurnServiceDeps): BrowserShellRuntimeProvider | null {
   const declaredProvider = request.context.runtime.provider
   const model = request.context.runtime.model?.trim() || request.request.model?.trim()
   // Backstop: reconcile the declared provider against the selected model so a
@@ -546,7 +556,7 @@ function activeTurnSourceForRequest(request: BrowserShellChatTurnStartRequest): 
     })
     return provider
   }
-  const extension = getRuntimeManagedAgentExtensionForProvider(provider)
+  const extension = deps.getRuntimeManagedAgentExtensionForProvider(provider)
   debugHarnessRuntime('chat-turn-service:resolve-source', {
     requestId: request.requestId,
     conversationId: request.conversationId,
@@ -588,11 +598,11 @@ function modelIdForRequest(request: BrowserShellChatTurnStartRequest, source: Br
   return selectedModel.runtimeModelId
 }
 
-function abortActiveRuntimeRun(active: ActiveTurn): void {
+function abortActiveRuntimeRun(active: ActiveTurn, deps: ChatTurnServiceDeps): void {
   // A turn this process is replaying from a recording (turn-recording.ts) has
   // no harness run to abort: stop the replay, which ends the turn as aborted.
   if (stopReplayedTurn(active.requestId)) return
-  const extension = getRuntimeManagedAgentExtensionForProvider(active.source)
+  const extension = deps.getRuntimeManagedAgentExtensionForProvider(active.source)
   if (extension) {
     void extension.turn.abort({ requestId: active.requestId })
     return
@@ -626,9 +636,11 @@ export class ChatTurnService {
   private readonly agentTurnIndexByConversation = new Map<string, number>()
   private readonly journal: ChatTurnJournal
   private readonly hydration: ChatTurnHydration
+  private readonly deps: ChatTurnServiceDeps
 
-  constructor(journal: ChatTurnJournal = openChatTurnJournal()) {
+  constructor(journal: ChatTurnJournal = openChatTurnJournal(), deps: ChatTurnServiceDeps = defaultDeps) {
     this.journal = journal
+    this.deps = deps
     this.hydration = new ChatTurnHydration(journal, id => this.activeByTurnId.has(id))
     initializeTurnStallHostHealth()
   }
@@ -660,7 +672,7 @@ export class ChatTurnService {
         error: 'This workspace is being deleted and cannot start new activity.',
       }
     }
-    const source = activeTurnSourceForRequest(request)
+    const source = activeTurnSourceForRequest(request, this.deps)
     if (!source) {
       const provider = request.context.runtime.provider
       warnChatSendDebug('chat-turn-service:start-turn-unsupported-runtime', {
@@ -999,7 +1011,7 @@ export class ChatTurnService {
       reason,
     }
     const channel = chatConversationTurnStartedChannel(active.conversationId)
-    for (const window of BrowserWindow.getAllWindows()) {
+    for (const window of this.deps.BrowserWindow.getAllWindows()) {
       if (!window.webContents.isDestroyed()) {
         window.webContents.send(channel, payload)
       }
@@ -1044,9 +1056,9 @@ export class ChatTurnService {
       replacePolicy: payload.replacePolicy,
       titleLength: title.length,
       titlePreview: title.slice(0, 80),
-      windowCount: BrowserWindow.getAllWindows().length,
+      windowCount: this.deps.BrowserWindow.getAllWindows().length,
     })
-    for (const window of BrowserWindow.getAllWindows()) {
+    for (const window of this.deps.BrowserWindow.getAllWindows()) {
       if (!window.webContents.isDestroyed()) {
         window.webContents.send(CHAT_CONVERSATION_TITLE_UPDATED_EVENT, payload)
       }
@@ -1266,7 +1278,7 @@ export class ChatTurnService {
     this.cancelPendingPermissions(active)
     hideBrowserHarnessCursorForLease(active.controlLease)
     cancelPermissionsForRequest(active.requestId)
-    abortActiveRuntimeRun(active)
+    abortActiveRuntimeRun(active, this.deps)
     if (shouldEndWithoutRuntime) {
       this.endTurn(active, { ok: false, reason: 'aborted' })
     }
@@ -1406,7 +1418,7 @@ export class ChatTurnService {
     images: RadiusAgentHostImage[] | undefined,
   ): Promise<string | null> {
     try {
-      const extension = getRuntimeManagedAgentExtensionForProvider(active.source)
+      const extension = this.deps.getRuntimeManagedAgentExtensionForProvider(active.source)
       if (extension) {
         if (!extension.turn.steer) {
           throw new Error(`Provider "${active.source}" does not support steering an active turn.`)
@@ -1562,7 +1574,7 @@ export class ChatTurnService {
       return
     }
     if (!this.activeByTurnId.has(active.turnId) || active.phase !== 'running') return
-    const extension = getRuntimeManagedAgentExtensionForProvider(active.source)
+    const extension = this.deps.getRuntimeManagedAgentExtensionForProvider(active.source)
     // A project on another Mac runs its chats there, and only some agents can: the others
     // would work in the empty folder that stands for it on this Mac.
     const elsewhere = remoteProjectOf(cwd)
@@ -1598,7 +1610,7 @@ export class ChatTurnService {
       modelId: active.modelId,
       latestUserTextLength: latestUserTextFromRequest(request).length,
     })
-    await runPiChat({
+    await this.deps.runPiChat({
       requestId: request.requestId,
       chatId: request.sessionId,
       cwd,
@@ -1683,16 +1695,16 @@ export class ChatTurnService {
       requestId: active.requestId,
       provider: extension.provider,
     })
-    await ensureAgentRuntimeReadyForProvider(extension.provider)
+    await this.deps.ensureAgentRuntimeReadyForProvider(extension.provider)
     mark('runtime-ready')
-    const secretValues = await getRuntimeManagedAgentSecretValuesForTurn(
+    const secretValues = await this.deps.getRuntimeManagedAgentSecretValuesForTurn(
       extension.provider,
       request.context.runtime.credentialSource,
     )
     mark('secrets-resolved')
     // External-process harnesses (codex, cursor) execute browser tools over the RPC
     // server; the in-process browser-harness service is unreachable from the worker.
-    const browserHarnessRpc = await ensureBrowserHarnessRpcStarted()
+    const browserHarnessRpc = await this.deps.ensureBrowserHarnessRpcStarted()
     mark('rpc-started')
     let radiusProductSkills: RadiusProductSkillRuntimeContext | undefined
     if (extension.rawAdapter === 'codex' || extension.rawAdapter === 'claude-code') {
@@ -1752,7 +1764,7 @@ export class ChatTurnService {
       ? String(request.context.identity.browserTabId)
       : currentBrowserTab.browserTabId
     const nativeTabId = decodeTabId(rawTabId)
-    const window = active.webContents ? BrowserWindow.fromWebContents(active.webContents) : null
+    const window = active.webContents ? this.deps.BrowserWindow.fromWebContents(active.webContents) : null
     return {
       ...getProjectSettingsEnvironment(sourceProjectPath),
       ...radiusAutomationEnvironment({
@@ -1852,7 +1864,7 @@ export class ChatTurnService {
     this.cancelPendingPermissions(active)
     hideBrowserHarnessCursorForLease(active.controlLease)
     cancelPermissionsForRequest(active.requestId)
-    abortActiveRuntimeRun(active)
+    abortActiveRuntimeRun(active, this.deps)
     this.appendServiceEvent(
       active,
       'system.notice',
@@ -2349,7 +2361,7 @@ export class ChatTurnService {
     if (active.webContents) return !active.webContents.isDestroyed()
     // Agent-initiated turns have no originating renderer. Their host is the
     // conversation's window, which still exists while any browser window does.
-    return BrowserWindow.getAllWindows().some((window) => !window.isDestroyed())
+    return this.deps.BrowserWindow.getAllWindows().some((window) => !window.isDestroyed())
   }
 
   /**
@@ -2820,7 +2832,7 @@ export class ChatTurnService {
       runId: active.runId,
       provider: active.source,
       modelId: active.modelId,
-      harnessLabel: getRuntimeManagedAgentExtensionForProvider(active.source)?.metadata?.label,
+      harnessLabel: this.deps.getRuntimeManagedAgentExtensionForProvider(active.source)?.metadata?.label,
       chatMode: active.request.context.runtime.chatMode === 'plan' ? 'plan' : 'agent',
       reasoningEffort: active.request.context.runtime.intelligenceLevel,
       speed: active.request.context.runtime.speed,

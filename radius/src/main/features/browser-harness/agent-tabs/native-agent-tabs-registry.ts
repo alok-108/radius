@@ -21,6 +21,11 @@ const observed = new WeakSet<WebContents>()
 // Its application ownership must survive until adoption or native destruction.
 const pendingHandoffs = new Set<number>()
 
+const defaultDeps = { app, webContents }
+
+/** The Electron registries this file observes. The app uses the defaults; a test passes its own. */
+export type NativeAgentTabsRegistryDeps = typeof defaultDeps
+
 function changed(): void {
   for (const id of pendingHandoffs) if (!nativeAgentTabOwnership.get(id)) pendingHandoffs.delete(id)
   revision++
@@ -28,7 +33,8 @@ function changed(): void {
 }
 nativeAgentTabOwnership.subscribe(changed)
 
-function observeContents(contents: WebContents): void {
+function observeContents(contents: WebContents, deps: NativeAgentTabsRegistryDeps): void {
+  const { webContents } = deps
   if (observed.has(contents)) return
   observed.add(contents)
   // The native event is emitted synchronously while the opener still exists.
@@ -41,7 +47,7 @@ function observeContents(contents: WebContents): void {
     nativeAgentTabOwnership.copyOwners(contents.id, childId)
     pendingHandoffs.add(childId)
     const child = webContents.fromId(childId)
-    if (child) observeContents(child)
+    if (child) observeContents(child, deps)
     for (const [window, service] of windows) {
       if (!window.isDestroyed() && window.hasBrowserTab(childId)) {
         pendingHandoffs.delete(childId)
@@ -60,11 +66,13 @@ function observeContents(contents: WebContents): void {
   // membership (below), not a WebContents lifetime, may prune ownership.
 }
 
-export function registerNativeAgentTabsWindow(window: NativeAgentWindow, service: NativeAgentTabsService): () => void {
+export function registerNativeAgentTabsWindow(window: NativeAgentWindow, service: NativeAgentTabsService,
+  deps: NativeAgentTabsRegistryDeps = defaultDeps): () => void {
+  const { app, webContents } = deps
   if (!installed) {
     installed = true
-    app.on('web-contents-created', (_event, contents) => observeContents(contents))
-    for (const contents of webContents.getAllWebContents()) observeContents(contents)
+    app.on('web-contents-created', (_event, contents) => observeContents(contents, deps))
+    for (const contents of webContents.getAllWebContents()) observeContents(contents, deps)
   }
   windows.set(window, service)
   const modelChanged = () => {

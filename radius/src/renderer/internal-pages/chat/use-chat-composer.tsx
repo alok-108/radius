@@ -6,9 +6,7 @@ import type { useChatPageDraft } from './use-chat-page-draft'
 import { focusPageEditor } from '../shared/page-editor-focus'
 import { COMPOSER_FOCUS_HINT } from './chat-composer-focus'
 import { connectPageFocus, pageFocus } from '../shared/page-focus'
-import {
-  ChatComposerCore, type ChatComposerController,
-} from '@renderer/features/chat/components/chat-surface'
+import { ChatComposerCore } from '@renderer/features/chat/components/chat-surface'
 import { AgentConnectBanner } from '@renderer/features/chat/components/agent-connect-banner'
 import { PlanProgressActivity } from '@renderer/features/chat/plan-progress/plan-progress-pill'
 import type { BrowserShellChatEditorHandle } from '@renderer/features/chat/host/types'
@@ -34,8 +32,7 @@ import type { ChatProject } from './use-chat-project'
 import type { ChatModelControls } from './use-chat-model-controls'
 import type { ChatSendGates } from './use-chat-send-gates'
 import type { ChatRecovery } from './use-chat-recovery'
-
-type PageComposerController = Omit<ChatComposerController, 'input'>
+import { startComposerDropdownController, type PageComposerController } from './start-composer-controller'
 
 const ChatPageComposer = React.memo(function ChatPageComposer({ controller, draft }: {
   controller: PageComposerController
@@ -44,19 +41,6 @@ const ChatPageComposer = React.memo(function ChatPageComposer({ controller, draf
   const input = React.useSyncExternalStore(draft.subscribe, draft.getSnapshot)
   return <ChatComposerCore controller={{ ...controller, input }} />
 })
-
-function startComposerDropdownController(controller: PageComposerController): PageComposerController {
-  return {
-    ...controller,
-    showBranchDropdown: false,
-    providers: controller.providers
-      ? { ...controller.providers, openDirection: 'down' as const }
-      : controller.providers,
-    models: controller.models
-      ? { ...controller.models, openDirection: 'up' as const }
-      : controller.models,
-  }
-}
 
 export function useChatComposer({
   focus, bridge, selection, submission, attachmentState, composerState, queue, history, project,

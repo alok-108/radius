@@ -41,7 +41,7 @@ export function browserTabIdFromPageAttachmentId(id: string): number | null {
   return Number.isFinite(tabId) ? tabId : null
 }
 
-function isPageAttachmentEligibleUrl(rawUrl: string | undefined | null): boolean {
+export function isPageAttachmentEligibleUrl(rawUrl: string | undefined | null): boolean {
   const url = rawUrl?.trim()
   return Boolean(url)
 }
@@ -90,7 +90,7 @@ function pageItemForSnapshot(
   }
 }
 
-function pageReferenceForSnapshot(displayedSource: StickyPageSnapshot): PageReferenceLike {
+export function pageReferenceForSnapshot(displayedSource: StickyPageSnapshot): PageReferenceLike {
   const subtitle = hostnameOrUrl(displayedSource.url)
   const label = displayedSource.title?.trim() || subtitle || 'Page'
   return {

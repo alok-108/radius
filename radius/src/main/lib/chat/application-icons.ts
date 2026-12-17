@@ -15,17 +15,26 @@ import { ApplicationIconCache } from '@shared/chat/application-icon-cache'
 import { loadNativeModule } from '../native/load-native-module'
 
 const execFileAsync = promisify(execFile)
-const iconCache = new ApplicationIconCache()
+
+const defaultDeps = {
+  platform: process.platform,
+  existsSync,
+  execFileAsync,
+  loadNativeModule,
+  getFileIcon: (...args: Parameters<typeof app.getFileIcon>) => app.getFileIcon(...args),
+  iconCache: new ApplicationIconCache(),
+}
+export type ChatApplicationIconDeps = typeof defaultDeps
 
 type NativeApplicationIconModule = {
   getApplicationIcon: (bundlePath: string) => Promise<Buffer | null>
 }
 
-function applicationBundlePath(value: string): string | null {
+function applicationBundlePath(value: string, deps: ChatApplicationIconDeps): string | null {
   const appSuffixIndex = value.toLowerCase().indexOf('.app')
   if (appSuffixIndex < 0) return null
   const bundlePath = value.slice(0, appSuffixIndex + 4)
-  return existsSync(bundlePath) ? bundlePath : null
+  return deps.existsSync(bundlePath) ? bundlePath : null
 }
 
 function directApplicationCandidates(name: string): string[] {
@@ -45,14 +54,17 @@ function spotlightLiteral(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
 
-async function findApplicationBundle(request: ChatApplicationIconRequest): Promise<string | null> {
+async function findApplicationBundle(
+  request: ChatApplicationIconRequest,
+  deps: ChatApplicationIconDeps,
+): Promise<string | null> {
   const { applicationId, applicationName } = normalizeApplicationIconRequest(request)
 
   for (const candidate of directApplicationCandidates(applicationName || applicationId || '')) {
-    const bundlePath = applicationBundlePath(candidate)
+    const bundlePath = applicationBundlePath(candidate, deps)
     if (bundlePath) return bundlePath
   }
-  if (process.platform !== 'darwin') return null
+  if (deps.platform !== 'darwin') return null
 
   const predicates: string[] = []
   if (applicationId) {
@@ -66,14 +78,14 @@ async function findApplicationBundle(request: ChatApplicationIconRequest): Promi
   if (predicates.length === 0) return null
 
   try {
-    const { stdout } = await execFileAsync('/usr/bin/mdfind', [
+    const { stdout } = await deps.execFileAsync('/usr/bin/mdfind', [
       `kMDItemContentType == "com.apple.application-bundle" && (${predicates.join(' || ')})`,
     ], {
       timeout: 1_500,
       maxBuffer: 256 * 1024,
     })
     for (const line of stdout.split('\n')) {
-      const bundlePath = applicationBundlePath(line.trim())
+      const bundlePath = applicationBundlePath(line.trim(), deps)
       if (bundlePath) return bundlePath
     }
   } catch {
@@ -82,17 +94,20 @@ async function findApplicationBundle(request: ChatApplicationIconRequest): Promi
   return null
 }
 
-async function resolveApplicationIcon(request: ChatApplicationIconRequest): Promise<string | null> {
+async function resolveApplicationIcon(
+  request: ChatApplicationIconRequest,
+  deps: ChatApplicationIconDeps,
+): Promise<string | null> {
   const { applicationId, applicationName } = normalizeApplicationIconRequest(request)
   if (!applicationId && !applicationName) return null
 
-  const bundlePath = await findApplicationBundle({ applicationId, applicationName })
+  const bundlePath = await findApplicationBundle({ applicationId, applicationName }, deps)
   if (!bundlePath) return null
   try {
-    if (process.platform === 'darwin') {
+    if (deps.platform === 'darwin') {
       // Electron's macOS getFileIcon groups by content type, so every .app
       // gets the same generic artwork. Use NSWorkspace.iconForFile instead.
-      const native = loadNativeModule<NativeApplicationIconModule>(
+      const native = deps.loadNativeModule<NativeApplicationIconModule>(
         'macos-application-icon', 'application_icon_bridge.node',
       )
       const png = await native?.getApplicationIcon(bundlePath)
@@ -100,20 +115,20 @@ async function resolveApplicationIcon(request: ChatApplicationIconRequest): Prom
         ? `data:image/png;base64,${png.toString('base64')}`
         : null
     }
-    const icon = await app.getFileIcon(bundlePath, { size: 'small' })
+    const icon = await deps.getFileIcon(bundlePath, { size: 'small' })
     return icon.isEmpty() ? null : icon.toDataURL()
   } catch {
     return null
   }
 }
 
-export function registerChatApplicationIconHandlers(): void {
+export function registerChatApplicationIconHandlers(deps: ChatApplicationIconDeps = defaultDeps): void {
   ipcMain.handle(
     CHAT_RESOLVE_APPLICATION_ICON_CHANNEL,
     (_event, request: ChatApplicationIconRequest) => {
       const normalized = normalizeApplicationIconRequest(request)
       if (!normalized.applicationId && !normalized.applicationName) return Promise.resolve(null)
-      return iconCache.resolve(applicationIconRequestKey(normalized), () => resolveApplicationIcon(normalized))
+      return deps.iconCache.resolve(applicationIconRequestKey(normalized), () => resolveApplicationIcon(normalized, deps))
     },
   )
 }

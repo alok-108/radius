@@ -8,6 +8,7 @@ import {
   type BrowserTabSessionWindow,
   type IpcMainInvokeEvent,
   type Session,
+  type WebContents,
 } from 'electron'
 
 import {
@@ -99,13 +100,16 @@ type NativeBrowserWindow = BrowserWindow & {
 const windowGroupKeyMap = new Map<number, Map<string, number>>()
 const registeredWindows = new WeakSet<BrowserWindow>()
 
-function getWindow(event: IpcMainInvokeEvent): NativeBrowserWindow {
-  const window = BrowserWindow.fromWebContents(event.sender) as NativeBrowserWindow | null
-  if (!window || window.isDestroyed()) {
-    throw new Error('No browser window is available for this request.')
-  }
-  return window
+const defaultDeps = {
+  getAllWindows: (): BrowserWindow[] => BrowserWindow.getAllWindows(),
+  onWindowCreated: (listener: (window: BrowserWindow) => void): void => {
+    app.on('browser-window-created', (_event, window) => listener(window))
+  },
+  windowFromWebContents: (sender: WebContents): BrowserWindow | null => BrowserWindow.fromWebContents(sender),
 }
+
+/** What the handlers reach in Electron outside this file. The app uses the defaults; a test passes its own. */
+export type NativeBrowserTabsDeps = typeof defaultDeps
 
 function serializeTab(tab: BrowserTab): NativeBrowserTabSnapshot {
   return {
@@ -437,11 +441,19 @@ function updateGroup(window: NativeBrowserWindow, request: NativeBrowserUpdateGr
   return group ? serializeGroup(group) : null
 }
 
-export function registerNativeBrowserTabsHandlers(): void {
-  for (const window of BrowserWindow.getAllWindows()) {
+export function registerNativeBrowserTabsHandlers(deps: NativeBrowserTabsDeps = defaultDeps): void {
+  function getWindow(event: IpcMainInvokeEvent): NativeBrowserWindow {
+    const window = deps.windowFromWebContents(event.sender) as NativeBrowserWindow | null
+    if (!window || window.isDestroyed()) {
+      throw new Error('No browser window is available for this request.')
+    }
+    return window
+  }
+
+  for (const window of deps.getAllWindows()) {
     registerWindowListeners(window)
   }
-  app.on('browser-window-created', (_event, window) => registerWindowListeners(window))
+  deps.onWindowCreated(registerWindowListeners)
 
   ipcMain.handle(NATIVE_BROWSER_TABS_GET_SNAPSHOT_CHANNEL, (event) => getSnapshot(getWindow(event)))
   ipcMain.handle(NATIVE_BROWSER_TABS_SET_ACTIVE_CHANNEL, (event, request: NativeBrowserTabMutation) => {

@@ -24,6 +24,11 @@ export function describeSettingsError(error: unknown): string {
   return `${name}: ${redacted}`
 }
 
+const defaultCollaborators = { buildNativeSettingsSnapshot, getBrowserShellUpdateState }
+
+/** What the presenter calls outside this file. The app uses the defaults; a test passes its own. */
+export type MacNativeSettingsPresenterCollaborators = typeof defaultCollaborators
+
 export class MacNativeSettingsPresenter implements SettingsWindowPresenter {
   private latestOptions: SettingsWindowShowOptions | undefined
   private snapshotGeneration = 0
@@ -39,6 +44,7 @@ export class MacNativeSettingsPresenter implements SettingsWindowPresenter {
       onAction?: (action: NativeSettingsAction) => NativeSettingsActionReply | void
       onClose?: () => void
     },
+    private readonly collaborators: MacNativeSettingsPresenterCollaborators = defaultCollaborators,
   ) {}
 
   show(options?: SettingsWindowShowOptions): null {
@@ -168,6 +174,7 @@ export class MacNativeSettingsPresenter implements SettingsWindowPresenter {
     options?: SettingsWindowShowOptions,
     buildOptions?: { harnessAuthMode?: 'cached' | 'refresh' },
   ): Promise<NativeSettingsSnapshot> {
+    const { buildNativeSettingsSnapshot, getBrowserShellUpdateState } = this.collaborators
     const snapshot = await buildNativeSettingsSnapshot(options, buildOptions)
     // Auth probes may finish after an update check/download. Never publish
     // the stale updater state captured when that full snapshot started.

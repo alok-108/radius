@@ -31,7 +31,15 @@ function normalizeDecision(decision: string): PasswordSavePromptDecision {
   return 'dismiss'
 }
 
-export function getNativePasswordSavePromptBridge(): NativePasswordSavePromptBridge {
+const defaultDeps = { loadNativeModule }
+
+/** What the bridge calls outside this file. The app uses the defaults; a test passes its own. */
+export type NativePasswordSavePromptBridgeDeps = typeof defaultDeps
+
+export function getNativePasswordSavePromptBridge(
+  deps: NativePasswordSavePromptBridgeDeps = defaultDeps,
+): NativePasswordSavePromptBridge {
+  const { loadNativeModule } = deps
   const module = loadNativeModule<NativePasswordSavePromptModule>(
     'macos-password-save-prompt',
     'password_save_prompt_bridge.node',

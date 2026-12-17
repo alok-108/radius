@@ -27,7 +27,14 @@ function project(input: Record<string, unknown>): Record<string, number | boolea
   return result
 }
 
-export function reportSpaceWindowAnomaly(kind: SpaceWindowAnomaly, details: Record<string, unknown>): void {
+const defaultDeps = { withSentryMain }
+export type SpaceWindowAnomalyDeps = typeof defaultDeps
+
+export function reportSpaceWindowAnomaly(
+  kind: SpaceWindowAnomaly,
+  details: Record<string, unknown>,
+  deps: SpaceWindowAnomalyDeps = defaultDeps,
+): void {
   const seen = (counts.get(kind) ?? 0) + 1
   counts.set(kind, seen)
   if (seen > MAX_LOGS_PER_KIND) return
@@ -37,7 +44,7 @@ export function reportSpaceWindowAnomaly(kind: SpaceWindowAnomaly, details: Reco
   error.name = 'SpaceWindowAnomaly'
   try {
     const data = { ...project(details), occurrence: seen }
-    withSentryMain(Sentry => {
+    deps.withSentryMain(Sentry => {
       Sentry.logger.warn(`radius.space.${kind}`, data)
       Sentry.addBreadcrumb({ category: 'space-window', message: kind, level: 'warning', data })
       if (seen > MAX_ISSUES_PER_KIND) return
@@ -69,6 +76,7 @@ const METHOD = /^[A-Za-z][A-Za-z:]{0,39}$/
 export function reportBackingOrderRefused(
   ids: { windowId: number; hostWindowId?: number },
   refusal: BackingOrderRefusal,
+  deps: SpaceWindowAnomalyDeps = defaultDeps,
 ): void {
   const kind: SpaceWindowAnomaly = 'backing-order-refused'
   const seen = (counts.get(kind) ?? 0) + 1
@@ -81,7 +89,7 @@ export function reportBackingOrderRefused(
         .slice(0, MAX_FRAMES).map(frame => frame.slice(0, MAX_FRAME_CHARS))
       : []
     const data = { ...project({ ...ids, suppressedCount: refusal.suppressedCount }), method, occurrence: seen }
-    withSentryMain(Sentry => {
+    deps.withSentryMain(Sentry => {
       Sentry.logger.warn(`radius.space.${kind}`, data)
       Sentry.addBreadcrumb({ category: 'space-window', message: kind, level: 'warning', data })
       if (seen > MAX_ISSUES_PER_KIND) return

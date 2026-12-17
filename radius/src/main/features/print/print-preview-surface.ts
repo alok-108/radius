@@ -190,7 +190,13 @@ const PRINT_PREVIEW_APP_REMOVAL_WATCHER_SCRIPT = `(() => {
   return window[key];
 })()`
 
-export function registerPrintPreviewSurfaceHandlers(): void {
+const defaultDeps = { BrowserSurfacePopupHost, BrowserWindow }
+
+/** What the handlers call outside this file. The app uses the defaults; a test passes its own. */
+export type PrintPreviewSurfaceDeps = typeof defaultDeps
+
+export function registerPrintPreviewSurfaceHandlers(deps: PrintPreviewSurfaceDeps = defaultDeps): void {
+  const { BrowserSurfacePopupHost, BrowserWindow } = deps
   const hostedPreviewWebContentsIds = new Set<number>()
   const popupHost = new BrowserSurfacePopupHost<
     PrintPreviewSurfaceMetadata,

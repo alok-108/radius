@@ -31,12 +31,23 @@ import { browserShellWindowForWindow } from '../browser-shell-windows'
 
 const DEFAULT_TIMEOUT_MS = 20_000
 
+const defaultDeps = {
+  BrowserWindow,
+  browserShellWindowForWindow,
+  requestFromOwningWindow,
+  setRendererTransport,
+}
+
+/** The windows a read can be offered to, and where the bridge hands requests on. The app uses the defaults; a test passes its own. */
+export type ContentFetchIpcBridgeDeps = typeof defaultDeps
+
 function responseChannel(requestId: string): string {
   return `${CONTENT_FETCH_EXTRACT_CHANNEL}:reply:${requestId}`
 }
 
 /** Live shell renderers, focused window first, each listed once. */
-function shellRendererWebContents(): WebContents[] {
+function shellRendererWebContents(deps: ContentFetchIpcBridgeDeps): WebContents[] {
+  const { BrowserWindow, browserShellWindowForWindow } = deps
   const focused = BrowserWindow.getFocusedWindow()
   const shells: WebContents[] = []
   for (const candidate of [focused, ...BrowserWindow.getAllWindows()]) {
@@ -98,12 +109,13 @@ function sendExtractRequest(wc: WebContents, request: ExtractRequest): Promise<E
 
 let installed = false
 
-export function installContentFetchIpcBridge(): () => void {
+export function installContentFetchIpcBridge(deps: ContentFetchIpcBridgeDeps = defaultDeps): () => void {
+  const { requestFromOwningWindow, setRendererTransport } = deps
   if (installed) return () => undefined
   installed = true
 
   setRendererTransport((request: ExtractRequest): Promise<ExtractResponse> => (
-    requestFromOwningWindow(shellRendererWebContents(), request, sendExtractRequest)
+    requestFromOwningWindow(shellRendererWebContents(deps), request, sendExtractRequest)
   ))
 
   // Drain renderer prefetch hints into the prefetcher queue. Each hint

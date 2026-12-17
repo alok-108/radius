@@ -4,10 +4,17 @@ import type { WebContents } from 'electron'
 
 const documents = new WeakMap<WebContents, { generation: string; settled: boolean; promise: Promise<void> }>()
 
+const defaultDeps = { withSentryMain, setTimeout, clearTimeout }
+
+/** Monitoring and the clock. The app uses the defaults; a test passes its own. */
+export type ChatCreationPresentationDeps = typeof defaultDeps
+
 /** Hold the outgoing shell before changing geometry, not after exposing a cold
  * viewport. The generation comes from the creation snapshot: boot removes it
  * from history, so getURL() alone cannot identify a pending birth document. */
-export function prepareChatCreationDocument(contents: WebContents, seed: ChatCreationSeed | null): Promise<void> | null {
+export function prepareChatCreationDocument(contents: WebContents, seed: ChatCreationSeed | null,
+  deps: ChatCreationPresentationDeps = defaultDeps): Promise<void> | null {
+  const { withSentryMain, setTimeout, clearTimeout } = deps
   const existing = documents.get(contents)
   if (contents.isDestroyed()) return null
   if (existing && (!seed || existing.generation === seed.generation)) return existing.settled ? null : existing.promise

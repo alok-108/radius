@@ -26,11 +26,18 @@ import {
 } from './terminal-session.ts'
 import { TerminalViewOwners } from './terminal-view-owners.ts'
 
+const defaultDeps = {
+  createSession: (request: BrowserShellTerminalStartRequest, projectPath: string) => new BrowserShellTerminalSession(request, projectPath),
+}
+export type BrowserShellTerminalServiceDeps = typeof defaultDeps
+
 export class BrowserShellTerminalService {
   private readonly sessionsById = new Map<string, BrowserShellTerminalSession>()
   private readonly sessionIdByKey = new Map<string, string>()
   private readonly viewOwners = new TerminalViewOwners()
   private readonly pausedViews = new Map<string, Set<string>>()
+
+  constructor(private readonly deps: BrowserShellTerminalServiceDeps = defaultDeps) {}
 
   start(request: BrowserShellTerminalStartRequest): BrowserShellTerminalStartResponse {
     try {
@@ -61,7 +68,7 @@ export class BrowserShellTerminalService {
         this.viewOwners.clear(snapshot.id)
       }
 
-      const session = new BrowserShellTerminalSession({ ...request, terminalInstanceId }, projectPath)
+      const session = this.deps.createSession({ ...request, terminalInstanceId }, projectPath)
       const snapshot = session.start()
       this.sessionsById.set(snapshot.id, session)
       this.viewOwners.attach(snapshot.id, request.ownerId)

@@ -3,8 +3,17 @@ import type { BrowserImportRunInput } from '@shared/profiles/contracts'
 import { duringNativeModal } from '@main/lib/observability/native-modal-interval'
 import { findMatchingBrowserImport } from './browser-import-orchestrator'
 
+const defaultDeps = { dialog, findMatchingBrowserImport }
+
+/** What the choice reads and shows outside this file. The app uses the defaults; a test passes its own. */
+export type BrowserImportRecoveryDeps = typeof defaultDeps
+
 /** Reusing an operation is an explicit user choice, not an automatic merge. */
-export async function chooseBrowserImportRecovery(input: BrowserImportRunInput): Promise<{ operationId?: string } | null> {
+export async function chooseBrowserImportRecovery(
+  input: BrowserImportRunInput,
+  deps: BrowserImportRecoveryDeps = defaultDeps,
+): Promise<{ operationId?: string } | null> {
+  const { dialog, findMatchingBrowserImport } = deps
   const previous = findMatchingBrowserImport(input)
   if (!previous) return {}
   if (!previous.matchesPlan) {

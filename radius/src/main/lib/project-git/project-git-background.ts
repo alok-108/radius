@@ -96,8 +96,13 @@ onProjectGitChangeVersion(({ projectPath }) => {
   }
 })
 
+const defaultDeps = { utilityProcess, bundleDirectory: () => __dirname }
+/** What the background runner calls outside this file. The app uses the defaults; a test passes its own. */
+export type ProjectGitBackgroundDeps = typeof defaultDeps
+
 export function enumerateBranchDiffInBackground(
   request: ProjectGitBranchDiffEnumerateRequest,
+  deps: ProjectGitBackgroundDeps = defaultDeps,
 ): Promise<ProjectGitBranchDiffEnumerateResponse> {
   const normalized = normalizeEnumerateRequest(request)
   const changeVersion = getProjectGitChangeVersion(normalized.projectPath)
@@ -108,6 +113,7 @@ export function enumerateBranchDiffInBackground(
   }
 
   return runProjectGitWorker<ProjectGitBranchDiffEnumerateResponse>({
+    deps,
     payload: {
       id: normalized.requestId,
       kind: 'enumerate',
@@ -133,12 +139,14 @@ export function enumerateBranchDiffInBackground(
 
 export function summarizeBranchDiffPathsInBackground(
   request: ProjectGitBranchDiffPathSummaryRequest,
+  deps: ProjectGitBackgroundDeps = defaultDeps,
 ): Promise<ProjectGitBranchDiffPathSummaryResponse> {
   const normalized = normalizePathSummaryRequest(request)
   const cached = findCachedEnumerateForSummary(normalized)
   if (cached) return Promise.resolve(summarizeCachedResponse(cached, normalized.paths))
 
   return runProjectGitWorker<ProjectGitBranchDiffPathSummaryResponse>({
+    deps,
     payload: {
       id: `project-git-path-summary-${nextGeneratedRequestId++}`,
       kind: 'path-summary',
@@ -191,6 +199,7 @@ export function cancelBranchDiffInBackground(rawRequestId: string): ProjectGitBr
 }
 
 function runProjectGitWorker<T extends BackgroundResponse>({
+  deps,
   payload,
   key,
   requestId,
@@ -198,6 +207,7 @@ function runProjectGitWorker<T extends BackgroundResponse>({
   unavailableResponse,
   timeoutResponse,
 }: {
+  deps: ProjectGitBackgroundDeps
   payload: ProjectGitWorkerRequest
   key: string
   requestId: string | null
@@ -205,6 +215,7 @@ function runProjectGitWorker<T extends BackgroundResponse>({
   unavailableResponse: (error: string) => T
   timeoutResponse: () => T
 }): Promise<T> {
+  const { utilityProcess, bundleDirectory } = deps
   const existing = inFlightByKey.get(key) as InFlightEntry<T> | undefined
   if (existing) {
     if (requestId) {
@@ -216,7 +227,7 @@ function runProjectGitWorker<T extends BackgroundResponse>({
 
   let worker: ReturnType<typeof utilityProcess.fork>
   try {
-    worker = utilityProcess.fork(projectGitWorkerEntryPath(), [encodeWorkerPayload(payload)], {
+    worker = utilityProcess.fork(projectGitWorkerEntryPath(bundleDirectory()), [encodeWorkerPayload(payload)], {
       serviceName: 'project-git-diff',
     })
   } catch (error) {
@@ -297,10 +308,10 @@ function runProjectGitWorker<T extends BackgroundResponse>({
   return promise
 }
 
-function projectGitWorkerEntryPath(): string {
+function projectGitWorkerEntryPath(bundleDirectory: string): string {
   const candidates = [
-    path.join(__dirname, 'project-git-worker.js'),
-    path.join(__dirname, '..', 'project-git-worker.js'),
+    path.join(bundleDirectory, 'project-git-worker.js'),
+    path.join(bundleDirectory, '..', 'project-git-worker.js'),
   ]
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate
