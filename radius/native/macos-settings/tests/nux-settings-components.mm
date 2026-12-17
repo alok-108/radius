@@ -2232,7 +2232,7 @@ int main(int argc, char** argv) { @autoreleasepool {
   setvbuf(stdout, nullptr, _IOLBF, 0);
   NSString* suite = argc > 1 ? [NSString stringWithUTF8String:argv[1]] : @"all";
   Require(argc <= 2 && [@[ @"all", @"shared", @"unboxing", @"intro", @"auth", @"appearance", @"password", @"finishing", @"import", @"result" ] containsObject:suite],
-    @"Usage: test-native-nux-settings.sh [all|shared|unboxing|intro|auth|appearance|password|finishing|import|result]");
+    @"Usage: nux-settings-components [all|shared|unboxing|intro|auth|appearance|password|finishing|import|result]");
   BOOL (^run)(NSString*) = ^BOOL(NSString* name) { return [suite isEqual:@"all"] || [suite isEqual:name]; };
   [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
   // Exercise direct links-page entry before the tutorial/test bootstrap can

@@ -52,7 +52,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "typecheck:tabs-context": "node scripts/typecheck-tabs-context.mjs",
     "typecheck:browser-shell-contract": "node scripts/typecheck-browser-shell-contract.mjs",
-    "lint:eslint": "eslint \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,cjs}\" \"test/packaging/*.mjs\" --max-warnings=0",
+    "lint:eslint": "eslint \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,cjs}\" \"test/packaging/*.mjs\" --max-warnings=0 && cd .. && eslint --config radius/eslint.config.mjs \"packages/browser-runtime/src/*.ts\" --max-warnings=0",
     "lint:native": "node ./scripts/lint-native-sources.mjs --changed && pnpm build:native:addons",
     "lint:native:all": "node ./scripts/lint-native-sources.mjs --all",
     "lint:native:fix": "node ./scripts/lint-native-sources.mjs --changed --fix",

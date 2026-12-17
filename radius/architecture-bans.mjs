@@ -11,7 +11,10 @@
 //
 //   id       short kebab-case name of the rule; it must be unique
 //   files    globs relative to radius/ that the rule covers
-//            (optional `ignores`: globs to leave out)
+//            (optional `ignores`: globs to leave out). A glob that starts
+//            with packages/ is relative to the repository root instead:
+//            `pnpm lint:eslint` lints those packages in a second run from
+//            the root, because ESLint skips files outside radius/.
 //   message  what the reader should do instead, and why; ESLint shows it
 //   syntax   an esquery selector for the forbidden code
 //            (https://eslint.org/docs/latest/extend/selectors), OR
@@ -282,6 +285,16 @@ export default [
       code: 'export const move = (ipcRenderer) => ipcRenderer.invoke(NATIVE_BROWSER_TABS_MOVE_CHANNEL)\n',
     },
   },
+  {
+    id: 'download-warning-presenter-no-side-effects',
+    files: ['src/main/features/downloads/downloads.ts'],
+    syntax: "FunctionDeclaration[id.name='presentDownloadWarning'] Identifier[name=/^(markWarningDecision|downloadService)$/]",
+    message: 'presentDownloadWarning only shows the dialog and returns the choice; the dialog playground calls it for previews. Record the decision (downloadService.markWarningDecision) in the caller.',
+    example: {
+      file: 'src/main/features/downloads/downloads.ts',
+      code: "export async function presentDownloadWarning(window, request) {\n  downloadService.markWarningDecision(request.downloadId, 'keep')\n}\n",
+    },
+  },
 
   // Renderer: startup and observability.
   {
@@ -292,6 +305,18 @@ export default [
     example: {
       file: 'src/renderer/browser-runtime/window-session.ts',
       code: "import { tabManager } from '@renderer/features/tabs/runtime/tab-manager'\nexport default tabManager\n",
+    },
+  },
+  {
+    // window-session-closed-import-graph trusts @inspector/browser-runtime/client,
+    // so the package core it reaches must stay closed too.
+    id: 'browser-runtime-core-closed-graph',
+    files: ['packages/browser-runtime/src/{index,client,contracts,session,capabilities}.ts'],
+    syntax: ":matches(ImportDeclaration[importKind!='type'], ExportNamedDeclaration[source][exportKind!='type'], ExportAllDeclaration[exportKind!='type'], ImportExpression)[source.value!=/^\\.\\/(index|client|contracts|session|capabilities)(\\.ts)?$/]",
+    message: 'The browser-runtime core is dependency-free and part of the window session\'s pre-UI import graph: at run time it may import only its sibling core files (index, client, contracts, session, capabilities). Electron and React belong in ./electron-driver and ./react. Use `import type` for types.',
+    example: {
+      file: 'packages/browser-runtime/src/client.ts',
+      code: "import { useSyncExternalStore } from 'react'\nexport default useSyncExternalStore\n",
     },
   },
   {

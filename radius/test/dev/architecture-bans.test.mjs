@@ -9,10 +9,17 @@ import { architectureBans, specifierMatcher } from '../../scripts/eslint/archite
 import bans from '../../architecture-bans.mjs'
 
 const radiusRoot = path.resolve(import.meta.dirname, '../..')
+const repositoryRoot = path.dirname(radiusRoot)
 const eslint = new ESLint({ cwd: radiusRoot })
+// ESLint skips files outside its working directory, so `pnpm lint:eslint`
+// lints packages/ from the repository root with the same config, and ban
+// globs that start with packages/ are relative to that root.
+const packagesEslint = new ESLint({ cwd: repositoryRoot, overrideConfigFile: path.join(radiusRoot, 'eslint.config.mjs') })
+const isPackageFile = file => file.startsWith('packages/')
+const absolutePath = file => path.join(isPackageFile(file) ? repositoryRoot : radiusRoot, file)
 
 async function rulesReportedFor(file, code) {
-  const [result] = await eslint.lintText(code, { filePath: path.join(radiusRoot, file) })
+  const [result] = await (isPackageFile(file) ? packagesEslint : eslint).lintText(code, { filePath: absolutePath(file) })
   return result.messages.map(message => message.ruleId)
 }
 
@@ -31,7 +38,7 @@ test('every architecture ban reports the example it was written for', async () =
   const silent = []
   for (const ban of bans) {
     assert.ok(ban.example?.file && ban.example?.code, `${ban.id} needs an example: { file, code }`)
-    assert.ok(existsSync(path.join(radiusRoot, ban.example.file)), `${ban.id}: ${ban.example.file} does not exist`)
+    assert.ok(existsSync(absolutePath(ban.example.file)), `${ban.id}: ${ban.example.file} does not exist`)
     const reported = await rulesReportedFor(ban.example.file, ban.example.code)
     if (!reported.includes(`radius-bans/${ban.id}`)) silent.push(ban.id)
   }
@@ -58,6 +65,21 @@ test('a ban applies only to its files', async () => {
   const code = "import { app } from 'electron'\nexport default app\n"
   assert.ok((await rulesReportedFor(ban.example.file, code)).includes(`radius-bans/${ban.id}`))
   assert.ok(!(await rulesReportedFor('src/main/lib/cursor/user-config.ts', code)).includes(`radius-bans/${ban.id}`))
+})
+
+test('the browser-runtime core may import only its sibling core files at run time', async () => {
+  const rule = 'radius-bans/browser-runtime-core-closed-graph'
+  const reports = async (file, code) => (await rulesReportedFor(file, code)).includes(rule)
+  for (const file of ['index', 'client', 'contracts', 'session', 'capabilities'].map(name => `packages/browser-runtime/src/${name}.ts`)) {
+    assert.ok(await reports(file, "import { app } from 'electron'\nexport default app\n"), `${file}: electron`)
+    assert.ok(await reports(file, "export * from './electron-driver'\n"), `${file}: ./electron-driver`)
+    assert.ok(await reports(file, "export { useWindowSession } from './react'\n"), `${file}: ./react`)
+    assert.ok(await reports(file, "export const load = () => import('@renderer/features/tabs/runtime/tab-manager')\n"), `${file}: dynamic import`)
+    assert.ok(!(await reports(file, "import { WindowCapabilities } from './capabilities'\nexport * from './contracts'\nexport default WindowCapabilities\n")), `${file}: sibling`)
+    assert.ok(!(await reports(file, "import type { ReactNode } from 'react'\nexport type Node = ReactNode\n")), `${file}: import type`)
+  }
+  // The React and Electron adapters are the package's only doors out.
+  assert.ok(!(await reports('packages/browser-runtime/src/react.ts', "import { useSyncExternalStore } from 'react'\nexport default useSyncExternalStore\n")))
 })
 
 test('an import pattern matches a specifier exactly, by prefix or by suffix', () => {
