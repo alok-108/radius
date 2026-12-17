@@ -8,14 +8,23 @@ import { getSettingsPreferencesPayload } from './settings-preferences-payload'
 import { writeRadiusChatPermissions, writeRadiusDeclaredChatDefaults } from './radius-settings-toml'
 import { refreshSettingsPreferences } from './settings-runtime'
 
+/**
+ * Calls `get()` at call time, not now. This module builds its instance while it
+ * loads, and reading an import that early throws if an import cycle ever runs
+ * through here. Reading it at call time works whatever the load order.
+ */
+function late<F extends (...args: never[]) => unknown>(get: () => F): F {
+  return ((...args: Parameters<F>) => get()(...args)) as F
+}
+
 const defaultDeps = {
   getAllWindows: () => BrowserWindow.getAllWindows(),
-  getNativeSettingsPreferences,
-  getSettingsPreferencesPayload,
-  refreshSettingsPreferences,
-  updateNativeSettingsPreferences,
-  writeRadiusChatPermissions,
-  writeRadiusDeclaredChatDefaults,
+  getNativeSettingsPreferences: late(() => getNativeSettingsPreferences),
+  getSettingsPreferencesPayload: late(() => getSettingsPreferencesPayload),
+  refreshSettingsPreferences: late(() => refreshSettingsPreferences),
+  updateNativeSettingsPreferences: late(() => updateNativeSettingsPreferences),
+  writeRadiusChatPermissions: late(() => writeRadiusChatPermissions),
+  writeRadiusDeclaredChatDefaults: late(() => writeRadiusDeclaredChatDefaults),
 }
 
 /** What these actions call outside this file. The app uses the defaults; a test passes its own. */
