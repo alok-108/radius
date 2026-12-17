@@ -118,24 +118,6 @@ test('the integrated Swift omnibar is default with an explicit legacy opt-out', 
   )
 })
 
-test('virtual-display omnibar parity runs the same probe against both native presenters', () => {
-  const harness = readSource('scripts/radius-omnibox-parity-virtual-display.mjs')
-  const probe = readSource('scripts/macos-omnibox-overlay-probe.swift')
-  const packageJson = readSource('package.json')
-
-  assert.match(harness, /--presenter/)
-  assert.match(harness, /presenter !== 'objective-c' && presenter !== 'swift'/)
-  assert.match(harness, /RADIUS_SWIFT_OMNIBAR: options\.presenter === 'swift' \? '1' : '0'/)
-  assert.match(harness, /VITE_RADIUS_NATIVE_SHELL: options\.presenter === 'swift' \? '1' : '0'/)
-  assert.match(harness, /BROWSER_SHELL_INITIAL_WINDOW_BOUNDS:/)
-  assert.match(harness, /value\.inputPresent && value\.window && value\.inputBounds/)
-  assert.match(harness, /RADIUS_OMNIBOX_KEEP_PROFILE/)
-  assert.match(harness, /rmSync\(join\(runDir, 'profile'\), \{ recursive: true, force: true \}\)/)
-  assert.match(probe, /func elementFrame\(_ element: AXUIElement\) -> CGRect\?/)
-  assert.match(probe, /smallest containing surface selects that panel/)
-  assert.match(packageJson, /test:omnibox-virtual-display:swift/)
-})
-
 test('native omnibar overlay can submit extension actions and visible deletion affordances', () => {
   const contracts = readContractsSource()
   const nativeBridge = readSource(

@@ -3,9 +3,7 @@ import test from 'node:test'
 import { serializeAsyncQuestionReplies } from '../../src/shared/chat/async-question-replies.ts'
 import { steerServiceFixture } from './steer-service-fixture'
 import { projectChatTurnForViewport } from '../../src/main/lib/chat/chat-turn-viewport-projection.ts'
-import * as canonicalModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
-
-const canonical = (canonicalModule as typeof canonicalModule & { default?: typeof canonicalModule }).default ?? canonicalModule
+import { createCanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 
 function fixture() {
   let accept: (result: string | null) => void = () => {}
@@ -30,7 +28,7 @@ for (const [name, message, steeringSource] of [
     assert.equal(f.notices.length, 1)
     assert.equal(f.notices[0].message, 'Steered conversation')
     assert.equal((f.notices[0].details as Record<string, unknown>).steeringSource, steeringSource)
-    const event = canonical.createCanonicalRadiusAgentEvent({
+    const event = createCanonicalRadiusAgentEvent({
       conversationId: 'chat', turnId: 'turn', runId: 'run', source: 'codex-bridge', seq: 1,
       kind: 'system.notice', payload: f.notices[0], createdAt: 1,
     })

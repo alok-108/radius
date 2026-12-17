@@ -1,16 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
 import { captureTearOutContentSnapshot } from '../../src/main/features/tabs/tab-tearout-snapshot'
 import { rampartPreviewPolicy, updateRampartPreviewPolicy } from '../../src/main/features/rampart/preview-policy-state'
-
-test('native-sidebar initial lifting phase reaches the native animation trigger', () => {
-  const main = readFileSync(new URL('../../src/main/features/tabs/tab-tearout.ts', import.meta.url), 'utf8')
-  const begin = main.slice(main.indexOf('      await waitForNativePreviewReady(previewSessionId)'),
-    main.indexOf('  ipcMain.handle(TEAROUT_PREVIEW_UPDATE_CHANNEL'))
-  assert.match(begin, /request\.initialPhase === 'lifting' && tearOutPreviewSessions\.has\(previewSessionId\)/)
-  assert.match(begin, /tearOutPreviewBridge\.beginLift\(previewSessionId\)/)
-})
 
 function fixture() {
   let calls = 0

@@ -52,3 +52,12 @@ test('main can push to pages and pages can send to main', () => {
   assert.deepEqual(seen, [['page', { id: 1 }], ['main', 'hello']])
   assert.deepEqual(standIn.sent, [{ channel: 'thing:changed', args: [{ id: 1 }] }])
 })
+
+test('sendSync returns what the main listener stored in event.returnValue', () => {
+  standIn.resetElectron()
+  standIn.ipcMain.on('sync:add', (event: { returnValue?: unknown }, a: number, b: number) => {
+    event.returnValue = { sum: a + b }
+  })
+  assert.deepEqual(standIn.ipcRenderer.sendSync('sync:add', 2, 3), { sum: 5 })
+  assert.equal(standIn.ipcRenderer.sendSync('sync:nobody-listens'), undefined)
+})

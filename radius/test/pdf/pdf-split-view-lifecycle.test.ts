@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import ts from 'typescript'
-import * as policy from '../../src/main/features/pdf/pdf-split-view-policy'
+import '../helpers/electron.ts'
+import type * as PdfSplitView from '../../src/main/features/pdf/pdf-split-view.ts'
 
 const disposed = () => new Error('Render frame was disposed before WebFrameMain could be accessed')
 const viewerUrl = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html'
@@ -11,39 +10,39 @@ const slots = [{ root: { kind: 'split' as const, children: [
   { kind: 'leaf' as const, tabId: 2 }, { kind: 'leaf' as const, tabId: 3 },
 ] } }]
 
-function harness(page: EventEmitter & { id: number }) {
+// The module keeps its split state for the life of the process, so each test
+// loads its own copy and runs it against its own page and microtask queue.
+let copies = 0
+async function harness(page: EventEmitter & { id: number }) {
   const app = new EventEmitter()
   const pending: (() => void)[] = []
-  const source = readFileSync(new URL('../../src/main/features/pdf/pdf-split-view.ts', import.meta.url), 'utf8')
-  const executable = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const module = { exports: {} as typeof import('../../src/main/features/pdf/pdf-split-view') }
-  new Function('require', 'module', 'exports', 'queueMicrotask', executable)(
-    (id: string) => id === 'electron' ? {
-      app, webContents: { fromId: (id: number) => id === page.id ? page : null, getAllWebContents: () => [page] },
-    } : policy,
-    module, module.exports, (callback: () => void) => pending.push(callback),
-  )
+  const deps = {
+    app, webContents: { fromId: (id: number) => id === page.id ? page : null, getAllWebContents: () => [page] },
+    queueMicrotask: (callback: () => void) => pending.push(callback),
+  } as unknown as PdfSplitView.PdfSplitViewDeps
+  const module: typeof PdfSplitView = await import(`../../src/main/features/pdf/pdf-split-view.ts?copy=${++copies}`)
   return {
-    api: module.exports,
+    api: {
+      initializePdfSplitView: (fit: boolean) => module.initializePdfSplitView(fit, deps),
+      syncPdfSplitView: (shellId: string, layout: typeof slots | null) => module.syncPdfSplitView(shellId, layout, deps),
+    },
     flush: () => { while (pending.length) pending.shift()?.() },
   }
 }
 
-test('load notifications tolerate a disposed main frame on a still-live WebContents', () => {
+test('load notifications tolerate a disposed main frame on a still-live WebContents', async () => {
   const page = Object.assign(new EventEmitter(), {
     id: 2, isDestroyed: () => false,
   })
   Object.defineProperty(page, 'mainFrame', { get: () => { throw disposed() } })
-  const { api } = harness(page)
+  const { api } = await harness(page)
   api.initializePdfSplitView(true)
   for (const event of ['did-frame-finish-load', 'did-stop-loading']) {
     assert.doesNotThrow(() => page.emit(event), event)
   }
 })
 
-test('queued split updates tolerate a disposed subtree and retry when a document loads', () => {
+test('queued split updates tolerate a disposed subtree and retry when a document loads', async () => {
   const calls: string[] = []
   let gone = true
   const frame = { url: viewerUrl, executeJavaScript: async (script: string) => { calls.push(script); return true } }
@@ -51,7 +50,7 @@ test('queued split updates tolerate a disposed subtree and retry when a document
   Object.defineProperty(page, 'mainFrame', { get: () => ({
     get framesInSubtree() { if (gone) throw disposed(); return [frame] },
   }) })
-  const { api, flush } = harness(page)
+  const { api, flush } = await harness(page)
   api.initializePdfSplitView(true)
   api.syncPdfSplitView('shell', slots)
   assert.doesNotThrow(flush)
@@ -63,21 +62,21 @@ test('queued split updates tolerate a disposed subtree and retry when a document
   assert(calls[0].includes('setSplitViewFitWidth(true)'))
 })
 
-test('null and disposed children do not prevent policy reaching remaining live PDF frames', () => {
+test('null and disposed children do not prevent policy reaching remaining live PDF frames', async () => {
   let calls = 0
   const dead = { get url(): string { throw disposed() } }
   const live = { url: viewerUrl, executeJavaScript: async () => { calls++; return true } }
   const page = Object.assign(new EventEmitter(), {
     id: 2, isDestroyed: () => false, mainFrame: { framesInSubtree: [null, dead, live] },
   })
-  const { api, flush } = harness(page)
+  const { api, flush } = await harness(page)
   api.initializePdfSplitView(true)
   api.syncPdfSplitView('shell', slots)
   assert.doesNotThrow(flush)
   assert.equal(calls, 1)
 })
 
-test('synchronous disposal during script dispatch clears the applied cache for retry', () => {
+test('synchronous disposal during script dispatch clears the applied cache for retry', async () => {
   let gone = true
   let calls = 0
   const frame = { url: viewerUrl, executeJavaScript: () => {
@@ -88,7 +87,7 @@ test('synchronous disposal during script dispatch clears the applied cache for r
   const page = Object.assign(new EventEmitter(), {
     id: 2, isDestroyed: () => false, mainFrame: { framesInSubtree: [frame] },
   })
-  const { api, flush } = harness(page)
+  const { api, flush } = await harness(page)
   api.initializePdfSplitView(true)
   api.syncPdfSplitView('shell', slots)
   assert.doesNotThrow(flush)
@@ -98,28 +97,28 @@ test('synchronous disposal during script dispatch clears the applied cache for r
   assert.equal(calls, 1)
 })
 
-test('unrelated accessor failures are not swallowed as disposal', () => {
+test('unrelated accessor failures are not swallowed as disposal', async () => {
   const failure = new Error('unexpected frame enumeration failure')
   const page = Object.assign(new EventEmitter(), { id: 2, isDestroyed: () => false })
   Object.defineProperty(page, 'mainFrame', { get: () => { throw failure } })
-  const { api } = harness(page)
+  const { api } = await harness(page)
   api.initializePdfSplitView(true)
   assert.throws(() => page.emit('did-stop-loading'), error => error === failure)
 })
 
-test('load notifications tolerate disposal specifically in framesInSubtree', () => {
+test('load notifications tolerate disposal specifically in framesInSubtree', async () => {
   const page = Object.assign(new EventEmitter(), {
     id: 2, isDestroyed: () => false,
     mainFrame: { get framesInSubtree(): never { throw disposed() } },
   })
-  const { api } = harness(page)
+  const { api } = await harness(page)
   api.initializePdfSplitView(true)
   for (const event of ['did-frame-finish-load', 'did-stop-loading']) {
     assert.doesNotThrow(() => page.emit(event), event)
   }
 })
 
-test('a recovered document gets the latest unsplit policy, not the abandoned fit request', () => {
+test('a recovered document gets the latest unsplit policy, not the abandoned fit request', async () => {
   let gone = true
   const calls: string[] = []
   const frame = { url: viewerUrl, executeJavaScript: async (script: string) => { calls.push(script); return true } }
@@ -127,7 +126,7 @@ test('a recovered document gets the latest unsplit policy, not the abandoned fit
     id: 2, isDestroyed: () => false,
     mainFrame: { get framesInSubtree() { if (gone) throw disposed(); return [frame] } },
   })
-  const { api, flush } = harness(page)
+  const { api, flush } = await harness(page)
   api.initializePdfSplitView(true)
   api.syncPdfSplitView('shell', slots)
   flush()
@@ -141,33 +140,33 @@ test('a recovered document gets the latest unsplit policy, not the abandoned fit
   assert(calls[0].includes('setSplitViewFitWidth(false)'))
 })
 
-test('destroyed WebContents are skipped without touching mainFrame', () => {
+test('destroyed WebContents are skipped without touching mainFrame', async () => {
   const page = Object.assign(new EventEmitter(), { id: 2, isDestroyed: () => true })
   Object.defineProperty(page, 'mainFrame', { get: () => { throw new Error('must not access destroyed page') } })
-  const { api, flush } = harness(page)
+  const { api, flush } = await harness(page)
   api.initializePdfSplitView(true)
   api.syncPdfSplitView('shell', slots)
   assert.doesNotThrow(flush)
   assert.doesNotThrow(() => page.emit('did-stop-loading'))
 })
 
-test('a synchronous dispatch failure unrelated to disposal still surfaces', () => {
+test('a synchronous dispatch failure unrelated to disposal still surfaces', async () => {
   const failure = new Error('unexpected script dispatch failure')
   const frame = { url: viewerUrl, executeJavaScript: () => { throw failure } }
   const page = Object.assign(new EventEmitter(), {
     id: 2, isDestroyed: () => false, mainFrame: { framesInSubtree: [frame] },
   })
-  const { api, flush } = harness(page)
+  const { api, flush } = await harness(page)
   api.initializePdfSplitView(true)
   api.syncPdfSplitView('shell', slots)
   assert.throws(flush, error => error === failure)
 })
 
-test('a plain thrown object with matching text is not mistaken for the native Error', () => {
+test('a plain thrown object with matching text is not mistaken for the native Error', async () => {
   const failure = { message: disposed().message }
   const page = Object.assign(new EventEmitter(), { id: 2, isDestroyed: () => false })
   Object.defineProperty(page, 'mainFrame', { get: () => { throw failure } })
-  const { api } = harness(page)
+  const { api } = await harness(page)
   api.initializePdfSplitView(true)
   assert.throws(() => page.emit('did-stop-loading'), error => error === failure)
 })

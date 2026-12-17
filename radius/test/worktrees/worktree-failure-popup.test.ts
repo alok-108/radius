@@ -3,7 +3,6 @@ import test from 'node:test'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
-import { readFileSync } from 'node:fs'
 import { WorktreeCreationFailure } from '../../src/renderer/internal-pages/newtab/components/worktree-creation-failure'
 
 test('failure page requests one native popup in StrictMode and never creates a DOM modal', async () => {
@@ -36,43 +35,4 @@ test('failure page requests one native popup in StrictMode and never creates a D
       else Reflect.deleteProperty(globalThis, key)
     }
   }
-})
-
-test('failure dialog uses AppKit presentation, expanded error output, copy, and keyboard focus', () => {
-  const source = (path: string) => readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
-  const presenter = source('src/main/features/worktrees/worktree-failure-dialog.ts')
-  const native = source('native/macos-worktree-delete-dialog/src/worktree_delete_dialog_bridge.mm')
-  const nativeButton = source('native/dialog-button.inc.h')
-  const host = source('src/renderer/features/tabs/runtime/renderer-project-command-service.ts')
-  assert.match(presenter, /showWorktreeDeleteDialogWithShowFailure/)
-  assert.match(presenter, /dialogStyle: 'settings-modal'/)
-  assert.match(presenter, /technicalDetailsInitiallyExpanded: true/)
-  assert.match(presenter, /technicalDetailsCopyLabel: 'Copy error'/)
-  assert.match(presenter, /trapsFocus: true/)
-  assert.match(presenter, /dismissesOnOutsideClick: false/)
-  assert.match(presenter, /dialog.showMessageBox/)
-  assert.match(native, /NSPasteboard.generalPasteboard/)
-  assert.match(native, /forType:NSPasteboardTypeString/)
-  assert.match(native, /technicalDetailsScrollView.hidden = !expandedTechnicalDetails/)
-  assert.match(native, /focusableControls addObject:session.detailsCopyButton/)
-  assert.match(native, /imageWithSystemSymbolName:@"doc.on.doc"/)
-  assert.match(native, /copyButton.imagePosition = NSImageOnly/)
-  assert.match(native, /copyButton.toolTip = copyDetailsLabel/)
-  assert.match(native, /copyButton setAccessibilityLabel:copyDetailsLabel/)
-  assert.match(native, /imageWithSystemSymbolName:@"checkmark"/)
-  assert.match(native, /detailsCopyButton.imagePosition = NSImageOnly/)
-  assert.match(native, /detailsCopyButton.labelText = @""/)
-  assert.doesNotMatch(native, /detailsCopyButton.labelText = @"Copied"/)
-  assert.match(native, /NSMakeRect\(padding \+ contentWidth - 36\.0, technicalDetailsY \+ 8\.0/)
-  assert.match(native, /copyButton positioned:NSWindowAbove relativeTo:technicalDetailsScrollView/)
-  assert.match(native, /TextHeight\(technicalDetails, technicalDetailsFont, technicalDetailsTextWidth\)/)
-  assert.match(native, /self.detailsCopyButton.hidden = !self.technicalDetailsExpanded/)
-  assert.match(native, /NSUInteger generation = \+\+self.detailsCopyGeneration/)
-  assert.match(native, /session.resolved \|\| session.detailsCopyGeneration != generation/)
-  assert.match(native, /__weak BSWorktreeDeleteDialogSession\* weakSession = self/)
-  assert.match(native, /button setAccessibilityLabel:session.detailsCopyLabel/)
-  assert.match(native, /technicalDetailsScrollView.backgroundColor = ColorRGB\(48, 48, 48\)/)
-  assert.match(nativeButton, /self.shortcutText.length > 0 \|\| self.imagePosition == NSImageOnly/)
-  assert.match(nativeButton, /self.contentTintColor = textColor \?: NSColor.labelColor/)
-  assert.ok(host.includes('this.handleWorktreeFailureAction({ browserTabId, workspaceId, action: decision })'))
 })

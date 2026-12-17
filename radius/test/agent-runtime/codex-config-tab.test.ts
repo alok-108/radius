@@ -77,5 +77,5 @@ test('Codex worker returns CLI and isolated config paths over RPC for the host t
     pathToFileURL(isolatedConfigPath).href,
   ])
   assert.equal(await readFile(configPath, 'utf8'), existingConfig)
-  assert.match(await readFile(isolatedConfigPath, 'utf8'), /# Codex configuration/)
+  assert.equal((await readFile(isolatedConfigPath, 'utf8')).split('\n')[0], '# Codex configuration')
 })

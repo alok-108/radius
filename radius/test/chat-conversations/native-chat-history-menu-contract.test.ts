@@ -33,17 +33,6 @@ test('application menu exposes recent chat history from durable metadata only', 
   assert.match(CHAT_HISTORY_MENU_GROUPS_SOURCE, /sort\(\(left, right\) => right\.dayTimestamp - left\.dayTimestamp\)/)
 })
 
-test('main process backs the native chat menu with the shared SQLite index', () => {
-  assert.match(MAIN_SOURCE, /applicationMenuChatConversationIndex\.listRecent\(45\)/)
-  assert.match(MAIN_SOURCE, /openRecentChat:\s*openRecentChatFromApplicationMenu/)
-  assert.match(MAIN_SOURCE, /CHAT_CONVERSATION_OPEN_FROM_HISTORY_EVENT/)
-  assert.match(MAIN_SOURCE, /sendOpenChatFromHistory/)
-  assert.match(MAIN_SOURCE, /const chatDatabase = openAgentChatDatabase\(\)/)
-  assert.match(MAIN_SOURCE, /new SqliteChatConversationIndexStore\(chatDatabase\)/)
-  assert.match(MAIN_SOURCE, /new SqliteChatHistoryStore\(chatDatabase,\s*chatConversationIndex\)/)
-  assert.match(MAIN_SOURCE, /onConversationIndexChanged:\s*refreshApplicationMenu/)
-})
-
 test('renderer publishes chat metadata and opens native history selections', () => {
   assert.match(PRELOAD_SOURCE, /upsertChatConversations/)
   assert.match(PRELOAD_SOURCE, /onOpenChatFromHistory/)

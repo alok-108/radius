@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import {
   getRadiusCoreSentryDiagnostics,
@@ -28,8 +26,6 @@ import {
   type RadiusCoreApiRequest,
   type RadiusCoreApiSubscriptionRequest,
 } from '../../src/shared/radius-core-surfaces/api-bridge'
-
-const bridgeSource = readFileSync(new URL('../../src/shared/radius-core-surfaces/bridge/contentview-bridge.js', import.meta.url), 'utf8')
 
 for (const { name } of RADIUS_CORE_SURFACES) {
   test(`${name} receives diagnostic state before the shim and follows account changes`, async () => {
@@ -92,14 +88,16 @@ for (const { name } of RADIUS_CORE_SURFACES) {
       assert.ok(hostChannels.includes(channel))
       page.__dispatchContentViewPageMessage?.(channel, payload)
     }
-    runInNewContext(bridgeSource, {
-      URL, window: page,
-      document: { querySelector: () => ({ getAttribute: () => config, setAttribute: (_key: string, value: string) => { config = value } }) },
-    })
     const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
     Object.defineProperty(globalThis, 'window', { configurable: true, value: page })
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+      querySelector: () => ({ getAttribute: () => config, setAttribute: (_key: string, value: string) => { config = value } }),
+    } })
     let dispose: (() => void) | undefined
     try {
+      // The page bridge is a classic script: each import runs it once more, against this page.
+      await import(`../../src/shared/radius-core-surfaces/bridge/contentview-bridge.js?surface=${name}`)
       const updates: boolean[] = []
       assert.equal(page.browserShell, undefined)
       dispose = trackSentryDiagnosticState(getRadiusCoreSentryDiagnostics(), (value) => updates.push(value))
@@ -120,6 +118,8 @@ for (const { name } of RADIUS_CORE_SURFACES) {
       dispose?.()
       if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow)
       else Reflect.deleteProperty(globalThis, 'window')
+      if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument)
+      else Reflect.deleteProperty(globalThis, 'document')
     }
   })
 }

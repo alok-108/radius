@@ -1,33 +1,34 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import ts from 'typescript'
+import { invoke, resetElectron, webContents } from '../helpers/electron.ts'
 import { PreviewVisibilityWatcher } from '../../src/main/features/browser-harness/preview/agent-browser-preview-scheduler'
 import * as contracts from '../../src/shared/browser-harness/preview-contracts'
 import { waitForPreviewResume } from '../../src/main/features/browser-harness/preview/preview-resume-waiter'
 import { AgentBrowserPreviewStore } from '../../src/renderer/features/browser-harness/agent-browser-preview-store'
+import type { PreviewResumeIpcDeps } from '../../src/main/features/browser-harness/preview/preview-resume-ipc.ts'
+import type { NativeBrowserShellPreviewResumeSnapshotDeps } from '../../src/main/features/native-shell/native-browser-shell.ts'
+
+const { registerPreviewResumeHandler } = await import('../../src/main/features/browser-harness/preview/preview-resume-ipc.ts')
+const { getNativeBrowserShellPreviewResumeSnapshot } = await import('../../src/main/features/native-shell/native-browser-shell.ts')
 
 test('production resume snapshot requires visible chat and matching sender and resolves the current target owner', () => {
-  const source = readFileSync(new URL('../../src/main/features/native-shell/native-browser-shell.ts', import.meta.url), 'utf8')
-  const ast = ts.createSourceFile('native-browser-shell.ts', source, ts.ScriptTarget.Latest, true)
-  const declaration = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'getNativeBrowserShellPreviewResumeSnapshot')
-  assert(declaration)
-  const executable = ts.transpileModule(declaration.getText(ast), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
-  const host = { id: 10 }, other = { id: 20 }
+  const host = { id: 10, isDestroyed: () => false }, other = { id: 20, isDestroyed: () => false }
   let chatVisible = true, chatSender = host, targetOwner = 10
   const owner = (sender: typeof host) => ({ sender, state: { revision: 3 },
     latestGeometry: { nativeLayoutRevision: 4, sequence: 5 },
     sourceWindow: { isDestroyed: () => false, getBrowserTabs: () => sender.id === targetOwner ? [{ webContents: { id: 7 } }] : [],
       isVisible: () => true, isMinimized: () => false } })
   const owners = new Map([[10, owner(host)], [20, owner(other)]])
-  Object.assign(host, { isDestroyed: () => false }); Object.assign(other, { isDestroyed: () => false })
   let known: boolean | null = false
-  const module = { exports: {} as { getNativeBrowserShellPreviewResumeSnapshot: (sender: unknown, chat: number, targets: number[]) => contracts.BrowserHarnessPreviewResumeResponse | null } }
-  new Function('exports', 'owners', 'getNativeBrowserShellCursorPresentation', 'ownerForSender', 'resolveNativeBrowserShellPreviewVisibility', 'activeProfileSpaceWindow', 'profileSpaceHost', executable)(
-    module.exports, owners, () => ({ sender: chatSender, viewport: chatVisible ? {} : null }),
-    (sender: typeof host) => owners.get(sender.id), () => known, (window: unknown) => window, (window: unknown) => window,
-  )
-  const snapshot = () => module.exports.getNativeBrowserShellPreviewResumeSnapshot(host, 100, [7])
+  const deps = {
+    owners,
+    getNativeBrowserShellCursorPresentation: () => ({ sender: chatSender, viewport: chatVisible ? {} : null }),
+    ownerForSender: (sender: typeof host) => owners.get(sender.id),
+    resolveNativeBrowserShellPreviewVisibility: () => known,
+    activeProfileSpaceWindow: (window: unknown) => window,
+    profileSpaceHost: (window: unknown) => window,
+  } as unknown as NativeBrowserShellPreviewResumeSnapshotDeps
+  const snapshot = () => getNativeBrowserShellPreviewResumeSnapshot(host as never, 100, [7], deps)
   chatVisible = false; assert.equal(snapshot(), null)
   chatVisible = true; chatSender = other; assert.equal(snapshot(), null)
   chatSender = host; assert.equal(snapshot()?.targets[0]?.targetVisible, false)
@@ -39,7 +40,9 @@ test('production resume snapshot requires visible chat and matching sender and r
 })
 
 test('main resume IPC validates sender and watched conversation/turn/targets, and ends authorization with the turn', async () => {
-  const host = { id: 10 }, stranger = { id: 20 }
+  // Every stand-in invoke arrives from this page.
+  const host = webContents.fromId(1)!, stranger = { id: 20 }
+  let turnRenderer: unknown = host
   let reads = 0
   const live = new Set([7, 8])
   const store = new AgentBrowserPreviewStore()
@@ -51,46 +54,42 @@ test('main resume IPC validates sender and watched conversation/turn/targets, an
       targetVisible: false, dataUrl: 'data:image/png;base64,eA==', width: 1, height: 1, title: '', url: '', capturedAt: 0 }
     watcher.noteFrame(lease, frame); store.pushFrame(frame)
   }
-  let handler: (event: { sender: unknown }, request: unknown) => unknown = () => { throw Error('Missing handler') }
-  const imports: Record<string, unknown> = {
-    electron: { ipcMain: { handle: (channel: string, callback: typeof handler) => { assert.equal(channel, contracts.BROWSER_HARNESS_PREVIEW_RESUME_CHANNEL); handler = callback } } },
-    '@shared/browser-harness/preview-contracts': contracts,
-    '../rpc/browser-harness-turn-registry': { getBrowserHarnessTurnByTurnId: (id: string) => id === 't' ? { requestId: 'r', webContents: host } : null },
-    './agent-browser-preview': { ownsAgentBrowserPreviewTargets: watcher.ownsTargets.bind(watcher) },
-    './preview-resume-waiter': { waitForPreviewResume },
-    '@main/features/native-shell/native-browser-shell': {
-      getNativeBrowserShellCursorPresentation: () => ({ sender: host }),
-      subscribeNativeBrowserShellPresentation: () => () => {},
-      getNativeBrowserShellPreviewResumeSnapshot: (_sender: unknown, chatId: number, targets: number[]) => {
-        reads++; assert.equal(chatId, 100)
-        return { revision: 'layout:7:sequence:9', targets: targets.map(targetWebContentsId => ({ targetWebContentsId, targetVisible: false })) }
-      },
+  resetElectron()
+  registerPreviewResumeHandler({
+    getBrowserHarnessTurnByTurnId: (id: string) => id === 't' ? { requestId: 'r', webContents: turnRenderer } : null,
+    ownsAgentBrowserPreviewTargets: watcher.ownsTargets.bind(watcher),
+    waitForPreviewResume,
+    getNativeBrowserShellCursorPresentation: () => ({ sender: host }),
+    subscribeNativeBrowserShellPresentation: () => () => {},
+    getNativeBrowserShellPreviewResumeSnapshot: (_sender: unknown, chatId: number, targets: number[]) => {
+      reads++; assert.equal(chatId, 100)
+      return { revision: 'layout:7:sequence:9', targets: targets.map(targetWebContentsId => ({ targetWebContentsId, targetVisible: false })) }
     },
+  } as unknown as PreviewResumeIpcDeps)
+  const resume = (request: unknown) => invoke(contracts.BROWSER_HARNESS_PREVIEW_RESUME_CHANNEL, request)
+  const fromStranger = async (request: unknown) => {
+    turnRenderer = stranger
+    try { return await resume(request) } finally { turnRenderer = host }
   }
-  const module = { exports: {} as { registerPreviewResumeHandler: () => void } }
-  const source = readFileSync(new URL('../../src/main/features/browser-harness/preview/preview-resume-ipc.ts', import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  new Function('require', 'module', 'exports', code)((id: string) => { assert(Object.hasOwn(imports, id), id); return imports[id] }, module, module.exports)
-  module.exports.registerPreviewResumeHandler()
   const request = { epoch: 1, conversationId: 'chat', requestId: 'r', turnId: 't', targets: [7], chatWebContentsId: 100 }
-  assert.deepEqual(await handler({ sender: host }, request), { epoch: 1, revision: 'layout:7:sequence:9', targets: [{ targetWebContentsId: 7, targetVisible: false }] })
+  assert.deepEqual(await resume(request), { epoch: 1, revision: 'layout:7:sequence:9', targets: [{ targetWebContentsId: 7, targetVisible: false }] })
   for (const override of [{ conversationId: 'foreign' }, { turnId: 'foreign' }, { requestId: 'foreign' }, { targets: [9] }, { epoch: -1 }, { targets: [] }]) {
-    assert.equal(await handler({ sender: host }, { ...request, ...override }), null)
+    assert.equal(await resume({ ...request, ...override }), null)
   }
-  assert.equal(await handler({ sender: stranger }, request), null)
+  assert.equal(await fromStranger(request), null)
   assert.equal(reads, 1, 'invalid requests never query native geometry')
   live.delete(7); watcher.poll()
-  assert.equal(await handler({ sender: host }, request), null, 'destroyed target loses authorization')
-  assert.equal(await handler({ sender: host }, { ...request, targets: [7, 8] }), null, 'mixed stale scope is still rejected')
+  assert.equal(await resume(request), null, 'destroyed target loses authorization')
+  assert.equal(await resume({ ...request, targets: [7, 8] }), null, 'mixed stale scope is still rejected')
   const targets = store.get('chat')!.tiles.map(tile => tile.targetWebContentsId)
   assert.deepEqual(targets, [8], 'trusted watcher retirement repaired the cached scope')
-  assert.deepEqual(await handler({ sender: host }, { ...request, targets }), {
+  assert.deepEqual(await resume({ ...request, targets }), {
     epoch: 1, revision: 'layout:7:sequence:9', targets: [{ targetWebContentsId: 8, targetVisible: false }],
   })
-  assert.equal(await handler({ sender: stranger }, { ...request, targets }), null, 'retirement does not weaken the sender fence')
-  assert.equal(await handler({ sender: host }, { ...request, targets: [9], targetClosed: true }), null, 'a caller cannot claim retirement or ownership')
+  assert.equal(await fromStranger({ ...request, targets }), null, 'retirement does not weaken the sender fence')
+  assert.equal(await resume({ ...request, targets: [9], targetClosed: true }), null, 'a caller cannot claim retirement or ownership')
   assert.equal(reads, 2, 'only authorized live targets reach native geometry')
   watcher.end(lease)
-  assert.equal(await handler({ sender: host }, { ...request, targets }), null, 'ended turn cannot query the survivor')
+  assert.equal(await resume({ ...request, targets }), null, 'ended turn cannot query the survivor')
   store.reset()
 })

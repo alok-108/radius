@@ -1,134 +1,157 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
-import { parseChatPageUrl } from '../../src/shared/chat/chat-url'
+import { cacheProjectGitSurfaceStatus } from '../../src/renderer/features/tabs/internal-pages/project-git-surface-state.ts'
+import { browserShellTabExtrasStore, hostWindow, installBridge, settle } from './chat-command-bridge-harness.ts'
 
-const repoRoot = resolve(import.meta.dirname, '../..')
+const runtime = { provider: 'codex-bridge', model: 'codex-bridge/gpt-5.4', intelligenceLevel: 'xhigh', speed: 'fast', agentExecutionMode: 'project' }
 
-function readRadiusSource(path: string): string {
-  return readFileSync(resolve(repoRoot, path), 'utf8')
+test('a blank chat page that reports ready gets an idle snapshot and no conversation', async (t) => {
+  const bridge = installBridge({ url: 'radius://chat/' })
+  t.after(bridge.dispose)
+
+  bridge.command({ type: 'ready', chatId: null })
+  await settle()
+
+  const [snapshot] = bridge.snapshots()
+  assert.deepEqual(snapshot.route, { chatId: null, exists: true, label: 'New Chat' })
+  assert.equal(snapshot.conversation, undefined)
+  assert.equal(snapshot.session?.isStreaming, false)
+  assert.equal(snapshot.session?.messageCount, 0)
+  assert.deepEqual(bridge.selections, [], 'no conversation is selected or created for a blank page')
+  assert.deepEqual(bridge.callsTo('openChatInCurrentTab'), [], 'the tab is not navigated to a conversation')
+  assert.deepEqual(bridge.callsTo('beginConversationTurn'), [])
+})
+
+test('ready resolves the chat from the surface binding, then the page address, then the restored tab', async (t) => {
+  const conversations = ['bound', 'from-page', 'restored'].map(id => ({ id, label: id }))
+
+  const bound = installBridge({ url: 'radius://chat/?id=from-page', conversations, surfaceBinding: { conversationId: 'bound' } })
+  browserShellTabExtrasStore.updateExtras(bound.tabId, { activeConversationId: 'restored' })
+  t.after(bound.dispose)
+  bound.command({ type: 'ready', chatId: 'from-page' })
+  await settle()
+  assert.equal(bound.selections[0], 'bound')
+  assert.equal(bound.snapshots().at(-1)?.route.chatId, 'bound')
+
+  const fromPage = installBridge({ url: 'radius://chat/?id=from-page', conversations })
+  t.after(fromPage.dispose)
+  browserShellTabExtrasStore.updateExtras(fromPage.tabId, { activeConversationId: 'restored' })
+  fromPage.command({ type: 'ready', chatId: 'from-page' })
+  await settle()
+  assert.equal(fromPage.selections[0], 'from-page')
+  assert.equal(fromPage.snapshots().at(-1)?.route.chatId, 'from-page')
+
+  const restored = installBridge({ url: 'radius://chat/', conversations })
+  t.after(restored.dispose)
+  browserShellTabExtrasStore.updateExtras(restored.tabId, { activeConversationId: 'restored' })
+  restored.command({ type: 'ready', chatId: null })
+  await settle()
+  assert.equal(restored.selections[0], 'restored')
+  assert.equal(restored.snapshots().at(-1)?.route.chatId, 'restored')
+  assert.equal(restored.snapshots().at(-1)?.conversation?.id, 'restored')
+})
+
+test('picking a start runtime persists it and republishes the blank composer, only for a blank chat tab', (t) => {
+  const bridge = installBridge({ url: 'radius://chat/' })
+  t.after(bridge.dispose)
+
+  bridge.command({ type: 'select-start-runtime', runtime })
+
+  const stored = browserShellTabExtrasStore.getExtras(bridge.tabId)?.startChatRuntime
+  assert.equal(stored?.provider, runtime.provider)
+  assert.equal(stored?.model, runtime.model)
+  const [snapshot] = bridge.snapshots()
+  assert.deepEqual(snapshot.route, { chatId: null, exists: true, label: 'New Chat' })
+  assert.equal(snapshot.runtime?.model, runtime.model, 'the acknowledgment carries the runtime that was just stored')
+
+  const otherRuntime = { ...runtime, model: 'codex-bridge/gpt-5.5' }
+  bridge.setTab({ url: 'radius://chat/?id=existing' })
+  bridge.command({ type: 'select-start-runtime', runtime: otherRuntime })
+  bridge.setTab(null)
+  bridge.command({ type: 'select-start-runtime', runtime: otherRuntime })
+
+  assert.equal(browserShellTabExtrasStore.getExtras(bridge.tabId)?.startChatRuntime?.model, runtime.model,
+    'a conversation tab or a missing tab keeps the stored runtime')
+  assert.equal(bridge.snapshots().length, 1, 'a rejected command publishes nothing')
+})
+
+test('switching the tab to another worktree resends the snapshot with the new project', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const bridge = installBridge({ url: 'radius://chat/' })
+  const other = installBridge({ url: 'radius://chat/' })
+  t.after(bridge.dispose)
+  t.after(other.dispose)
+  browserShellTabExtrasStore.updateExtras(bridge.tabId, { projectPath: '/repo/main', projectLabel: 'main' })
+  bridge.command({ type: 'ready', chatId: null })
+  t.mock.timers.tick(0)
+  assert.equal(bridge.snapshots().at(-1)?.surface?.project?.projectPath, '/repo/main')
+  const before = bridge.snapshots().length
+
+  browserShellTabExtrasStore.updateExtras(other.tabId, { projectPath: '/repo/elsewhere' })
+  t.mock.timers.tick(0)
+  assert.equal(bridge.snapshots().length, before, 'another tab changing worktree does not touch this page')
+
+  browserShellTabExtrasStore.updateExtras(bridge.tabId, {
+    projectPath: '/repo/feature', projectLabel: 'feature', workspaceKind: 'worktree', workspaceId: 'feature',
+  })
+  assert.equal(bridge.snapshots().length, before, 'the resend waits one tick for the host to commit')
+  t.mock.timers.tick(0)
+
+  assert.equal(bridge.snapshots().length, before + 1)
+  const project = bridge.snapshots().at(-1)?.surface?.project
+  assert.equal(project?.projectPath, '/repo/feature')
+  assert.equal(project?.workspaceId, 'feature')
+})
+
+test('a project git change refreshes the snapshot through the tab bindings current at that moment', async (t) => {
+  const bridge = installBridge({ url: 'radius://chat/?id=chat', conversations: [{ id: 'chat', label: 'Chat' }] })
+  t.after(bridge.dispose)
+  browserShellTabExtrasStore.updateExtras(bridge.tabId, { projectPath: '/repo/first' })
+  bridge.command({ type: 'ready', chatId: 'chat' })
+  await settle()
+  assert.equal(bridge.snapshots().at(-1)?.surface?.project?.projectPath, '/repo/first')
+
+  // The host re-rendered: the tab is now bound to another project.
+  bridge.replaceDeps({ getBrowserTabExtras: () => ({ projectPath: '/repo/second' }) })
+  const before = bridge.snapshots().length
+  cacheProjectGitSurfaceStatus({
+    success: true, isGitRepository: true, projectPath: '/repo/second', currentBranch: 'feature', defaultBranch: 'main',
+    dirtyFileCount: 2, branches: [{ name: 'feature', isCurrent: true, uncommittedFileCount: 2 }],
+  })
+
+  assert.equal(bridge.snapshots().length, before + 1)
+  const surface = bridge.snapshots().at(-1)?.surface
+  assert.equal(surface?.project?.projectPath, '/repo/second')
+  assert.equal(surface?.git?.currentBranch, 'feature')
+  assert.equal(surface?.git?.status, 'ready')
+
+  cacheProjectGitSurfaceStatus({
+    success: true, isGitRepository: true, projectPath: '/repo/first', currentBranch: 'stale', defaultBranch: 'main',
+    dirtyFileCount: 0, branches: [],
+  })
+  assert.equal(bridge.snapshots().length, before + 1, 'a change in the project the tab left sends nothing')
+})
+
+for (const transports of [
+  ['sendToInternalPage', 'postMessage', 'send'],
+  ['postMessage', 'send'],
+  ['send'],
+] as const) {
+  test(`a terminal toggle reaches the page once, over ${transports[0]} when ${transports.join(', ')} exist`, (t) => {
+    const bridge = installBridge({ transports: [...transports] })
+    const other = installBridge({ transports: [...transports] })
+    t.after(bridge.dispose)
+    t.after(other.dispose)
+
+    hostWindow.dispatchEvent(new CustomEvent('browser-shell:newtab-terminal-toggle', { detail: { browserTabId: bridge.tabId } }))
+
+    assert.deepEqual(bridge.posted, [{ transport: transports[0], channel: 'newtab:toggle-terminal', payload: {} }])
+    assert.deepEqual(other.posted, [], 'only the bridge whose tab was targeted posts')
+
+    hostWindow.dispatchEvent(new CustomEvent('browser-shell:project-terminal-toggle', {
+      detail: { browserTabId: bridge.tabId, focusIfOpen: true },
+    }))
+    assert.deepEqual(bridge.posted.at(-1), { transport: transports[0], channel: 'newtab:toggle-terminal', payload: { focusIfOpen: true } })
+    assert.equal(bridge.posted.length, 2)
+  })
 }
-
-test('draft runtime acknowledgment keeps the blank composer present and rejects conversation tabs', () => {
-  const source = readRadiusSource('src/renderer/features/tabs/hooks/chat-command-bridge.ts')
-  const ast = ts.createSourceFile('bridge.ts', source, ts.ScriptTarget.Latest, true)
-  let handler: ts.Expression | undefined
-  const visit = (node: ts.Node) => {
-    if (ts.isPropertyAssignment(node) && ts.isStringLiteral(node.name)
-      && node.name.text === 'select-start-runtime') handler = node.initializer
-    ts.forEachChild(node, visit)
-  }
-  visit(ast)
-  assert.ok(handler, 'run the production draft command handler')
-  const executable = ts.transpileModule(`globalThis.handle = ${handler.getText(ast)}`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  let tab: { tabId: number; url: string } | null = { tabId: 4, url: 'radius://chat/' }
-  const calls: unknown[][] = []
-  const sandbox = {
-    getTab: () => tab, parseChatPageUrl, DEFAULT_CHAT_CHROME_TITLE: 'New Chat',
-    rendererChatRuntimeService: { setStartRuntimeSelection: (...args: unknown[]) => calls.push(['runtime', ...args]) },
-    sendChatSnapshot: (...args: unknown[]) => calls.push(['snapshot', ...args]),
-    handle: undefined as unknown as (command: unknown) => { handled: boolean },
-  }
-  vm.createContext(sandbox)
-  vm.runInContext(executable, sandbox)
-  const runtime = { provider: 'codex-bridge', model: 'codex-bridge/gpt-5.4', intelligenceLevel: 'xhigh', speed: 'fast', revision: 3 }
-  const command = { type: 'select-start-runtime', runtime }
-  assert.equal(sandbox.handle(command).handled, true)
-  assert.deepEqual(calls, [['runtime', 4, runtime], ['snapshot', null, true, 'New Chat']],
-    'persist before acknowledging an existing blank composer, never a missing chat')
-  tab = { tabId: 4, url: 'radius://chat/?id=existing' }
-  assert.equal(sandbox.handle(command).handled, false)
-  tab = null
-  assert.equal(sandbox.handle(command).handled, false)
-  assert.equal(calls.length, 2, 'rejected commands do not change runtime or publish a snapshot')
-})
-
-test('chat bridge ready recovery keeps blank chat pages idle', () => {
-  const bridgeSource = readRadiusSource('src/renderer/features/tabs/hooks/chat-command-bridge.ts')
-
-  assert.match(
-    bridgeSource,
-    /const effectiveChatId = getSurfaceBinding\(\)\?\.conversationId[\s\S]*?\?\? chatId[\s\S]*?\?\? resolveReadyChatIdForActiveTab/,
-    'handleReady should prefer an explicit surface binding, then route and restored tab metadata',
-  )
-  assert.match(
-    bridgeSource,
-    /const runChatReadyForUrl = \(url: string \| undefined, refreshHistory = true\) => \{[\s\S]*const urlChatId = parseChatPageUrl\(resolvedUrl\)[\s\S]*handleReady\(urlChatId, refreshHistory\)/,
-    'ready recovery should call handleReady even for a bare radius://chat/ URL',
-  )
-  assert.match(
-    bridgeSource,
-    /if \(!effectiveChatId\) \{[\s\S]*sendChatSnapshot\(null, true, DEFAULT_CHAT_CHROME_TITLE,[\s\S]*startContext\)[\s\S]*return/,
-    'blank chat pages should publish an idle snapshot instead of creating a conversation on ready',
-  )
-  assert.doesNotMatch(
-    bridgeSource,
-    /ready-newtab-open-chat-current-tab/,
-    'blank chat pages must not be promoted to conversation chats just because the page became ready',
-  )
-  assert.doesNotMatch(
-    bridgeSource,
-    /void openChatInCurrentTab\(\{[\s\S]*transitionInPlace: true/,
-    'ready handling must not navigate the tab in place unless the user actually starts a chat',
-  )
-})
-
-test('chat bridge resends the surface snapshot when the active tab switches worktrees', () => {
-  const bridgeSource = readRadiusSource('src/renderer/features/tabs/hooks/chat-command-bridge.ts')
-
-  // Selecting/attaching/clearing a project (worktree) updates the tab-extras
-  // store but issues no chat:command, so the bridge must observe that store and
-  // resend the snapshot — otherwise the chat surface keeps rendering the stale
-  // `surface.project`, leaving the worktree dropdown pinned to the old workspace.
-  assert.match(
-    bridgeSource,
-    /browserShellTabExtrasStore\.subscribe\(\(\) => \{[\s\S]*activeTabProjectAttachmentSignature\(\)[\s\S]*scheduleActiveTabSnapshotRefresh\(\)/,
-    'the bridge should resend the snapshot when the active tab project attachment changes',
-  )
-  assert.match(
-    bridgeSource,
-    /const activeTabProjectAttachmentSignature = \(\): string => \{[\s\S]*browserShellTabExtrasStore\.getExtras\(activeTab\.tabId\)[\s\S]*extras\?\.projectPath[\s\S]*extras\?\.workspaceId/,
-    'the project-attachment signature should key off the active tab worktree fields',
-  )
-  assert.match(
-    bridgeSource,
-    /const scheduleActiveTabSnapshotRefresh = \(\) => \{[\s\S]*runChatReadyForUrl\(getTab\(\)\?\.url, false\)/,
-    'the deferred refresh should update this tab without reloading durable history on every settings or queue change',
-  )
-  assert.match(
-    bridgeSource,
-    /subscribeProjectGitSurfaceStatus\(\(projectPath\) => \{[\s\S]*getDeps\(\)\.getBrowserTabExtras\(/,
-    'project-git updates should resolve tab extras through the bridge dependency accessor',
-  )
-})
-
-test('chat bridge terminal fallback sends one toggle message', () => {
-  const bridgeSource = readRadiusSource('src/renderer/features/tabs/hooks/chat-command-bridge.ts')
-  const cellTopBarSource = readRadiusSource('src/renderer/features/shell/components/browser-cell-top-bar.tsx')
-
-  assert.match(
-    bridgeSource,
-    /const postTerminalToggleToInternalPage = \(options: \{ focusIfOpen\?: boolean \} = \{\}\) => \{[\s\S]*const payload = options\.focusIfOpen === true \? \{ focusIfOpen: true \} : \{\}[\s\S]*typeof wc\.sendToInternalPage === 'function'[\s\S]*wc\.sendToInternalPage\('newtab:toggle-terminal', payload\)[\s\S]*return[\s\S]*typeof wc\.internalPages\?\.postMessage === 'function'[\s\S]*wc\.internalPages\.postMessage\('newtab:toggle-terminal', payload\)[\s\S]*return[\s\S]*typeof wc\.internalPages\?\.send === 'function'[\s\S]*wc\.internalPages\.send\('newtab:toggle-terminal', payload\)/,
-    'fallback terminal toggle should prefer the host-to-page transport while still sending exactly one toggle message',
-  )
-  assert.doesNotMatch(
-    bridgeSource,
-    /postMessage\?\.\('chat:toggle-terminal'[\s\S]*postMessage\?\.\('newtab:toggle-terminal'/,
-    'chat and newtab aliases both toggle the same dock, so sending both cancels the click',
-  )
-  assert.match(
-    cellTopBarSource,
-    /typeof wc\?\.sendToInternalPage === 'function'[\s\S]*wc\.sendToInternalPage\('newtab:toggle-terminal'[\s\S]*return true[\s\S]*typeof wc\?\.internalPages\?\.postMessage === 'function'[\s\S]*return true[\s\S]*typeof wc\?\.internalPages\?\.send === 'function'[\s\S]*return true/,
-    'chrome terminal button should also use exactly one available bridge transport',
-  )
-  assert.doesNotMatch(
-    cellTopBarSource,
-    /executeJavaScript[\s\S]*newtab:toggle-terminal/,
-    'terminal toggles should stay on the internal-page bridge instead of injecting DOM events',
-  )
-})

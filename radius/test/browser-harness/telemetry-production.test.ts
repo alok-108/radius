@@ -1,34 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
-import ts from 'typescript'
 import * as contracts from '@inspector/contracts'
-import * as scope from '../../src/main/features/browser-harness/telemetry/scope.ts'
+import '../helpers/electron.ts'
+import type { BrowserToolTelemetryDeps } from '../../src/main/features/browser-harness/telemetry/production.ts'
 
-const executable = ts.transpileModule(readFileSync(new URL('../../src/main/features/browser-harness/telemetry/production.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText
+const { observeBrowserTool } = await import('../../src/main/features/browser-harness/telemetry/production.ts')
 
 test('production adapter emits sanitized logs; only unexpected/transport failures become issues', async () => {
   const analytics: unknown[] = [], logs: unknown[] = [], issues: unknown[] = []
   let breakMetadata = false, breakAnalytics = false
   const sentry = { logger: { info: (...args: unknown[]) => logs.push(args) }, captureMessage: (...args: unknown[]) => issues.push(args) }
-  const deps: Record<string, unknown> = {
-    electron: { app: { isPackaged: true, getVersion: () => '1.0.0' } },
-    '@inspector/contracts': contracts,
-    '@main/lib/build-metadata': { getRadiusBrowserBuildMetadata: () => { if (breakMetadata) throw new Error('bad metadata'); return { releaseChannel: 'nightly', source: { commitSha: 'abcdef1234567' } } } },
-    '@main/lib/product-analytics': { captureBrowserProductAnalyticsEvent: (...args: unknown[]) => { if (breakAnalytics) throw new Error('sink down'); analytics.push(args) } },
-    '@main/lib/observability/sentry-runtime': { withSentryMain: (fn: (sdk: typeof sentry) => void) => fn(sentry) },
-    '../rpc/browser-harness-control-lease.ts': { browserHarnessLeaseProvider: () => 'codex-bridge' },
-    './scope.ts': scope,
-  }
-  const exports = {} as typeof import('../../src/main/features/browser-harness/telemetry/production.ts')
-  vm.runInNewContext(executable, { exports, process: { env: {} }, require: (name: string) => {
-    assert.ok(name in deps, `Unexpected dependency: ${name}`)
-    return deps[name]
-  } })
-  const call = (fn: () => Promise<unknown>) => exports.observeBrowserTool('browser_run', undefined, { code: 'secret-code', title: 'secret-title' }, async admit => { admit(); return fn() })
+  const deps = {
+    getRadiusBrowserBuildMetadata: () => { if (breakMetadata) throw new Error('bad metadata'); return { releaseChannel: 'nightly', source: { commitSha: 'abcdef1234567' } } },
+    captureBrowserProductAnalyticsEvent: (...args: unknown[]) => { if (breakAnalytics) throw new Error('sink down'); analytics.push(args) },
+    withSentryMain: (fn: (sdk: typeof sentry) => void) => fn(sentry),
+    browserHarnessLeaseProvider: () => 'codex-bridge',
+  } as unknown as BrowserToolTelemetryDeps
+  const call = (fn: () => Promise<unknown>) => observeBrowserTool('browser_run', undefined, { code: 'secret-code', title: 'secret-title' }, async admit => { admit(); return fn() }, deps)
   await call(async () => ({ ok: false, error: 'No elements matched secret-selector' }))
   assert.equal(issues.length, 0)
   await assert.rejects(call(async () => { throw new Error('Protocol error with secret-page-content') }))

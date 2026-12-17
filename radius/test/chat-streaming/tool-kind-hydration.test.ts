@@ -1,13 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import * as canonicalModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
+import { projectCanonicalRadiusEventToAgentEvents, createCanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 import type { CanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 import type { AgentToolCallEvent, ToolMetadata } from '../../../packages/chat-core/src/agent/types.ts'
-
-const { projectCanonicalRadiusEventToAgentEvents, createCanonicalRadiusAgentEvent } = (
-  canonicalModule as typeof canonicalModule & { default?: typeof canonicalModule }
-).default ?? canonicalModule
 
 let seq = 0
 function toolEvent(args: {

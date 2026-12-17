@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { loadSourceDeclarations } from '../helpers/source-declarations'
+import '../helpers/electron.ts'
+import type { BookmarkContextMenuDeps } from '../../src/main/features/bookmarks/bookmark-overflow-menu.ts'
 
 // Runs the real bookmark and bookmarks-bar context menus against a fake
 // Electron Menu that records the template and lets the test click an item or
 // dismiss the menu.
+const { showBookmarkBarContextMenuAt, showBookmarkContextMenuAt } = await import('../../src/main/features/bookmarks/bookmark-overflow-menu.ts')
+
+type MenuWindow = Parameters<typeof showBookmarkContextMenuAt>[0]
 
 type Item = { label?: string; type?: string; checked?: boolean; submenu?: Item[]; click?: () => void }
 
@@ -18,9 +22,13 @@ function menus() {
       return { popup: (options: never) => { entry.popup = options } }
     },
   }
-  const api = loadSourceDeclarations('src/main/features/bookmarks/bookmark-overflow-menu.ts', [
-    'showBookmarkContextMenuAt', 'normalizeBookmarkBarVisibility', 'showBookmarkBarContextMenuAt',
-  ], { Menu })
+  const deps = { Menu } as unknown as BookmarkContextMenuDeps
+  const api = {
+    showBookmarkContextMenuAt: (window: object, x: number, y: number, kind?: 'bookmark' | 'folder') =>
+      showBookmarkContextMenuAt(window as MenuWindow, x, y, kind, deps),
+    showBookmarkBarContextMenuAt: (window: object, x: number, y: number, visibility: unknown) =>
+      showBookmarkBarContextMenuAt(window as MenuWindow, x, y, visibility, deps),
+  }
   return { api, shown }
 }
 

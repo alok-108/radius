@@ -6,7 +6,7 @@ becomes once Radius fetches it, and how that content reaches the agent prompt.
 Run the suite from the repository root:
 
 ```sh
-pnpm --dir radius test:content-fetch
+pnpm --dir radius test content-fetch
 ```
 
 The script runs the files listed in `radius/package.json` with the same
@@ -74,9 +74,9 @@ pnpm exec tsx --tsconfig tsconfig.test.json test/content-fetch/tools/replay-fixt
 pnpm exec tsx --tsconfig tsconfig.test.json test/content-fetch/tools/replay-fixture.ts <name>
 ```
 
-`test:content-fetch` does not automatically replay fixtures or check `golden.md`.
+The tests do not automatically replay fixtures or check `golden.md`.
 For CI coverage, add a regression case to an existing extractor test, or add a
-new test file and list it in the `test:content-fetch` script in `radius/package.json`.
+new `*.test.ts` file in this directory: CI collects it by itself.
 
 ## Adding a new chat fixture
 

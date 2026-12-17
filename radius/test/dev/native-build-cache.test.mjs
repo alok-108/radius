@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import process from 'node:process'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, URL } from 'node:url'
 
 const scripts = fileURLToPath(new URL('../../scripts/', import.meta.url))
 const macOnly = { skip: process.platform !== 'darwin' }
@@ -28,12 +30,12 @@ function fixture(t) {
     version: '44.2.0-sandbox.2.0.30', electronUpstream: '44.2.0',
     releaseKitElectronMirror: 'file:///unused',
   }))
-  const addon = 'native/macos-native-browser-shell'
+  const addon = path.posix.join('native', 'macos-native-browser-shell')
   write(`${addon}/binding.gyp`, JSON.stringify({ targets: [{ target_name: 'fixture' }] }))
   write(`${addon}/src/swift/Sources/App.swift`, '// initial')
   write(`${addon}/src/swift/Package.resolved`, '{}')
   for (const file of ['preview_chrome.h', 'preview_image_layout.h', 'preview_path_geometry.h']) {
-    write(`native/macos-tab-tearout-preview/src/${file}`, '// shared preview input')
+    write(path.posix.join('native', 'macos-tab-tearout-preview', 'src', file), '// shared preview input')
   }
   write('native/pane-kit/Package.swift', '// PaneKit manifest')
   write('native/pane-kit/Sources/RadiusPaneKit/PaneGeometry.swift', '// PaneKit geometry')

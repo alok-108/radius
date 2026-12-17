@@ -41,11 +41,7 @@ import {
 } from '../../src/main/lib/claude-code/dynamic-tools.ts'
 import { parseAgentHarnessSettingsConfig } from '../../src/shared/agent-runtime/harness-settings-catalog.ts'
 import { agentHarnessSettingsConfigToml } from '../../src/main/extensions/agent-harnesses/claude-code/config.generated.ts'
-
-const CLAUDE_HARNESS_INDEX_PATH = join(
-  process.cwd(),
-  'src/main/extensions/agent-harnesses/claude-code/index.ts',
-)
+import { getTokenLimitForModel } from '../../../packages/chat-core/src/context/config.ts'
 
 test('Claude browser MCP results preserve compact presentation metadata beside large content', () => {
   const result = claudeMcpCallToolResultFromToolResult({
@@ -589,14 +585,13 @@ test('API-key model catalog fingerprints differ across credentials without expos
   assert.equal(first.cacheFingerprint?.includes('sk-ant-first-test-key'), false)
 })
 
-test('current Opus and Fable model identifiers declare the one-million-token context window', async () => {
-  const source = await readFile(join(process.cwd(), '../packages/chat-core/src/context/config.ts'), 'utf8')
-  assert.match(source, /'claude-opus-5': 1_000_000/)
-  assert.match(source, /'anthropic\/claude-opus-5': 1_000_000/)
-  assert.match(source, /'claude-code\/opus-5': 1_000_000/)
-  assert.match(source, /'claude-fable-5-1': 1_000_000/)
-  assert.match(source, /'anthropic\/claude-fable-5-1': 1_000_000/)
-  assert.match(source, /'claude-code\/fable-5-1': 1_000_000/)
+test('current Opus and Fable model identifiers get the one-million-token context window', () => {
+  for (const modelId of [
+    'claude-opus-5', 'anthropic/claude-opus-5', 'claude-code/opus-5',
+    'claude-fable-5-1', 'anthropic/claude-fable-5-1', 'claude-code/fable-5-1',
+  ]) {
+    assert.equal(getTokenLimitForModel(modelId), 1_000_000, modelId)
+  }
 })
 
 test('API key status uses the ephemeral encrypted secret without writing a credentials file', async () => {
@@ -847,23 +842,6 @@ test('extension owns settings status, API key submit, and native actions', async
     'open:settings-file:claude-api-key',
   ])
   assert.deepEqual(loginSignals, [loginController.signal])
-})
-
-test('Claude login runs hidden without opening a Terminal command file', async () => {
-  const source = await readFile(CLAUDE_HARNESS_INDEX_PATH, 'utf8')
-
-  assert.match(source, /runHiddenCliLogin/)
-  assert.match(source, /command: claudePath/)
-  assert.match(source, /args: \['auth', 'login'\]/)
-  assert.match(source, /scopeClaudeCodeEnvToHome\(homeMode\)/)
-  assert.match(
-    source,
-    /clearClaudeCliAuthStatusCache\(\)[\s\S]*try \{[\s\S]*await runHiddenCliLogin\([\s\S]*\} finally \{[\s\S]*clearClaudeCliAuthStatusCache\(\)/,
-  )
-  assert.match(source, /signal,/)
-  assert.doesNotMatch(source, /Run Claude Login\.command/)
-  assert.doesNotMatch(source, /openPathInDefaultApp\(scriptPath\)/)
-  assert.doesNotMatch(source, /writeFile\(scriptPath/)
 })
 
 test('Claude CLI lane accepts the native CLI auth method', async () => {

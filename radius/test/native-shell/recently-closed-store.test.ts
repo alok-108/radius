@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { TextEncoder } from 'node:util'
@@ -113,12 +112,4 @@ test('record acknowledgements wait for the worker and omit opaque captures from 
   assert.equal(reply.id, 'accepted')
   assert.equal(reply.nativeSessionJSON, undefined)
   assert.equal(settled, true)
-})
-
-test('main adapters cannot call synchronous Electron recently-closed ledger APIs or import the disk backend', () => {
-  for (const file of ['src/main/features/tabs/recently-closed-store.ts', 'src/main/features/native-browser/native-browser-tabs.ts']) {
-    const text = readFileSync(resolve(import.meta.dirname, '../..', file), 'utf8')
-    assert.doesNotMatch(text, /(?:get|set|record|remove|clear)BrowserRecentlyClosed/)
-    assert.doesNotMatch(text, /from ['"].*recently-closed-storage-service/)
-  }
 })

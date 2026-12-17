@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import * as browserHarnessModule from '@inspector/chat-core/agent/browser-harness'
+import { getBrowserHarnessTargetFromPayload } from '@inspector/chat-core/agent/browser-harness'
 
 import type { RadiusAgentHostBrowserHarnessContext } from '../../src/shared/agent-runtime/agent-host-contracts.ts'
 import type { BrowserTabObservation } from '../../src/shared/browser-runtime/window-session.ts'
@@ -16,11 +16,6 @@ import { setBrowserHarnessRendererTabIdentity } from '../../src/main/features/br
 import { CodexCanonicalEventNormalizer } from '../../src/main/lib/codex/codex-canonical-events.ts'
 import { codexBrowserPresentationDetails } from '../../src/main/lib/codex/dynamic-tools.ts'
 import { FakeWebContents } from './helpers/session-fakes.ts'
-
-type BrowserHarnessModule = typeof import('@inspector/chat-core/agent/browser-harness')
-
-const browserHarness = Reflect.get(browserHarnessModule, 'default') ?? browserHarnessModule
-const { getBrowserHarnessTargetFromPayload } = browserHarness as BrowserHarnessModule
 
 // One id per tab: the renderer handle, the main-process WebContents and the
 // browser tab share `browserTabId`.

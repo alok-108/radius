@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
+import fixture from '../../native/macos-settings/preview/fixture.json' with { type: 'json' }
 import { arrangeNativeSettingsPanes } from '../../src/shared/settings/presentation'
 import { getNativeToolbarItemIdForSection, getSettingsGroupForSection, normalizeSettingsSection, SETTINGS_NATIVE_TOOLBAR_ITEMS } from '../../src/shared/settings/registry'
 import type { NativeSettingsPaneSnapshot, SettingsSectionId } from '../../src/shared/settings/types'
@@ -47,8 +47,8 @@ test('sidebar exposes task pages and legacy visual links reach Appearance', () =
 })
 
 test('standalone fixture includes the relocated controls for visual iteration', () => {
-  const fixture = JSON.parse(readFileSync(new URL('../../native/macos-settings/preview/fixture.json', import.meta.url), 'utf8'))
-  const hasRow = (pane: string, id: string) => fixture.panes[pane].rows.some((row: { id: string }) => row.id === id)
+  const panes = fixture.panes as unknown as Record<string, { rows: Array<{ id: string }> }>
+  const hasRow = (pane: string, id: string) => panes[pane].rows.some(row => row.id === id)
   assert.ok(hasRow('advanced', 'preferred-editor'))
   assert.ok(!hasRow('general', 'preferred-editor'))
   assert.ok(hasRow('appearance', 'theme-preference'))

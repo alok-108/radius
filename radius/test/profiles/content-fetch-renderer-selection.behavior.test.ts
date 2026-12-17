@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
-import { runInNewContext } from 'node:vm'
 import test from 'node:test'
+
+import '../helpers/electron.ts'
+import type { ContentFetchIpcBridgeDeps } from '../../src/main/lib/content-fetch/ipc-bridge.ts'
 
 // Replaces the removed nux-renderer-routing extraction tests. Those executed
 // pickRendererWebContents, which b16b961d54 replaced with a candidate list. This
-// runs the real ipc-bridge module with a fake Electron and asserts which shell
+// runs the real ipc-bridge module with fake windows and asserts which shell
 // renderers a page read is offered to, and in what order.
-
-const require = createRequire(import.meta.url)
-const ts: typeof import('typescript') = require('typescript')
-const root = resolve(import.meta.dirname, '../..')
+const { installContentFetchIpcBridge } = await import('../../src/main/lib/content-fetch/ipc-bridge.ts')
 
 type FakeContents = { id: number; destroyed: boolean; isDestroyed(): boolean }
 type FakeWindow = { id: number; destroyed: boolean; webContents: FakeContents; isDestroyed(): boolean }
@@ -36,44 +32,15 @@ function fixture() {
   let transport: ((request: unknown) => Promise<unknown>) | null = null
   let offered: FakeContents[] = []
 
-  const electron = {
+  const uninstall = installContentFetchIpcBridge({
     BrowserWindow: { getFocusedWindow: () => focused, getAllWindows: () => windows },
-    ipcMain: { on() {}, removeListener() {}, handle() {}, removeHandler() {} },
-  }
-  const source = readFileSync(resolve(root, 'src/main/lib/content-fetch/ipc-bridge.ts'), 'utf8')
-  const output = ts.transpileModule(source, { compilerOptions: {
-    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
-  } }).outputText
-  const module = { exports: {} as { installContentFetchIpcBridge: () => () => void } }
-  const deps: Record<string, unknown> = {
-    electron,
-    '../../../shared/content-fetch/tab-attachment-contracts.ts': {},
-    './content-fetch-controller.ts': {
-      setRendererTransport: (next: typeof transport) => { transport = next },
-      fetchTabAttachment: async () => undefined,
+    browserShellWindowForWindow: (window: FakeWindow | null) => {
+      if (!window || window.destroyed || window === settings) return null
+      return [host, selected, inactive].includes(window) ? active : window
     },
-    './debug-log.ts': { tabContextDebugLog() {} },
-    './content-prefetcher.ts': { getContentPrefetcher: () => ({ enqueue: async () => undefined }) },
-    './extract-routing.ts': {
-      requestFromOwningWindow: async (candidates: FakeContents[]) => { offered = candidates; return { ok: true } },
-    },
-    './feature-flags.ts': { getTabContextFlag: () => false },
-    './conversation-sources-registry.ts': { snapshotSources: () => [] },
-    '../browser-shell-windows': {
-      browserShellWindowForWindow: (window: FakeWindow | null) => {
-        if (!window || window.destroyed || window === settings) return null
-        return [host, selected, inactive].includes(window) ? active : window
-      },
-    },
-  }
-  runInNewContext(output, {
-    module, exports: module.exports, console, setTimeout, clearTimeout,
-    require(id: string) {
-      if (Object.hasOwn(deps, id)) return deps[id]
-      throw new Error(`Uninjected dependency: ${id}`)
-    },
-  }, { filename: 'ipc-bridge.ts' })
-  const uninstall = module.exports.installContentFetchIpcBridge()
+    requestFromOwningWindow: async (candidates: FakeContents[]) => { offered = candidates; return { ok: true } },
+    setRendererTransport: (next: typeof transport) => { transport = next },
+  } as unknown as ContentFetchIpcBridgeDeps)
 
   return {
     host, selected, inactive, standalone, settings, windows, uninstall,

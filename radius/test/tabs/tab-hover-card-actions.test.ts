@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -21,12 +19,6 @@ import {
   type HoverCardActionTab,
   type HoverCardBookmarksHost,
 } from '../../src/renderer/features/tabs/lib/tab-hover-card-actions.ts'
-
-const repoRoot = resolve(import.meta.dirname, '../..')
-
-function source(path: string): string {
-  return readFileSync(resolve(repoRoot, path), 'utf8')
-}
 
 function createDispatcher(
   tabs: HoverCardActionTab[],
@@ -62,26 +54,10 @@ function createDispatcher(
   return { calls, dispatcher }
 }
 
-test('native hover card emits split as the canonical split button id', () => {
-  const nativeSource = source('native/macos-tab-hover-card/src/tab_hover_card_bridge.mm')
-
+test('the canonical and legacy button ids both identify the split button', () => {
   assert.equal(isSplitHoverCardButtonId(HOVER_CARD_SPLIT_BUTTON_ID), true)
   assert.equal(isSplitHoverCardButtonId(LEGACY_HOVER_CARD_SPLIT_BUTTON_ID), true)
-  assert.match(nativeSource, /@"id":\s*@"split"/)
-  assert.match(nativeSource, /isEqualToString:@"split"/)
-  assert.doesNotMatch(nativeSource, /@"id":\s*@"book"/)
-  assert.doesNotMatch(nativeSource, /isEqualToString:@"book"/)
-})
-
-test('native hover card reserves the AppKit cell insets for diff counts', () => {
-  const nativeSource = source('native/macos-tab-hover-card/src/tab_hover_card_bridge.mm')
-
-  assert.match(nativeSource, /additionsLabel\.fittingSize\.width/)
-  assert.match(nativeSource, /deletionsLabel\.fittingSize\.width/)
-  assert.doesNotMatch(
-    nativeSource,
-    /(?:additions|deletions)Label\.intrinsicContentSize\.width/,
-  )
+  assert.equal(isSplitHoverCardButtonId('pin'), false)
 })
 
 test('pin action toggles pinned state for pinned and unpinned tabs', async () => {

@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -9,16 +7,9 @@ import {
   tabSessionSnapshotForRecentlyClosedTab,
   tabSessionSnapshotForRecentlyClosedTabGroup,
 } from '../../src/shared/tabs/recently-closed.ts'
-import { normalizeBrowserShellTabSessionSnapshot } from '../../src/shared/tabs/tab-session.ts'
-
-const recentlyClosedServiceSourcePath = resolve(
-  import.meta.dirname,
-  '../../src/renderer/features/tabs/runtime/renderer-recently-closed-service.ts',
-)
-const closeServiceSourcePath = resolve(
-  import.meta.dirname,
-  '../../src/renderer/features/tabs/runtime/renderer-tab-close-service.ts',
-)
+import { normalizeBrowserShellTabSessionSnapshot, type BrowserShellPersistedNavigationHistory } from '../../src/shared/tabs/tab-session.ts'
+import { RendererRecentlyClosedService } from '../../src/renderer/features/tabs/runtime/renderer-recently-closed-service.ts'
+import type { WebContentsHandle } from '../../src/renderer/features/tabs/runtime/tab-manager.ts'
 
 test('a closed final member retains its durable group identity through the existing native group schema', () => {
   const entry = normalizeBrowserShellRecentlyClosedTabGroupEntry({
@@ -126,44 +117,46 @@ test('recently closed tabs and groups carry live restore tokens into restore sna
   )
 })
 
-test('window services stash restore-worthy tabs before native close', () => {
-  const recentlyClosed = readFileSync(recentlyClosedServiceSourcePath, 'utf8')
-  const closeService = readFileSync(closeServiceSourcePath, 'utf8')
+test('only restore-worthy pages get a live restore token and are stashed before close', () => {
+  const service = new RendererRecentlyClosedService()
+  const stashed: string[] = []
+  const tab = (id: number, url: string) => ({
+    id, isDestroyed: false, title: `Tab ${id}`, url,
+    stashForRestore: (token: string) => { stashed.push(token); return true },
+  }) as unknown as WebContentsHandle
+  const navigation: { history?: BrowserShellPersistedNavigationHistory } = {}
+  service.bind({}, {
+    tabManager: { list: () => [], observedState: () => undefined },
+    offTheRecord: false,
+    getActiveTabId: () => null,
+    getGroups: () => [],
+    getNavigationHistory: () => navigation.history,
+    getOrderedTabIds: () => [],
+    isTabPinned: () => false,
+    listEntries: async () => ({ version: 1, tabs: [], tabGroups: [], windows: [] }),
+    recordTab: async () => {},
+    recordTabGroup: async () => {},
+    removeEntry: async () => {},
+    restoreTabSessionSnapshot: async () => [],
+    restoreWindow: async () => ({ restored: false }),
+  })
 
-  assert.match(recentlyClosed, /function createLiveRestoreToken\(webContentsId: number\): string/)
-  assert.match(recentlyClosed, /function liveRestoreSkipReason\(/)
-  assert.match(recentlyClosed, /if \(isNewtabUrl\(userFacingUrl\)\) return 'newtab'/)
-  assert.match(recentlyClosed, /const restoreToken = skipReason === null \? createLiveRestoreToken\(handle\.id\) : undefined/)
-  assert.match(recentlyClosed, /\.\.\.\(restoreToken \? \{ restoreToken \} : \{\}\)/)
-  assert.match(recentlyClosed, /readonly stash =/)
-  assert.match(recentlyClosed, /stashForRestore\.call\(handle, request\.restoreToken\)/)
+  const page = tab(8, 'https://example.test/')
+  const pageRequest = service.prepareTab(page, 0)
+  assert.match(pageRequest?.restoreToken ?? '', /^radius-live-restore:8:/)
+  service.stash(page, pageRequest)
+  assert.deepEqual(stashed, [pageRequest?.restoreToken])
 
-  const activeClose = closeService.slice(
-    closeService.indexOf('readonly closeActiveTab = async'),
-    closeService.indexOf('readonly closeOtherTabs = async'),
-  )
-  assert.match(activeClose, /binding\.workspaceModel\.closeActiveTab\(\{/)
-  assert.match(activeClose, /beforeClose: \(_closingTabId, context\) => \{/)
-  assert.match(activeClose, /context\.phase === 'beforeunload-retry'/)
-  assert.match(activeClose, /binding\.stashRecentlyClosed\(handle, recentlyClosedRequest\)/)
-  assert.match(activeClose, /\{ restoreToken: recentlyClosedRequest\.restoreToken \}/)
-
-  const batchClose = closeService.slice(
-    closeService.indexOf('private async performClose('),
-    closeService.indexOf('private async activateIfRetained('),
-  )
-  assert.ok(
-    batchClose.indexOf('binding.stashRecentlyClosed(handle, request)') <
-      batchClose.indexOf('await binding.workspaceModel.closeTabs(liveClosingTabIds'),
-  )
-
-  const groupClose = closeService.slice(
-    closeService.indexOf('readonly deleteTabGroup = async'),
-    closeService.indexOf('private beginClose('),
-  )
-  assert.match(groupClose, /for \(const \[index, handle\] of handlesToClose\.entries\(\)\)/)
-  assert.ok(
-    groupClose.indexOf('binding.stashRecentlyClosed(handle, recentlyClosedGroup?.tabs[index] ?? null)') <
-      groupClose.indexOf('await binding.workspaceModel.closeTabs(liveGroupTabIds'),
-  )
+  for (const url of ['radius://newtab/', 'about:blank']) {
+    const skipped = tab(9, url)
+    const request = service.prepareTab(skipped, 0)
+    assert.ok(request, url)
+    assert.equal('restoreToken' in request, false, url)
+    service.stash(skipped, request)
+  }
+  navigation.history = { activeIndex: 0, entries: [{ url: 'radius://newtab/', title: 'New Tab' }] }
+  const stillOnNewtab = service.prepareTab(tab(10, 'https://example.test/'), 0)
+  assert.ok(stillOnNewtab)
+  assert.equal('restoreToken' in stillOnNewtab, false, 'a page whose current history entry is still the new tab page')
+  assert.equal(stashed.length, 1)
 })

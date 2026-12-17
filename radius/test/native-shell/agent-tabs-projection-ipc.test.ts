@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { runInNewContext } from 'node:vm'
 import test from 'node:test'
-import ts from 'typescript'
 import * as channels from '../../src/shared/tabs/agent-tabs'
 import { AgentTabsOwnershipStore } from '../../src/shared/tabs/agent-tabs-ownership-store'
+import { invokeFrom, resetElectron } from '../helpers/electron.ts'
+import type { AgentTabsProjectionIpcDeps } from '../../src/main/features/browser-harness/agent-tabs/agent-tabs-projection-ipc.ts'
+
+// Runs the real Agent Tabs projection handlers against the Electron stand-in,
+// with the ownership store standing in for the native window registry.
+const { registerAgentTabsProjectionIpc } = await import('../../src/main/features/browser-harness/agent-tabs/agent-tabs-projection-ipc.ts')
 
 function fixture() {
-  const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const frame = { url: 'radius://trusted-shell' }
   const sent: unknown[] = []
   const sender = Object.assign(new EventEmitter(), { id: 5, mainFrame: frame, isDestroyed: () => false,
@@ -17,37 +18,27 @@ function fixture() {
   const window = { webContents: sender, isDestroyed: () => false }
   const policy = new AgentTabsOwnershipStore()
   policy.set(42, { ownership: 'owned', controlLease: { requestId: 'request', turnId: 'turn', token: 'secret' } }, 'private-owner-key')
-  const file = resolve(import.meta.dirname, '../../src/main/features/browser-harness/agent-tabs/agent-tabs-projection-ipc.ts')
-  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const module = { exports: {} as typeof import('../../src/main/features/browser-harness/agent-tabs/agent-tabs-projection-ipc') }
-  runInNewContext(compiled, { module, exports: module.exports,
-    require: (id: string) => {
-      if (id === 'electron') return { BrowserWindow: { fromWebContents: (value: unknown) => value === sender ? window : null },
-        ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler) } }
-      if (id === '@shared/tabs/agent-tabs') return channels
-      if (id === './native-agent-tabs-registry') return { agentTabsProjection: () => policy.snapshot(new Set([42])),
-        observeAgentTabsProjection: policy.subscribe }
-      throw new Error(`Unexpected dependency: ${id}`)
-    },
-  }, { filename: file })
-  module.exports.registerAgentTabsProjectionIpc((_window, url) => url === 'radius://trusted-shell')
+  resetElectron()
+  registerAgentTabsProjectionIpc((_window, url) => url === 'radius://trusted-shell', {
+    agentTabsProjection: () => policy.snapshot(new Set([42])),
+    observeAgentTabsProjection: policy.subscribe,
+    windowFromWebContents: (contents: unknown) => contents === sender ? window : null,
+  } as unknown as AgentTabsProjectionIpcDeps)
   const event = { sender, senderFrame: frame }
-  const invoke = (channel: string, token: unknown) => handlers.get(channel)?.(event, token)
+  const invoke = (channel: string, token: unknown) => invokeFrom(event, channel, token)
   return { event, invoke, sender, sent, policy }
 }
 
-test('only the trusted owning document receives agent policy and lease projections', () => {
+test('only the trusted owning document receives agent policy and lease projections', async () => {
   const f = fixture()
   f.event.senderFrame = { url: f.sender.mainFrame.url }
-  assert.throws(() => f.invoke(channels.AGENT_TABS_CONNECT, 'token'), /Untrusted/)
+  await assert.rejects(f.invoke(channels.AGENT_TABS_CONNECT, 'token'), /Untrusted/)
   f.event.senderFrame = f.sender.mainFrame
   f.sender.mainFrame.url = 'https://unrelated.test/'
-  assert.throws(() => f.invoke(channels.AGENT_TABS_CONNECT, 'token'), /Untrusted/)
+  await assert.rejects(f.invoke(channels.AGENT_TABS_CONNECT, 'token'), /Untrusted/)
   f.sender.mainFrame.url = 'radius://trusted-shell'
-  for (const token of ['', null, 'x'.repeat(129)]) assert.throws(() => f.invoke(channels.AGENT_TABS_CONNECT, token), /Invalid/)
-  const initial = f.invoke(channels.AGENT_TABS_CONNECT, 'owner')
+  for (const token of ['', null, 'x'.repeat(129)]) await assert.rejects(f.invoke(channels.AGENT_TABS_CONNECT, token), /Invalid/)
+  const initial = await f.invoke(channels.AGENT_TABS_CONNECT, 'owner')
   assert.equal(JSON.stringify(initial).includes('private-owner-key'), false)
   assert.equal(JSON.stringify(initial).includes('secret'), true)
   f.policy.setOwnerControlState('private-owner-key', 'stale')
@@ -58,11 +49,11 @@ test('only the trusted owning document receives agent policy and lease projectio
   assert.deepEqual([...f.policy.ownedTabIds()], [42], 'UI detachment does not release policy')
 })
 
-test('late disconnect cannot dispose a replacement subscription; crash detaches only UI', () => {
+test('late disconnect cannot dispose a replacement subscription; crash detaches only UI', async () => {
   const f = fixture()
-  f.invoke(channels.AGENT_TABS_CONNECT, 'old')
-  f.invoke(channels.AGENT_TABS_CONNECT, 'new')
-  f.invoke(channels.AGENT_TABS_DISCONNECT, 'old')
+  await f.invoke(channels.AGENT_TABS_CONNECT, 'old')
+  await f.invoke(channels.AGENT_TABS_CONNECT, 'new')
+  await f.invoke(channels.AGENT_TABS_DISCONNECT, 'old')
   f.policy.deleteOwner('private-owner-key')
   assert.equal(f.sent.length, 1)
   f.sender.emit('render-process-gone')

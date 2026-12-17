@@ -509,7 +509,7 @@ test('same-version channel switch remains downloadable across independent lanes'
 
 test('production Radius icon assets use the brand app icon artwork', () => {
   const radiusProductionPng = readFileSync(resolve(repoRoot, 'resources/build/icons/radius-prod.png'))
-  const brandAppIconPng = readFileSync(resolve(repoRoot, '../packages/brand/src/assets/icons/app-icon.png'))
+  const brandAppIconPng = readFileSync(fileURLToPath(import.meta.resolve('@inspector/brand/assets/icons/app-icon.png')))
   const radiusProductionIcns = readFileSync(resolve(repoRoot, 'resources/build/icons/radius-prod.icns'))
 
   assert.deepEqual(radiusProductionPng, brandAppIconPng)

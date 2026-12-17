@@ -1,11 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { BrowserHarnessRpcServer } from '../../src/main/features/browser-harness/rpc/browser-harness-rpc-core.ts'
-
-const repoRoot = join(import.meta.dirname, '../../..')
+import { browserHarnessRpcRequest } from '../../src/main/lib/browser-use/rpc.ts'
+import { browserHarnessRpcRequest as piBrowserHarnessRpcRequest } from '../../src/main/lib/pi/runtime-extension/browser-harness/rpc-client.ts'
 
 async function postRpc(url: string, token: string | null, body: unknown): Promise<Response> {
   return fetch(url, {
@@ -81,44 +84,95 @@ test('browser harness RPC bridge returns structured errors instead of process ex
   }
 })
 
-test('browser harness RPC singleton delegates to the Electron-backed service', async () => {
-  const source = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/rpc/browser-harness-rpc-server.ts'),
-    'utf8',
-  )
+test('the shared RPC client authenticates, carries input and context, and surfaces server and HTTP errors', async () => {
+  const calls: unknown[] = []
+  const server = new BrowserHarnessRpcServer(async (payload) => {
+    calls.push(payload)
+    if (payload.method === 'browser_run') throw new Error('boom')
+    return { echoed: payload.method }
+  })
+  try {
+    const config = await server.ensureStarted()
 
-  assert.match(source, /new BrowserHarnessRpcServer/)
-  assert.match(source, /browserHarnessService\.handleRpc/)
+    assert.deepEqual(
+      await browserHarnessRpcRequest(config, 'browser_state', { a: 1 }, { conversationId: 'chat' }),
+      { echoed: 'browser_state' },
+    )
+    assert.deepEqual(calls, [{ method: 'browser_state', params: { input: { a: 1 }, context: { conversationId: 'chat' } } }])
+
+    await assert.rejects(browserHarnessRpcRequest(config, 'browser_run', {}, null), /^Error: boom$/)
+    await assert.rejects(
+      browserHarnessRpcRequest({ ...config, token: 'wrong' }, 'browser_state', {}, null),
+      /Browser harness RPC failed with HTTP 401\./,
+    )
+    assert.equal(calls.length, 2)
+    await assert.rejects(
+      browserHarnessRpcRequest({ url: 'not a url', token: config.token }, 'browser_state', {}, null),
+      /Browser harness RPC URL is invalid\./,
+    )
+  } finally {
+    server.close()
+  }
 })
 
-test('browser harness RPC transport sets timeout and propagates JSON-RPC errors', async () => {
-  // The HTTP transport is the shared browser-use module; every out-of-process harness
-  // (pi child process, external agent-harness worker) rides it.
-  const source = await readFile(
-    join(repoRoot, 'radius/src/main/lib/browser-use/rpc.ts'),
-    'utf8',
-  )
+test('the shared RPC client gives each method its socket timeout and fails the call when it fires', async (t) => {
+  const requests: Array<EventEmitter & { timeout: unknown }> = []
+  t.mock.method(http, 'request', (options: { timeout?: number }) => {
+    const request = Object.assign(new EventEmitter(), {
+      timeout: options.timeout,
+      end: () => {},
+      destroy: (error: Error) => { request.emit('error', error) },
+    })
+    requests.push(request)
+    return request
+  })
+  const endpoint = { url: 'http://127.0.0.1:1/rpc', token: 'token' }
+  const call = (method: string, input: unknown = {}, timeoutMs?: number) => {
+    const pending = browserHarnessRpcRequest(endpoint, method, input, null, timeoutMs)
+    pending.catch(() => {})
+    return pending
+  }
 
-  assert.match(source, /const DEFAULT_RPC_TIMEOUT_MS = 35_000/)
-  assert.match(source, /timeout: timeoutMs/)
-  assert.match(source, /SLOW_RPC_METHOD_TIMEOUTS\[method\] \?\? DEFAULT_RPC_TIMEOUT_MS/)
-  assert.match(source, /request\.destroy\(new Error\('Browser harness RPC request timed out\.'\)\)/)
-  assert.match(source, /statusCode < 200 \|\| statusCode >= 300/)
-  assert.match(source, /if \(parsed && parsed\.error\)/)
-  assert.match(source, /reject\(new Error\(parsed\.error\.message \|\| 'Browser harness RPC failed\.'\)\)/)
-  assert.match(source, /authorization: 'Bearer ' \+ endpointConfig\.token/)
+  call('browser_state')
+  call('browser_claim_tab')
+  call('figma_copy_svg')
+  call('browser_run', { timeoutMs: 5_000 })
+  const explicit = call('browser_state', {}, 1_234)
+
+  assert.deepEqual(requests.map(request => request.timeout), [35_000, 45_000, 120_000, 20_000, 1_234])
+  requests[4].emit('timeout')
+  await assert.rejects(explicit, /Browser harness RPC request timed out\./)
 })
 
-test('Pi browser harness RPC client delegates to the shared transport with env endpoint', async () => {
-  const source = await readFile(
-    join(repoRoot, 'radius/src/main/lib/pi/runtime-extension/browser-harness/rpc-client.ts'),
-    'utf8',
-  )
+test('the Pi RPC client reads its endpoint from the environment and sends the runtime browser context', async (t) => {
+  const calls: unknown[] = []
+  const server = new BrowserHarnessRpcServer(async (payload) => {
+    calls.push(payload)
+    return { ok: true }
+  })
+  const names = ['INSPECTOR_BROWSER_HARNESS_RPC_URL', 'INSPECTOR_BROWSER_HARNESS_RPC_TOKEN', 'INSPECTOR_PI_RUNTIME_OPTIONS_FILE'] as const
+  const saved = names.map(name => [name, process.env[name]] as const)
+  const directory = mkdtempSync(join(tmpdir(), 'radius-pi-rpc-'))
+  t.after(() => {
+    server.close()
+    rmSync(directory, { recursive: true, force: true })
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+  for (const name of names) delete process.env[name]
 
-  assert.match(source, /INSPECTOR_BROWSER_HARNESS_RPC_URL/)
-  assert.match(source, /INSPECTOR_BROWSER_HARNESS_RPC_TOKEN/)
-  assert.match(source, /from '\.\.\/\.\.\/\.\.\/browser-use\/rpc\.ts'/)
-  assert.match(source, /readBrowserHarnessContext\(\)/)
+  await assert.rejects(piBrowserHarnessRpcRequest('browser_state', {}), /not configured for this Pi session/)
+
+  const config = await server.ensureStarted()
+  process.env.INSPECTOR_BROWSER_HARNESS_RPC_URL = config.url
+  process.env.INSPECTOR_BROWSER_HARNESS_RPC_TOKEN = config.token
+  process.env.INSPECTOR_PI_RUNTIME_OPTIONS_FILE = join(directory, 'runtime-options.json')
+  writeFileSync(process.env.INSPECTOR_PI_RUNTIME_OPTIONS_FILE, JSON.stringify({ browserHarness: { conversationId: 'chat' } }))
+
+  assert.deepEqual(await piBrowserHarnessRpcRequest('browser_state', { a: 1 }), { ok: true })
+  assert.deepEqual(calls, [{ method: 'browser_state', params: { input: { a: 1 }, context: { conversationId: 'chat' } } }])
 })
 
 test('geometry subscriptions require auth and release listeners on disconnect and server shutdown', async () => {

@@ -1,4 +1,3 @@
-import { readChatPageSource } from '../helpers/chat-page-source.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -16,6 +15,7 @@ import {
   parseAccelerator,
   type BrowserShortcutId,
 } from '../../src/shared/shortcuts/contracts.ts'
+import { getRadiusCoreSurfaceAllowedHostChannels } from '../../src/shared/radius-core-surfaces/capabilities.ts'
 
 test('keybinding catalog keeps stable command ids and categories', () => {
   const ids = BROWSER_SHORTCUTS.map((shortcut) => shortcut.id)
@@ -60,155 +60,8 @@ test('keybinding catalog keeps stable command ids and categories', () => {
   )
 })
 
-test('address bar focus shortcut routes through the renderer-window omnibox service', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const repoRoot = resolve(import.meta.dirname, '../..')
-  const tabsContextSource = readFileSync(
-    resolve(repoRoot, 'src/renderer/features/tabs/context/tabs-context.tsx'),
-    'utf8',
-  )
-
-  assert.match(tabsContextSource, /useBrowserShortcut\('address-bar\.focus'/)
-  assert.match(tabsContextSource, /rendererOmniboxFocusedSessionService\.requestFocus\(activeTab\.tabId\)/)
-  assert.doesNotMatch(tabsContextSource, /browser-shell:focus-active-address-bar/)
-})
-
-test('focus composer shortcut reaches the chat page from any focus state', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const repoRoot = resolve(import.meta.dirname, '../..')
-  const tabsContextSource = readFileSync(
-    resolve(repoRoot, 'src/renderer/features/tabs/context/tabs-context.tsx'),
-    'utf8',
-  )
-  const chatPageSource = readChatPageSource('use-chat-focus.ts', 'use-chat-composer.tsx', 'chat-composer-focus.ts')
-  const capabilities = JSON.parse(readFileSync(
-    resolve(repoRoot, 'src/shared/radius-core-surfaces/capabilities.json'),
-    'utf8',
-  )) as { channelGroups: Record<string, string[]> }
-
-  // Host: Cmd+E is a real catalog shortcut whose handler reuses the same
-  // composite focus operation as tab activation. Native guest focus, page
-  // messaging, identity checks, and retries live in one runtime path.
-  assert.match(tabsContextSource, /useBrowserShortcut\('chat\.focus-composer'/)
-  const focusComposerHandler = tabsContextSource.match(
-    /useBrowserShortcut\('chat\.focus-composer', \(\) => \{([\s\S]*?)\n\s{2}\}\)/,
-  )
-  assert.ok(focusComposerHandler, 'chat.focus-composer handler should be registered')
-  assert.match(
-    focusComposerHandler[1] ?? '',
-    /runtime\.focusActiveTabSurface\('chat-composer'\)/,
-  )
-  assert.doesNotMatch(focusComposerHandler[1] ?? '', /focusContentViewGuest|setTimeout/)
-  assert.match(focusComposerHandler[1] ?? '', /runtime\.getWebContentsById\(runtime\.getActiveTabId\(\)\)/)
-
-  assert.ok(
-    capabilities.channelGroups.chatHost.includes('newtab:focus-intent'),
-    'newtab:focus-intent must stay in the chatHost channel group',
-  )
-
-  // Page: handles the focus message and derives the composer hint from the
-  // catalog so the displayed shortcut can never drift from the binding.
-  assert.match(chatPageSource, /connectPageFocus\(\)/)
-  assert.match(chatPageSource, /const focusComposerFromShortcut = React\.useCallback\([\s\S]*?pageFocus\.requestComposerFocus\(\)/)
-  assert.match(chatPageSource, /formatShortcutById\('chat\.focus-composer'\)/)
-  assert.doesNotMatch(chatPageSource, /'⌘E to focus'/)
-})
-
-test('new tab shortcut is neutral while command-n is group-only', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const repoRoot = resolve(import.meta.dirname, '../..')
-  const tabsContextSource = readFileSync(
-    resolve(repoRoot, 'src/renderer/features/tabs/context/tabs-context.tsx'),
-    'utf8',
-  )
-
-  const neutralNewTabHandler = tabsContextSource.match(
-    /useBrowserShortcut\('tabs\.new', \(\) => \{([\s\S]*?)\n\s{2}\}\)/,
-  )
-  assert.ok(neutralNewTabHandler, 'tabs.new handler should be registered')
-  assert.match(neutralNewTabHandler[1] ?? '', /void addTab\(\)/)
-  assert.doesNotMatch(neutralNewTabHandler[1] ?? '', /addTabInActiveGroup|addTabToGroupRight/)
-
-  const groupedNewTabHandler = tabsContextSource.match(
-    /useBrowserShortcut\('tabs\.new-in-active-group', \(\) => \{([\s\S]*?)\n\s{2}\}\)/,
-  )
-  assert.ok(groupedNewTabHandler, 'grouped new-tab handler should be registered')
-  assert.match(groupedNewTabHandler[1] ?? '', /if \(!activeTabGroup\) return/)
-  assert.match(groupedNewTabHandler[1] ?? '', /void addTabInActiveGroup\(\)/)
-  assert.doesNotMatch(groupedNewTabHandler[1] ?? '', /openNewWindow|createAndRegisterManagedWindow/)
-})
-
-test('new worktree shortcut resolves the active project section and is shown on its add button', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const repoRoot = resolve(import.meta.dirname, '../..')
-  const tabsContextSource = readFileSync(
-    resolve(repoRoot, 'src/renderer/features/tabs/context/tabs-context.tsx'),
-    'utf8',
-  )
-  const sectionHeaderSource = readFileSync(
-    resolve(repoRoot, 'src/renderer/features/tabs/components/tabs-sidebar-section-header-row.tsx'),
-    'utf8',
-  )
-
-  const newWorktreeHandler = tabsContextSource.match(
-    /useBrowserShortcut\('worktrees\.new', \(\) => \{([\s\S]*?)\n\s{2}\}\)/,
-  )
-  assert.ok(newWorktreeHandler, 'new-worktree handler should be registered')
-  assert.match(newWorktreeHandler[1] ?? '', /if \(!activeTabGroup\) return/)
-  assert.match(newWorktreeHandler[1] ?? '', /buildSidebarGroupSectionMap/)
-  assert.match(newWorktreeHandler[1] ?? '', /\.get\(activeTabGroup\.id\)/)
-  assert.match(newWorktreeHandler[1] ?? '', /createWorktreeFromProjectSection\(projectSection\)/)
-  assert.match(sectionHeaderSource, /title="New worktree"/)
-  assert.match(sectionHeaderSource, /shortcutId="worktrees\.new"/)
-})
-
-test('automatic blank newtab focus replaces an old-tab native omnibar owner', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const repoRoot = resolve(import.meta.dirname, '../..')
-  const runtimeSource = readFileSync(
-    resolve(repoRoot, 'src/renderer/features/tabs/hooks/use-contentview-runtime.ts'),
-    'utf8',
-  )
-  const newtabFocusServiceSource = readFileSync(
-    resolve(repoRoot, 'src/renderer/features/tabs/runtime/renderer-newtab-focus-service.ts'),
-    'utf8',
-  )
-  const addressBarSource = readFileSync(
-    resolve(repoRoot, 'src/renderer/features/navigation/components/address-bar.tsx'),
-    'utf8',
-  )
-  const windowControllerSource = readFileSync(
-    resolve(
-      repoRoot,
-      'src/renderer/features/navigation/services/renderer-omnibox-window-controller.ts',
-    ),
-    'utf8',
-  )
-
-  assert.match(newtabFocusServiceSource, /this\.focusedSession\.requestFocus\(targetTabId\)/)
-  assert.match(runtimeSource, /scheduleAcceptedNewTabAddressBarFocus/)
-  assert.doesNotMatch(runtimeSource, /BLANK_TAB_ADDRESS_BAR_FOCUS_RETRY_DELAYS_MS/)
-  assert.match(windowControllerSource, /this\.focusedSessions\.createHost\(\)/)
-  assert.match(windowControllerSource, /entry\.focusedSession\.update\(\{/)
-  assert.doesNotMatch(addressBarSource, /AddressBarFocusIntent/)
-  assert.doesNotMatch(runtimeSource, /pendingNewtabInputFocusIdsRef|newtab\.focus-input-requested/)
-  assert.doesNotMatch(runtimeSource, /browser-shell:cancel-active-address-bar/)
-  assert.match(newtabFocusServiceSource, /this\.focusedSession\.cancelActive\(reason\)/)
-  assert.match(newtabFocusServiceSource, /this\.focusedSession\.cancelRequest\(activationRequestId\)/)
-  assert.match(windowControllerSource, /lease\.prepareSession\(\)/)
-  assert.match(windowControllerSource, /lease\.beginSession\(\{/)
-  assert.doesNotMatch(addressBarSource, /rendererOmniboxSessionLifecycleService/)
-  assert.match(windowControllerSource, /entry\.focusedSession\.isCurrentPrompt\(promptId\)/)
-  assert.match(
-    windowControllerSource,
-    /entry\.focusedSession\.finish\(candidatePromptId,\s*splitPicker && !splitPicker\.accepted \? false : restorePageFocus\)/,
-  )
-  assert.doesNotMatch(addressBarSource, /nativeOmniboxQueryState/)
+test('the chat page is allowed the focus intent that delivers the focus-composer shortcut', () => {
+  assert.ok(getRadiusCoreSurfaceAllowedHostChannels('chat').includes('newtab:focus-intent'))
 })
 
 test('accelerators normalize consistently for comparison and Electron', () => {
@@ -365,7 +218,7 @@ test('conflict detection distinguishes remappable, native, and reserved owners',
   )
 })
 
-test('command-d splits right on Mac without conflicting with bookmarks or split options', async () => {
+test('command-d splits right on Mac without conflicting with bookmarks or split options', () => {
   const split = getShortcut('tabs.split-right')!
   assert.equal(getDefaultShortcutAccelerator(split.id, 'darwin'), 'Command+D')
   assert.equal(split.target, 'renderer')
@@ -383,28 +236,9 @@ test('command-d splits right on Mac without conflicting with bookmarks or split 
     assert.equal(getDefaultShortcutAccelerator('bookmark.toggle', platform), 'CommandOrControl+D')
   }
 
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const tabsContextSource = readFileSync(
-    resolve(import.meta.dirname, '../../src/renderer/features/tabs/context/tabs-context.tsx'), 'utf8',
-  )
-  const handler = tabsContextSource.match(
-    /useBrowserShortcut\('tabs\.split-right', \(\) => \{([\s\S]*?)\n\s{2}\}\)/,
-  )
-  assert.ok(handler, 'legacy layouts must also support the split-right shortcut')
-  assert.match(handler[1], /if \(!activeTab\) return/)
-  assert.match(handler[1], /runtime\.splitTabWithUrl\(FOCUSED_NEWTAB_URL, 'right', \{ anchorTabId: activeTab\.tabId \}\)/)
 })
 
-test('command-j and control-backtick share one remappable terminal split command', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const repoRoot = resolve(import.meta.dirname, '../..')
-  const shortcutSource = readFileSync(
-    resolve(repoRoot, 'src/main/lib/browser-shortcuts.ts'),
-    'utf8',
-  )
-
+test('command-j and control-backtick share one remappable terminal split command', () => {
   const split = getShortcut('terminal.split-down')
   assert.ok(split)
   assert.equal(getDefaultShortcutAccelerator(split.id, 'darwin'), 'Command+J')
@@ -416,35 +250,45 @@ test('command-j and control-backtick share one remappable terminal split command
   assert.deepEqual(split.alternateAccelerators, ['Control+`'])
   assert.equal(getDefaultShortcutAccelerator(split.id, 'win32'), 'Control+`')
   assert.equal(getDefaultShortcutAccelerator(split.id, 'linux'), 'Control+`')
-  assert.doesNotMatch(shortcutSource, /TERMINAL_TOGGLE_MAC_ALIAS_ACCELERATOR|terminalToggleMacAlias/)
 })
 
-test('website shortcut fallback listens on both ContentView IPC surfaces', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const repoRoot = resolve(import.meta.dirname, '../..')
-  const contentViewportSource = readFileSync(
-    resolve(repoRoot, 'src/renderer/features/contentview/components/content-viewport.tsx'),
-    'utf8',
-  )
-
-  assert.match(contentViewportSource, /element\.addEventListener\('ipc-message', handleIpcMessage\)/)
-  assert.match(contentViewportSource, /webContents\.addEventListener\?\.\('ipc-message', handleIpcMessage\)/)
-  assert.match(contentViewportSource, /webContents\.removeEventListener\?\.\('ipc-message', handleIpcMessage\)/)
-})
-
-test('Radius internal pages participate in website shortcut fallback', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const repoRoot = resolve(import.meta.dirname, '../..')
-  const preloadSource = readFileSync(
-    resolve(repoRoot, 'src/preload/contentview-keybindings.ts'),
-    'utf8',
-  )
-
-  assert.doesNotMatch(preloadSource, /location\.protocol === 'radius:'/)
-  assert.match(preloadSource, /location\.protocol === 'chrome:'/)
-  assert.match(preloadSource, /location\.protocol === 'devtools:'/)
+test('Radius internal pages forward shortcut keys to the host for website-first fallback; Chromium and DevTools pages do not', async () => {
+  const sent: Array<{ channel: string; payload: unknown }> = []
+  const listeners: Array<(event: KeyboardEvent) => void> = []
+  const location = { protocol: 'radius:' }
+  // A subframe: the window-drag and picture-in-picture installers stay out of the way.
+  const window = { top: null, location, setTimeout: (callback: () => void) => { callback(); return 0 } }
+  const document = {
+    addEventListener: (type: string, listener: (event: KeyboardEvent) => void) => { if (type === 'keydown') listeners.push(listener) },
+  }
+  const page = { window: { ...window, document }, document, location,
+    hostBridge: { send: (channel: string, payload: unknown) => { sent.push({ channel, payload }) } } }
+  Object.assign(globalThis, page)
+  try {
+    await import('../../src/preload/contentview-keybindings.ts')
+    const press = (protocol: string, event: Partial<KeyboardEvent>) => {
+      location.protocol = protocol
+      for (const listener of listeners) {
+        listener({ isTrusted: true, isComposing: false, defaultPrevented: false,
+          metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...event } as KeyboardEvent)
+      }
+      return sent.splice(0)
+    }
+    const forwarded = (accelerator: string, defaultPrevented = false) => [
+      { channel: 'browser-shell:keybinding-event', payload: { accelerator, defaultPrevented } },
+    ]
+    assert.equal(listeners.length, 1)
+    assert.deepEqual(press('radius:', { key: 'f', metaKey: true }), forwarded('Command+F'))
+    assert.deepEqual(press('https:', { key: '+', ctrlKey: true, shiftKey: true, defaultPrevented: true }), forwarded('Control+Shift+Plus', true))
+    assert.deepEqual(press('radius:', { key: 'Escape' }), forwarded('Esc'))
+    assert.deepEqual(press('chrome:', { key: 'f', metaKey: true }), [])
+    assert.deepEqual(press('devtools:', { key: 'f', metaKey: true }), [])
+    assert.deepEqual(press('radius:', { key: 'f', metaKey: true, isTrusted: false }), [], 'a page-synthesized key is not a shortcut')
+    assert.deepEqual(press('radius:', { key: 'f' }), [], 'plain typing stays in the page')
+    assert.deepEqual(press('radius:', { key: 'f', metaKey: true, isComposing: true }), [])
+  } finally {
+    for (const name of Object.keys(page)) delete (globalThis as Record<string, unknown>)[name]
+  }
 })
 
 

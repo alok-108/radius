@@ -15,7 +15,6 @@ const { createResourceBundleManifest } = require('../../scripts/build-radius-web
 const appRoot = resolve(import.meta.dirname, '../..')
 
 test('generated manifests deliver chat receipts and scoped messages once through native Electron', {
-  skip: !process.env.RADIUS_CHAT_RECEIPTS_E2E,
   timeout: 120_000,
 }, async () => {
   const directory = process.env.RADIUS_CHAT_RECEIPTS_RUN_DIR || await mkdtemp(join(tmpdir(), 'radius-chat-receipts-'))
@@ -34,10 +33,11 @@ test('generated manifests deliver chat receipts and scoped messages once through
       'the packaged manifest must match this checkout before testing native delivery')
   }
   const originalChat = manifest.bundles.find(bundle => bundle.name === 'chat')
+  const withheldChannels = new Set(['newtab:start-chat-result', 'chat:command-result', 'chat:visibility-state'])
   manifest.bundles.push({ ...originalChat, name: 'chat-negative', patterns: ['/chat-negative'],
     directory: 'pages/chat-negative', bridge: { ...originalChat.bridge,
       allowedEmbedderChannels: originalChat.bridge.allowedEmbedderChannels.filter(channel =>
-        !['newtab:start-chat-result', 'chat:command-result', 'chat:visibility-state'].includes(channel)) } })
+        !withheldChannels.has(channel)) } })
   for (const bundle of manifest.bundles) {
     const surfaceDirectory = join(directory, bundle.directory)
     await mkdir(surfaceDirectory, { recursive: true })

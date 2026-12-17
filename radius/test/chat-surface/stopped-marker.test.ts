@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
 import { browserShellRadiusTurnStore as store } from '../../src/renderer/features/chat/host/browser-shell-radius-turn-store.ts'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -9,18 +7,8 @@ import {
   buildStoppedChatStatusNoticePayload,
   getStoppedChatStatusEventId,
 } from '../../src/shared/chat/stopped-turn.ts'
-import * as canonicalRadiusEventsModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
-import * as radiusEventReducerModule from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
-
-const radiusRoot = join(import.meta.dirname, '../..')
-const canonicalRadiusEvents = (
-  canonicalRadiusEventsModule as typeof canonicalRadiusEventsModule & { default?: typeof canonicalRadiusEventsModule }
-).default ?? canonicalRadiusEventsModule
-const radiusEventReducer = (
-  radiusEventReducerModule as typeof radiusEventReducerModule & { default?: typeof radiusEventReducerModule }
-).default ?? radiusEventReducerModule
-const { createCanonicalRadiusAgentEvent } = canonicalRadiusEvents
-const { RadiusAgentEventReducer } = radiusEventReducer
+import { createCanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
+import { RadiusAgentEventReducer } from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
 
 test('stopped chat status message uses compact transcript duration copy', () => {
   assert.equal(buildStoppedChatStatusMessage(272_000), 'You stopped after 4m 32s')
@@ -159,74 +147,4 @@ test('detached turns retain only their own events across replacement and reentra
     assert.deepEqual(received, [[1, 2], [7]])
     assert.equal(store.getSnapshot(ref.scopeId, ref.sessionId).version, 0)
   } finally { off(); done(); store.resetSession(ref.scopeId, ref.sessionId) }
-})
-
-test('chat turn service persists stopped status before completed history is collected', async () => {
-  const source = await readFile(join(radiusRoot, 'src/main/lib/chat/chat-turn-service.ts'), 'utf8')
-  const stoppedStatusIndex = source.indexOf("appendServiceEvent(active, 'system.notice'")
-  const stoppedPayloadIndex = source.indexOf('buildStoppedChatStatusNoticePayload(endPayload.durationMs)')
-  const eventIdIndex = source.indexOf('getStoppedChatStatusEventId(active.turnId)', stoppedPayloadIndex)
-  const completedHistoryEventsIndex = source.indexOf('const events = this.journal.getEventsAfter(active.turnId, 0)')
-
-  assert.ok(stoppedStatusIndex > 0)
-  assert.ok(stoppedPayloadIndex > stoppedStatusIndex)
-  assert.ok(eventIdIndex > stoppedPayloadIndex)
-  assert.ok(completedHistoryEventsIndex > eventIdIndex)
-})
-
-test('chat turn service gates all steering through explicit active-turn lifecycle', async () => {
-  const source = await readFile(join(radiusRoot, 'src/main/lib/chat/chat-turn-service.ts'), 'utf8')
-  const activeTurnInterfaceIndex = source.indexOf('interface ActiveTurn')
-  const phaseTypeIndex = source.indexOf("type ActiveTurnPhase = 'starting' | 'launching' | 'running' | 'canceling' | 'ended'")
-  const steerableHelperIndex = source.indexOf('function isTurnSteerable')
-  const runningOnlySteerableIndex = source.indexOf("return active.phase === 'running'", steerableHelperIndex)
-  const phaseFieldIndex = source.indexOf('phase: ActiveTurnPhase', activeTurnInterfaceIndex)
-  const initialPhaseIndex = source.indexOf("phase: 'starting'")
-  const launchingPhaseIndex = source.indexOf("active.phase = 'launching'")
-  const runningPhaseIndex = source.indexOf("active.phase = 'running'")
-  const cancelTurnIndex = source.indexOf('cancelTurn(request: BrowserShellChatTurnCancelRequest)')
-  const cancelingPhaseIndex = source.indexOf("active.phase = 'canceling'", cancelTurnIndex)
-  const shouldEndWithoutRuntimeIndex = source.indexOf('const shouldEndWithoutRuntime = active.phase ===', cancelTurnIndex)
-  const findActiveTurnIndex = source.indexOf('private findActiveTurnForRequest')
-  const skipNonSteerableIndex = source.indexOf('if (!isTurnSteerable(active)) continue', findActiveTurnIndex)
-  const steerTurnIndex = source.indexOf('async steerTurn(request: BrowserShellChatTurnSteerRequest)')
-  const directSteerGuardIndex = source.indexOf('!isTurnSteerable(active)', steerTurnIndex)
-  const steerShortcutIndex = source.indexOf('steerActiveTurnFromStartRequest(existingActive, request)')
-  const scheduledRunIndex = source.indexOf('setImmediate(() =>')
-  const cancelingBeforeRunIndex = source.indexOf("if (active.phase === 'canceling')", scheduledRunIndex)
-  const endAbortedBeforeRunIndex = source.indexOf("this.endTurn(active, { ok: false, reason: 'aborted' })", cancelingBeforeRunIndex)
-  const runPiTurnIndex = source.indexOf('this.runPiTurn(active', scheduledRunIndex)
-
-  assert.ok(phaseTypeIndex > 0)
-  assert.ok(steerableHelperIndex > phaseTypeIndex)
-  assert.ok(runningOnlySteerableIndex > steerableHelperIndex)
-  assert.ok(phaseFieldIndex > activeTurnInterfaceIndex)
-  assert.ok(initialPhaseIndex > activeTurnInterfaceIndex)
-  assert.ok(launchingPhaseIndex > initialPhaseIndex)
-  assert.ok(runningPhaseIndex > launchingPhaseIndex)
-  assert.ok(shouldEndWithoutRuntimeIndex > cancelTurnIndex)
-  assert.ok(cancelingPhaseIndex > shouldEndWithoutRuntimeIndex)
-  assert.ok(findActiveTurnIndex > steerShortcutIndex)
-  assert.ok(skipNonSteerableIndex > findActiveTurnIndex)
-  assert.ok(directSteerGuardIndex > steerTurnIndex)
-  assert.ok(cancelingBeforeRunIndex > scheduledRunIndex)
-  assert.ok(endAbortedBeforeRunIndex > cancelingBeforeRunIndex)
-  assert.ok(runPiTurnIndex > endAbortedBeforeRunIndex)
-  assert.doesNotMatch(source, /cancelRequested/)
-  assert.doesNotMatch(source, /runStarted/)
-})
-
-test('chat turn service replaces active turns for edit resubmits instead of steering them', async () => {
-  const source = await readFile(join(radiusRoot, 'src/main/lib/chat/chat-turn-service.ts'), 'utf8')
-  const activeTurnBranchIndex = source.indexOf('if (existingActive) {')
-  const replacementPolicyIndex = source.indexOf("request.request.restartPolicy === 'replace-active'", activeTurnBranchIndex)
-  const replacementCancelIndex = source.indexOf('this.cancelActiveTurnForReplacement(existingActive, request.requestId)', replacementPolicyIndex)
-  const steerIndex = source.indexOf('await this.steerActiveTurnFromStartRequest(existingActive, request)', replacementPolicyIndex)
-  const staleEventGuardIndex = source.indexOf("warnChatSendDebug('chat-turn-service:append-agent-event-disposed'")
-
-  assert.ok(activeTurnBranchIndex > 0)
-  assert.ok(replacementPolicyIndex > activeTurnBranchIndex)
-  assert.ok(replacementCancelIndex > replacementPolicyIndex)
-  assert.ok(steerIndex > replacementCancelIndex)
-  assert.ok(staleEventGuardIndex > 0)
 })

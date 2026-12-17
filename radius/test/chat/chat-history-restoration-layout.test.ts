@@ -6,15 +6,13 @@ import test from 'node:test'
 import type { AgentRunEntry } from '@inspector/chat-core'
 import type { CanonicalRadiusAgentEvent } from '@inspector/chat-core'
 import type { ChatMessage } from '@inspector/contracts'
-import * as manifestModule from '../../../packages/chat-core/src/agent/chat-turn-render-manifest.ts'
+import { buildChatTurnRenderManifest, isChatTurnRestorationSource, type buildChatTurnRenderSource } from '../../../packages/chat-core/src/agent/chat-turn-render-manifest.ts'
 import { openAgentChatDatabase } from '../../src/main/lib/chat/chat-sqlite.ts'
 import { SqliteChatHistoryStore, type SqliteChatHistoryMessage } from '../../src/main/lib/chat/chat-history-store.ts'
 import { openChatTurnJournal } from '../../src/main/lib/chat/chat-turn-journal.ts'
 import { CHAT_TURN_VIEWPORT_PROJECTION_SCHEMA_VERSION } from '../../src/main/lib/chat/chat-turn-viewport-projection.ts'
 import { prepareChatTurnRestorationLayouts } from '../../src/main/lib/chat/chat-turn-restoration-preload.ts'
 import { buildHistoricalMessageAgentRuns } from '../../src/renderer/internal-pages/chat/historical-agent-runs.ts'
-
-const { buildChatTurnRenderManifest, isChatTurnRestorationSource } = (Reflect.get(manifestModule, 'default') ?? manifestModule) as typeof manifestModule
 
 function restoredTurnSource(message: SqliteChatHistoryMessage | undefined) {
   const metadata = message?.metadata
@@ -184,7 +182,7 @@ test('initial restored history carries collapsed work, four reconnects and six e
     const item = pending[0].items[0]
     assert.equal(item.kind, 'system')
     if (item.kind !== 'system') return
-    const source = item.details?.projectionPendingRenderSource as ReturnType<typeof manifestModule.buildChatTurnRenderSource>
+    const source = item.details?.projectionPendingRenderSource as ReturnType<typeof buildChatTurnRenderSource>
     assert.ok(source, 'the first history response must carry compiler inputs without waiting for rich hydration')
     assert.deepEqual(source.fileSummaryCounts, [6])
     assert.equal(source.workBlocks[0].segments.filter((segment) => segment.kind === 'reconnecting').length, 4)

@@ -9,6 +9,8 @@ import {
 test('browser-shell runtime capabilities are honest for current runtimes', () => {
   assert.deepEqual(getBrowserShellRuntimeCapabilities('pi'), {
     images: true,
+    attachments: true,
+    pdfs: true,
     mcp: false,
     skills: true,
     checkpoints: false,

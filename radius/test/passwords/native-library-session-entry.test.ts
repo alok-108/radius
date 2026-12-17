@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   openNativeLibrarySessionEntry,
@@ -137,13 +136,4 @@ test('entry reads only routing state, never credentials, metadata, or authorizat
   assert.deepEqual(openNativeLibrarySessionEntry(engine), { handled: true, opened: true })
   assert.equal(stateCalls, 1)
   assert.equal(showCalls, 1)
-})
-
-test('Settings gates Passwords instead of opening the unfinished native library', () => {
-  const router = readFileSync(new URL('../../src/main/features/settings/settings-router.ts', import.meta.url), 'utf8')
-  const savedDataCase = router.slice(router.indexOf("case 'saved-data':"), router.indexOf("case 'import-data':", router.indexOf("case 'saved-data':")))
-  assert.match(router, /if \(!isSettingsActionAvailable\(action\)\) return/)
-  assert.doesNotMatch(savedDataCase, /openNativeLibrarySessionEntry/)
-  assert.ok(savedDataCase.indexOf('latestMacOptions =') < savedDataCase.indexOf('await handleSavedDataAction(action,'))
-  assert.match(router, /if \(result\?\.preserveSettingsFocus === false\) preserveSettingsFocus = false/)
 })

@@ -1,44 +1,26 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
-import { runInNewContext } from 'node:vm'
-import test from 'node:test'
-import ts from 'typescript'
-import { ImportProgress } from '../../src/main/features/settings/import-data/progress'
-import type { ImportFlowDependencies, ImportJob } from '../../src/main/features/settings/import-data/flow'
-import type { ImportBatch } from '../../src/main/features/settings/import-data/models'
-import * as bookmarkMerge from '../../src/main/features/settings/import-data/bookmark-merge'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import '../helpers/electron.ts'
+import { ImportProgress } from '../../src/main/features/settings/import-data/progress'
+import type { ImportBatch } from '../../src/main/features/settings/import-data/models'
+import type { SettingsImportRuntimeDeps } from '../../src/main/features/settings/import-data/runtime'
+import type { SpaceWriterDeps } from '../../src/main/features/settings/import-data/space-writer'
+import { fixtureZIP } from './fixtures/import-zip'
 
-const require = createRequire(import.meta.url)
-function load<T>(name: string, dependencies: Record<string, unknown>): T {
-  const path = resolve(import.meta.dirname, '../../src/main/features/settings/import-data', `${name}.ts`)
-  const output = ts.transpileModule(readFileSync(path, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const module = { exports: {} }
-  runInNewContext(output, { module, exports: module.exports, Buffer, setImmediate, setTimeout, clearTimeout, performance, URL,
-    require(id: string) {
-      if (Object.hasOwn(dependencies, id)) return dependencies[id]
-      if (id.startsWith('node:')) return require(id)
-      return {}
-    },
-  }, { filename: path })
-  return module.exports as T
-}
+// The real writer, Space writer and import runtime, loaded after the Electron
+// stand-in. The destination session and the profile store are fakes.
+const { bookmarkSaveWait, ChromiumDestinationWriter } = await import('../../src/main/features/settings/import-data/writer')
+const { ensureImportedProfile } = await import('../../src/main/features/settings/import-data/space-writer')
+const { createSettingsImportFlow } = await import('../../src/main/features/settings/import-data/runtime')
+
 const bookmarkBatch: ImportBatch = { kind: 'bookmarks', entries: [
   { title: 'Empty folder', children: [] },
   { title: 'Research', children: [{ title: 'Example', url: 'https://example.invalid' }] },
 ] }
-const writerDependencies = {
-  './bookmark-merge': bookmarkMerge,
-  electron: { app: { on() {}, removeListener() {} } },
-}
 function writerFor(session: object) {
-  const { ChromiumDestinationWriter } = load<typeof import('../../src/main/features/settings/import-data/writer')>('writer', writerDependencies)
   return new ChromiumDestinationWriter(session as Electron.Session)
 }
 
@@ -100,10 +82,12 @@ test('failure before calling a missing native bookmark API remains safe to retry
   assert.equal(progress.result('Import').count, 1)
 })
 
-function fileRuntime() {
-  let profiles = 0, bookmarkCalls = 0, passwordCalls = 0
-  const paths: string[] = [], partitions: string[] = []
-  const source = Buffer.from('synthetic selected export')
+function fileRuntime(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'radius-import-file-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.mock.method(console, 'info', () => {})
+  let profiles = 0, bookmarkCalls = 0, passwordCalls = 0, chosen = ''
+  const partitions: string[] = []
   const native = {
     async importBookmarks() {
       bookmarkCalls++
@@ -114,69 +98,72 @@ function fileRuntime() {
       return { success: passwordCalls > 1, counts: { passwords: passwordCalls > 1 ? 1 : 0 }, warnings: passwordCalls === 1 ? ['Permission denied'] : [] }
     },
   }
-  const spaces = load<typeof import('../../src/main/features/settings/import-data/space-writer')>('space-writer', {
-    '@main/features/profiles/import/create-or-import-profile': { createProfile({ name }: { name: string }) {
+  const existing = { id: 'existing', name: 'Existing', partition: 'persist:existing', avatar: '', createdAtMs: 1 }
+  const spaceWriter = {
+    createProfile({ name }: { name: string }) {
       const id = `profile-${++profiles}`
       return { id, name, partition: `persist:${id}`, avatar: '', createdAtMs: 1 }
-    } },
-    '@main/features/profiles/import/browser-import-orchestrator': { runBrowserImport() { assert.fail('File import must not run live-browser import') } },
-    '@main/features/profiles/registry/profile-registry': { getProfileRegistry() { assert.fail('Empty profilePath is not a reusable source identity') } },
-  })
-  const writer = load<typeof import('../../src/main/features/settings/import-data/writer')>('writer', writerDependencies)
-  const runtime = load<{ getSettingsImportFlow(): { deps: ImportFlowDependencies } }>('runtime', {
-    './flow': { SettingsImportFlow: class { constructor(readonly deps: ImportFlowDependencies) {} } },
-    './progress': { ImportProgress }, './space-writer': spaces, './writer': writer,
-    './context': { ImportContext: class { async dispose() {} } },
-    './safari': { parseSafariArchive(bytes: Buffer) { assert.ok(bytes.equals(source)); return [bookmarkBatch, { kind: 'passwords', entries: [{}] }] } },
-    './file-parsers': { parseBookmarkFile: () => bookmarkBatch.entries },
-    '@shared/settings/import-data': { importSourceName: (name: string) => name },
-    '@main/features/profiles/registry/profile-registry': { getProfileRegistry: () => ({ getProfile: () => ({ partition: 'persist:existing' }) }) },
-    electron: { session: { fromPartition(partition: string) { partitions.push(partition); return native } } },
-    'node:fs/promises': {
-      async stat(path: string) { paths.push(path); return { isFile: () => true, size: source.length } },
-      async readFile(path: string, encoding?: string) { paths.push(path); return encoding ? 'synthetic bookmarks' : Buffer.from(source) },
     },
-  })
-  return { deps: runtime.getSettingsImportFlow().deps, paths, partitions,
+    runBrowserImport() { assert.fail('File import must not run live-browser import') },
+    getProfileRegistry() { assert.fail('Empty profilePath is not a reusable source identity') },
+    recordedSpaceImportProfile() { assert.fail('A file has no recorded source destination') },
+  } as unknown as SpaceWriterDeps
+  const flow = createSettingsImportFlow({
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [chosen] }) },
+    ensureImportedProfile: job => ensureImportedProfile(job, spaceWriter),
+    getProfileRegistry: () => ({ getProfile: () => existing, listProfiles: () => [existing] }),
+    session: { fromPartition(partition: string) { partitions.push(partition); return native } },
+  } as unknown as SettingsImportRuntimeDeps)
+  const act = (operation: Parameters<typeof flow.handle>[0]['operation'], extra: object = {}) =>
+    flow.handle({ type: 'import-data', operation, ...extra })
+  return { flow, act, partitions,
+    file(name: string, contents: string | Buffer) { chosen = join(root, name); writeFileSync(chosen, contents) },
     profiles: () => profiles, bookmarks: () => bookmarkCalls, passwords: () => passwordCalls }
 }
-
-test('Safari archive creates an empty destination, reads only the chosen archive, and resumes without duplicating bookmarks or profiles', async () => {
-  const f = fileRuntime()
-  const job: ImportJob = { id: 'safari-archive', kind: 'browser', file: '/synthetic/export.zip',
-    candidate: { id: 'file', name: 'Safari', source: 'safari', profilePath: '' }, destination: 'new', includeOpenTabs: true }
-  f.deps.begin!()
-  try {
-    const first = await f.deps.import(job)
-    assert.equal(first.count, 1)
-    assert.equal(first.retryable, true)
-    const retry = await f.deps.import(job)
-    assert.equal(retry.count, 2)
-    assert.equal(retry.retryable, false)
-    assert.equal(f.profiles(), 1)
-    assert.equal(f.bookmarks(), 1)
-    assert.equal(f.passwords(), 2)
-    assert.ok(f.paths.length > 0 && f.paths.every(path => path === job.file))
-    assert.deepEqual(f.partitions, ['persist:profile-1', 'persist:profile-1'])
-    await f.deps.import({ ...job, id: 'separate-export', file: '/synthetic/other.zip' })
-    assert.equal(f.profiles(), 2, 'another archive must not reuse an empty source path')
-  } finally { await f.deps.end!() }
+const safariExport = () => fixtureZIP({
+  'Export/Bookmarks.html': '<DL><DT><H3>Research</H3><DL><DT><A HREF="https://example.invalid">Example</A></DL></DL>',
+  'Export/Passwords.csv': 'URL,Username,Password\nhttps://example.invalid,synthetic,fixture',
 })
 
-test('standalone bookmark file imports retain a terminal partial stage on retry', async () => {
-  const f = fileRuntime()
-  const job: ImportJob = { id: 'bookmarks', kind: 'bookmarks', file: '/synthetic/bookmarks.html',
-    candidate: { id: 'file', name: 'Bookmarks', source: 'bookmark-file', profilePath: '' }, destination: 'existing', includeOpenTabs: true }
-  f.deps.begin!()
-  try {
-    for (let i = 0; i < 2; i++) {
-      const result = await f.deps.import(job)
-      assert.equal(result.count, 1)
-      assert.equal(result.retryable, false)
-    }
-    assert.equal(f.bookmarks(), 1)
-    assert.equal(f.profiles(), 0)
-  } finally { await f.deps.end!() }
+test('Safari archive creates an empty destination and resumes without duplicating bookmarks or profiles', async t => {
+  const f = fileRuntime(t)
+  await f.act('source', { kind: 'browser', source: 'safari' })
+  f.file('export.zip', safariExport())
+  await f.act('file')
+  await f.act('start')
+  const [task] = f.flow.tasks
+  assert.equal(task.outcome!.count, 1)
+  assert.equal(task.outcome!.retryable, true)
+  assert.equal(task.status, 'failed')
+  await f.act('retry')
+  assert.equal(task.outcome!.count, 2)
+  assert.equal(task.outcome!.retryable, false)
+  assert.equal(f.profiles(), 1)
+  assert.equal(f.bookmarks(), 1)
+  assert.equal(f.passwords(), 2)
+  assert.deepEqual(f.partitions, ['persist:profile-1', 'persist:profile-1'])
+  await f.act('source', { kind: 'browser', source: 'safari' })
+  f.file('other.zip', safariExport())
+  await f.act('file')
+  await f.act('start')
+  assert.equal(f.profiles(), 2, 'another archive must not reuse an empty source path')
+})
+
+test('a standalone bookmark file that was partly written is not written again by Try Again', async t => {
+  const f = fileRuntime(t)
+  f.file('bookmarks.html', '<DL><DT><A HREF="https://example.invalid">Example</A></DL>')
+  await f.act('source', { kind: 'bookmarks', source: 'bookmark-file' })
+  await f.act('start')
+  for (let i = 0; i < 2; i++) {
+    const [task] = f.flow.tasks
+    assert.equal(task.outcome!.count, 1)
+    assert.equal(task.outcome!.retryable, false)
+    assert.equal(task.status, 'partial')
+    await f.act('retry')
+  }
+  assert.equal(f.bookmarks(), 1)
+  assert.equal(f.profiles(), 0)
+  assert.deepEqual(f.partitions, ['persist:existing'])
 })
 
 test('bringing bookmarks in again adds what is new into the folders already here', async t => {
@@ -313,8 +300,9 @@ test('bookmarks are planned against the saved file only once it holds everything
     { id: link.guid, parent: folder.guid.toLowerCase(), index: 0, title: 'Example', url: link.url }]
   const calls: Array<{ titles: string[]; parentId?: string }> = []
   let reads = 0
-  const module = load<typeof import('../../src/main/features/settings/import-data/writer')>('writer', writerDependencies)
-  module.bookmarkSaveWait.pollMs = 5
+  const wait = { ...bookmarkSaveWait }
+  t.after(() => Object.assign(bookmarkSaveWait, wait))
+  bookmarkSaveWait.pollMs = 5
   const session = {
     getStoragePath: () => root,
     async syncBookmarks() { if (++reads === 1) setTimeout(() => write([{ ...folder, children: [link] }]), 20); return live },
@@ -324,21 +312,21 @@ test('bookmarks are planned against the saved file only once it holds everything
     },
   }
   const entries = [{ title: 'Research', children: [{ title: 'Example', url: link.url }, { title: 'New', url: 'https://new.invalid' }] }]
-  const result = await new module.ChromiumDestinationWriter(session as never).write({ kind: 'bookmarks', entries })
+  const result = await new ChromiumDestinationWriter(session as never).write({ kind: 'bookmarks', entries })
   assert.equal(JSON.stringify(calls), JSON.stringify([{ titles: ['New'], parentId: '10' }]), 'waited for the file instead of adding the folder again')
   assert.match(result.notes!.join(' '), /1 bookmarks were already here/)
 
   // A file that never catches up: nothing is written, and the step can be repeated.
   write([])
   calls.length = 0
-  module.bookmarkSaveWait.totalMs = 30
-  const stale = await new module.ChromiumDestinationWriter({ ...session, async syncBookmarks() { return live } } as never).write({ kind: 'bookmarks', entries })
+  bookmarkSaveWait.totalMs = 30
+  const stale = await new ChromiumDestinationWriter({ ...session, async syncBookmarks() { return live } } as never).write({ kind: 'bookmarks', entries })
   assert.equal(calls.length, 0)
   assert.match(stale.warnings.join(' '), /still being saved/)
   assert.notEqual(stale.retryable, false)
 
   // A profile with no bookmarks is a plain first import, whatever is on disk.
-  const empty = await new module.ChromiumDestinationWriter({ ...session, async syncBookmarks() { return [] } } as never).write({ kind: 'bookmarks', entries })
+  const empty = await new ChromiumDestinationWriter({ ...session, async syncBookmarks() { return [] } } as never).write({ kind: 'bookmarks', entries })
   assert.equal(JSON.stringify(calls), JSON.stringify([{ titles: ['Research'] }]))
   assert.equal(empty.warnings.length, 0)
 })

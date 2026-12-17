@@ -25,7 +25,8 @@ describe('Add Project dialog Cloud Macs integration and clean naming', () => {
     assert.equal(computerKindIn('Cloud Mac 2'), 'cloud')
     assert.equal(computerKindIn('xnulinux'), 'cloud')
     assert.equal(computerKindIn('xnu'), 'cloud')
-    assert.equal(guessComputerKind(['workstation-default']), 'studio')
+    assert.equal(guessComputerKind(['office-studio']), 'studio')
+    assert.equal(guessComputerKind(['workstation-default']), 'desktop')
     assert.equal(guessComputerKind(['mini']), 'mini')
   })
 

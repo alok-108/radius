@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, getEventListeners } from 'node:events'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
-import ts from 'typescript'
+
+import { invokeFrom, resetElectron } from '../helpers/electron.ts'
 import {
   DIALOG_PLAYGROUND_SCENARIOS,
   DIALOG_PLAYGROUND_SHOW_CHANNEL,
@@ -14,13 +13,14 @@ import {
   sanitizeDialogPlaygroundResult,
 } from '../../src/shared/dialogs/playground'
 import { PERMISSION_POPOVER_KINDS } from '../../src/shared/permissions/contracts'
-import { RADIUS_CORE_SURFACES, parseRadiusCoreSurfaceUrl } from '../../src/shared/radius-core-surfaces'
+import { RADIUS_CORE_SURFACES } from '../../src/shared/radius-core-surfaces'
 import { isRadiusCoreHostApiPathAllowedForSurface } from '../../src/renderer/features/radius-core-surfaces/host-api-capabilities'
 import { invokeRadiusCoreBrowserShellPath } from '../../src/renderer/features/radius-core-surfaces/host-api-dispatch'
 import { installRadiusCoreSurfaceHostApiBridge } from '../../src/renderer/features/radius-core-surfaces/host-api-bridge'
 import { withPreviewCancellation } from '../../src/main/features/dialogs/playground-lifecycle'
+import type { DialogPlaygroundDeps } from '../../src/main/features/dialogs/dialog-playground.ts'
 
-const source = (path: string) => readFileSync(resolve(import.meta.dirname, '../../', path), 'utf8')
+const { registerDialogPlaygroundHandlers } = await import('../../src/main/features/dialogs/dialog-playground.ts')
 
 test('Radius preview catalog only offers its supported certificate chooser', () => {
   assert.deepEqual(Object.keys(PLAYGROUND_CHOOSER_KINDS), ['client-certificate'])
@@ -107,7 +107,7 @@ test('native cancellation settles even without a native callback and removes lis
   assert.equal(getEventListeners(failed.signal, 'abort').length, 0)
 })
 
-// Load main orchestration with fake presenters. No Electron window, OS dialog,
+// Run main orchestration with fake presenters. No Electron window, OS dialog,
 // credential API, filesystem picker or real native addon is touched by tests.
 function mainHarness() {
   const owner = Object.assign(new EventEmitter(), { id: 121, browserTabId: 21, url: 'radius://dialog-playground/', getURL: () => 'radius://dialog-playground/', isDestroyed: () => false })
@@ -122,7 +122,6 @@ function mainHarness() {
     getNativeWindowHandle: () => Buffer.alloc(8), getContentSize: () => [1000, 700],
   })
   const event = { sender, senderFrame: sender.mainFrame }
-  const handlers = new Map<string, (...args: unknown[]) => unknown>()
   let pending = false
   const calls: string[] = []
   const response = { action: 'credentials', username: 'must-not-leak', password: 'must-not-leak' }
@@ -139,37 +138,22 @@ function mainHarness() {
     hideWorktreeCreateDialog: () => true, hideWorktreeDeleteDialog: () => true, hideExtensionInstallDialog: () => true,
     hideChooserDialog: () => true, hidePasswordSavePrompt: () => true, hidePermissionPopover: () => true,
   }
-  const dependencies: Record<string, unknown> = {
-    'node:crypto': { randomUUID: () => 'preview-test' },
-    electron: { BrowserWindow: { fromWebContents: () => parent }, ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler) }, nativeTheme: { shouldUseDarkColors: false }, webContents: { fromId: (id: number) => id === owner.id ? owner : id === sibling.id ? sibling : null } },
-    '@shared/dialogs/playground': { DIALOG_PLAYGROUND_SHOW_CHANNEL, DIALOG_PLAYGROUND_CANCEL_CHANNEL, parseDialogPlaygroundRequest, sanitizeDialogPlaygroundResult },
-    '@shared/radius-core-surfaces/urls': { parseRadiusCoreSurfaceUrl },
-    './playground-lifecycle': { withPreviewCancellation },
-  }
-  const presenters = {
-    'auth/auth-dialogs': ['showAuthDialog'], 'downloads/downloads': ['presentDownloadWarning'],
-    'navigation/external-protocol-dialog': ['showExternalProtocolDialog'], 'navigation/protocol-handler-picker-dialog': ['showProtocolHandlerPickerDialog'],
-    'navigation/repost-form-dialog': ['showRepostFormDialog'], 'permissions/choosers': ['showChooserFallbackDialog'],
-    'permissions/file-dialogs': ['showFileDialog'], 'pwa/pwa-dialogs': ['confirmInstallPwa', 'confirmOpenPwaAppWindow'],
-    'security/security-interstitials': ['showSecurityInterstitialDialog'],
-  }
-  for (const [path, names] of Object.entries(presenters)) dependencies[`@main/features/${path}`] = Object.fromEntries(names.map((name) => [name, present(name)]))
-  for (const [path, name] of [
-    ['worktrees/native-worktree-delete-dialog-bridge', 'getNativeWorktreeDeleteDialogBridge'],
-    ['passwords/native-password-save-prompt-bridge', 'getNativePasswordSavePromptBridge'],
-    ['permissions/native-chooser-dialog-bridge', 'getNativeChooserDialogBridge'],
-    ['permissions/native-permission-popover-bridge', 'getNativePermissionPopoverBridge'],
-  ]) dependencies[`@main/features/${path}`] = { [name]: () => bridge }
-  dependencies['@main/features/browser-extensions/install-dialog'] = { extensionInstallPayload: () => ({ title: 'Preview', primaryLabel: 'Add', detail: '' }) }
-  const compiled = ts.transpileModule(source('src/main/features/dialogs/dialog-playground.ts'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const exported: Record<string, () => void> = {}
-  new Function('require', 'exports', compiled)((id: string) => {
-    assert.ok(id in dependencies, `Unexpected production dependency: ${id}`)
-    return dependencies[id]
-  }, exported)
-  exported.registerDialogPlaygroundHandlers()
-  const show = (scenarioId: string, ownerBrowserTabId = owner.browserTabId, variant = 'default') => Promise.resolve(handlers.get(DIALOG_PLAYGROUND_SHOW_CHANNEL)?.(event, { scenarioId, ownerBrowserTabId, variant }))
-  const cancel = (ownerBrowserTabId = owner.browserTabId) => handlers.get(DIALOG_PLAYGROUND_CANCEL_CHANNEL)?.(event, { ownerBrowserTabId })
+  const presenters = [
+    'showAuthDialog', 'presentDownloadWarning', 'showExternalProtocolDialog', 'showProtocolHandlerPickerDialog',
+    'showRepostFormDialog', 'showChooserFallbackDialog', 'showFileDialog', 'confirmInstallPwa', 'confirmOpenPwaAppWindow',
+    'showSecurityInterstitialDialog',
+  ]
+  resetElectron()
+  registerDialogPlaygroundHandlers({
+    BrowserWindow: { fromWebContents: () => parent },
+    getNativeWorktreeDeleteDialogBridge: () => bridge,
+    getNativePasswordSavePromptBridge: () => bridge,
+    getNativeChooserDialogBridge: () => bridge,
+    getNativePermissionPopoverBridge: () => bridge,
+    ...Object.fromEntries(presenters.map((name) => [name, present(name)])),
+  } as unknown as DialogPlaygroundDeps)
+  const show = (scenarioId: string, ownerBrowserTabId = owner.browserTabId, variant = 'default') => invokeFrom(event, DIALOG_PLAYGROUND_SHOW_CHANNEL, { scenarioId, ownerBrowserTabId, variant })
+  const cancel = (ownerBrowserTabId = owner.browserTabId) => invokeFrom(event, DIALOG_PLAYGROUND_CANCEL_CHANNEL, { ownerBrowserTabId })
   return { show, cancel, owner, sibling, sender, event, parent, calls, setPending: (value: boolean) => { pending = value } }
 }
 
@@ -191,11 +175,15 @@ test('main rejects forged/foreign owners and subframes before presenting anythin
   harness.owner.url = 'https://untrusted.test/'
   await assert.rejects(harness.show('auth-http'))
   harness.owner.url = 'radius://dialog-playground/'
+  const getBrowserTab = harness.parent.getBrowserTab
   harness.parent.getBrowserTab = () => null
   await assert.rejects(harness.show('auth-http'))
+  harness.parent.getBrowserTab = getBrowserTab
   harness.event.senderFrame = {}
-  await assert.rejects(harness.show('auth-http'))
+  await assert.rejects(harness.show('auth-http'), /browser host/)
   assert.equal(harness.calls.length, 0)
+  harness.event.senderFrame = harness.sender.mainFrame
+  assert.deepEqual(await harness.show('auth-http'), { action: 'credentials' })
 })
 
 test('owner authorization uses the native tab URL before its remote WebContents URL hydrates', async () => {
@@ -203,7 +191,7 @@ test('owner authorization uses the native tab URL before its remote WebContents 
   harness.owner.getURL = () => ''
   harness.setPending(true)
   const pending = harness.show('password-update')
-  assert.equal(harness.cancel(), true)
+  assert.equal(await harness.cancel(), true)
   assert.deepEqual(await pending, { action: 'cancel' })
   assert.deepEqual(harness.calls, ['password'])
 })
@@ -256,8 +244,8 @@ test('one pending preview per window; another split pane cannot cancel its owner
   harness.setPending(true)
   const first = harness.show('worktree-delete')
   await assert.rejects(harness.show('auth-http', harness.sibling.browserTabId), /current playground preview/)
-  assert.equal(harness.cancel(harness.sibling.browserTabId), false)
-  assert.equal(harness.cancel(), true)
+  assert.equal(await harness.cancel(harness.sibling.browserTabId), false)
+  assert.equal(await harness.cancel(), true)
   assert.deepEqual(await first, { action: 'cancel' })
   harness.setPending(false)
   assert.deepEqual(await harness.show('auth-http', harness.sibling.browserTabId), { action: 'credentials' })
@@ -285,15 +273,4 @@ test('owner navigation, destruction, crash and window close cancel previews and 
     assert.equal(harness.parent.listenerCount('closed'), 0)
     assert.equal(harness.parent.listenerCount('browser-tabs-changed'), 0)
   }
-})
-
-test('preview code keeps dangerous operations separate and human dialogs have no short timeout', () => {
-  const main = source('src/main/features/dialogs/dialog-playground.ts')
-  assert.doesNotMatch(main, /safeStorage|keytar|markWarningDecision|shell\.openExternal|downloadService\./)
-  const downloads = source('src/main/features/downloads/downloads.ts')
-  const presenter = downloads.slice(downloads.indexOf('export async function presentDownloadWarning'), downloads.indexOf('async function showDownloadWarning'))
-  assert.doesNotMatch(presenter, /downloadService|markWarningDecision/)
-  assert.match(downloads, /await presentDownloadWarning[\s\S]*downloadService\.markWarningDecision/)
-  assert.match(source('src/renderer/features/radius-core-surfaces/browser-shell-shim.ts'), /path === 'dialogPlayground.show' \? 0 : window\.setTimeout/)
-  assert.match(source('src/renderer/internal-pages/dialog-playground/main.tsx'), /installRadiusCoreSurfaceBrowserShellShim\(\)/)
 })

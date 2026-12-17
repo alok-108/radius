@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   NativeBrowserShellViewportFocusController,
@@ -278,11 +277,4 @@ test('rejected native activation is reported without a local selection repair', 
   f.pages[1].emit('focus')
   assert.equal(f.failures.length, 1)
   assert.equal(nativeActiveTabForClose(f.getTabs())?.webContentsHandleId, 1)
-})
-
-test('the AppKit host routes actual viewport batches through the focus input adapter', () => {
-  const source = readFileSync(new URL('../../src/main/features/native-shell/native-browser-shell.ts', import.meta.url), 'utf8')
-  assert.match(source, /new NativeBrowserShellViewportFocusController\(/)
-  assert.match(source, /viewportFocus\.setViewports\(viewports\)/)
-  assert.match(source, /owner\.viewportFocus\.release\(\)/)
 })

@@ -123,18 +123,13 @@ async function resolveMentionPrompt(
   }
 }
 
-test('syntheticMentionsForTabs emits "All open tabs" when there are 2+ tabs', () => {
+test('syntheticMentionsForTabs offers no synthetic mention unless a split shows several tabs', () => {
   const tabs = [
     { tabId: 1, title: 'A', url: 'https://a', favicon: undefined, active: true },
     { tabId: 2, title: 'B', url: 'https://b', favicon: undefined, active: false },
   ]
-  const synthetic = syntheticMentionsForTabs(tabs)
-  assert.equal(synthetic.length, 1)
-  assert.equal(synthetic[0].kind, 'all-tabs')
-  if (synthetic[0].kind === 'all-tabs') {
-    assert.deepEqual(synthetic[0].tabIds, [1, 2])
-    assert.deepEqual(synthetic[0].tabs?.map((tab) => tab.url), ['https://a', 'https://b'])
-  }
+  assert.deepEqual(syntheticMentionsForTabs(tabs), [])
+  assert.deepEqual(syntheticMentionsForTabs(tabs, [1]), [])
 })
 
 test('syntheticMentionsForTabs adds "This split" when split has multiple tabs', () => {

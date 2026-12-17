@@ -11,7 +11,6 @@ const packageJson = JSON.parse(readFileSync(path.join(radiusRoot, 'package.json'
 const startRunner = path.join(radiusRoot, 'scripts/run-electron-start.cjs')
 const devRunner = path.join(radiusRoot, 'scripts/run-electron-vite-dev.cjs')
 const electronPathResolver = path.join(radiusRoot, 'scripts/resolve-electron-exec-path.cjs')
-const stdioGuard = path.join(radiusRoot, 'src/main/lib/swallow-stdio-epipe.ts')
 
 async function waitFor(predicate, timeoutMs = 3_000) {
   const startedAt = Date.now()
@@ -311,9 +310,18 @@ setInterval(() => {}, 1_000)
   assert.equal(signal, 'SIGTERM')
 })
 
-test('the main-process stdio guard treats a closed PTY as a normal shutdown condition', () => {
-  const source = readFileSync(stdioGuard, 'utf8')
-  assert.match(source, /error\.code === 'EPIPE' \|\| error\.code === 'EIO'/)
+test('the main-process stdio guard treats a closed pipe or PTY as a normal shutdown condition', () => {
+  // Loads the guard in a child and fails its stdout or stderr the way a closed terminal does.
+  const outputFailure = (stream, code) => spawnSync(process.execPath, ['-e', "require('./src/main/lib/swallow-stdio-epipe.ts'); process[process.argv[1]].emit('error', Object.assign(new Error('output failed'), { code: process.argv[2] })); process.exitCode = 7", stream, code], { cwd: radiusRoot, encoding: 'utf8' })
+
+  for (const stream of ['stdout', 'stderr']) {
+    for (const code of ['EPIPE', 'EIO']) {
+      assert.equal(outputFailure(stream, code).status, 7, `${code} on ${stream} must not crash the main process`)
+    }
+    const other = outputFailure(stream, 'EBADF')
+    assert.equal(other.status, 1, 'any other stream failure still surfaces')
+    assert.match(other.stderr, /output failed/)
+  }
 })
 
 test('dev compiler receives no source-map publishing token while runtime reporting remains configured', {

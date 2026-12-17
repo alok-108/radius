@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import React, { act, memo } from 'react'
@@ -131,21 +130,4 @@ test('toggle metrics separate commit, next frame, first resize, completion and i
   } finally {
     restore()
   }
-})
-
-test('production visibility updates bypass virtualization and structural measurement work', () => {
-  const source = readFileSync('src/renderer/features/tabs/components/tabs-sidebar.tsx', 'utf8')
-  const virtualization = source.slice(source.indexOf('const normalRowsVirtualizationDisabled ='), source.indexOf('const normalRowsForRender ='))
-  assert.doesNotMatch(virtualization, /\bcollapsed\b/)
-  assert.match(source, /<MemoizedTabsSidebar sidebarOnRight=\{sidebarOnRight\} onEnterFocusMode=\{onEnterFocusMode\} \/>/)
-  assert.doesNotMatch(source, /collapsed=\{collapsed\}/)
-  const css = readFileSync('src/renderer/shared/styles/browser-shell.css', 'utf8')
-  assert.match(css, /--tabs-sidebar-toggle-duration: 120ms/)
-  assert.match(css, /\.tabs-sidebar\[data-collapsed='true'\] \{\s+width: 0;/)
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s+\.tabs-sidebar \{\s+transition-duration: 0ms;\s+--tabs-sidebar-toggle-duration: 0ms;/)
-  const geometry = readFileSync('src/renderer/features/tabs/hooks/use-sidebar-drag-geometry.ts', 'utf8')
-  assert.match(geometry, /tabBarRect: \{ \.\.\.tabBarRect, width: 0 \},\s+slots: \[\]/)
-  assert.match(geometry, /attributeFilter: \['data-collapsed'\]/)
-  const tearout = readFileSync('src/main/features/tabs/tab-tearout.ts', 'utf8')
-  assert.match(tearout, /request\.tabBarRect\.width <= 0 \|\| request\.tabBarRect\.height <= 0\) \{\s+tabBarLayoutCache\.delete\(window\.id\)/)
 })

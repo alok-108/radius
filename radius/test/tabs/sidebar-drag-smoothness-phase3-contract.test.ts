@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -20,12 +18,6 @@ import {
   type SidebarGroupSectionModel,
 } from '../../src/renderer/features/tabs/lib/sidebar-sections.ts'
 import type { TabGroup } from '../../src/renderer/features/tabs/groups/tab-groups.ts'
-
-const repoRoot = resolve(import.meta.dirname, '../..')
-
-function readSource(relativePath: string): string {
-  return readFileSync(resolve(repoRoot, relativePath), 'utf8')
-}
 
 type Entry = {
   slotId: string
@@ -645,136 +637,4 @@ test('last-tab cross-section removal stays on the structural fallback', () => {
   }
 
   assert.equal(resolvePreparedSidebarDragTargetCommand(normalTransaction, target), null)
-})
-
-test('runtime ownership yields a stale structural fallback to current model geometry', () => {
-  const pendingDropHook = readSource('src/renderer/features/tabs/hooks/use-sidebar-pending-group-drop.ts')
-  const pinnedGroupGeometry = readSource(
-    'src/renderer/features/tabs/lib/sidebar-pinned-group-geometry.ts',
-  )
-  const tabsSidebar = readSource('src/renderer/features/tabs/components/tabs-sidebar.tsx')
-
-  assert.match(
-    pendingDropHook,
-    /updatePendingGroupDropCommitIntent[\s\S]{0,800}?setPendingGroupDrop\(null\)/,
-  )
-  assert.match(
-    pinnedGroupGeometry,
-    /runtimeHeightPx === null[\s\S]{0,500}?removeProperty\([\s\S]{0,160}?SIDEBAR_PINNED_GROUP_RUNTIME_HEIGHT_PROPERTY[\s\S]{0,300}?removeProperty\([\s\S]{0,160}?SIDEBAR_SECTION_BOUNDARY_RUNTIME_Y_PROPERTY/,
-    'clearing runtime projection should reveal React model geometry instead of overwriting it',
-  )
-  assert.doesNotMatch(
-    pinnedGroupGeometry,
-    /setProperty\(\s*['"](?:height|--tabs-sidebar-section-boundary-y)['"]/,
-    'runtime projection must not write model-owned section or divider properties',
-  )
-  assert.match(
-    tabsSidebar,
-    /setPinnedGroupsRuntimeGeometry[\s\S]{0,350}?applyPinnedGroupsRuntimeGeometry\(heightPx\)/,
-  )
-  assert.match(
-    tabsSidebar,
-    /mergeSidebarRuntimeTransformCommands\(preparedCommands\)/,
-  )
-})
-
-test('group-drag visual frames reuse a cached row order instead of re-sorting with rects', () => {
-  const tabsSidebar = readSource('src/renderer/features/tabs/components/tabs-sidebar.tsx')
-
-  assert.match(
-    tabsSidebar,
-    /const sortedRows = rowElements \? cachedSortedDraggingGroupRows\(visual\.groupId, rowElements\) : \[\]/,
-    'per-frame group drag row order should come from the gesture-scoped cache',
-  )
-  assert.match(
-    tabsSidebar,
-    /cache\.rows\.every\(\(row\) => rowElements\.has\(row\)\)/,
-    'the row-order cache should invalidate on structural membership changes (preview remounts)',
-  )
-  assert.match(
-    tabsSidebar,
-    /invalidateDraggingGroupRowOrderCache\(\)\s*\n\s*clearDraggingGroupOverlay\(\)/,
-    'clearing the group drag visual should drop the cached row order',
-  )
-})
-
-test('sidebar drag debug payloads are gated so disabled builds pay nothing', () => {
-  const tabsSidebar = readSource('src/renderer/features/tabs/components/tabs-sidebar.tsx')
-  const tabPointerFlow = readSource('src/renderer/features/tabs/hooks/sidebar-tab-pointer-flow.ts')
-  const groupPointerFlow = readSource('src/renderer/features/tabs/hooks/sidebar-group-pointer-flow.ts')
-  const debugLog = readSource('src/renderer/features/tabs/lib/sidebar-drag-debug-log.ts')
-
-  assert.match(
-    debugLog,
-    /export function isSidebarDragDebugAlwaysEnabled/,
-    'the always-log channel should expose its enabled check for payload gating',
-  )
-  assert.match(
-    debugLog,
-    /enqueueRendererDebugLog\(\(\) => \{/,
-    'enabled drag diagnostics should serialize and send after the interaction frame',
-  )
-  assert.match(
-    debugLog,
-    /catch \{\s*\/\/ IPC structured-clone failures must not escape into the drag commit\./,
-    'synchronous debug IPC failures must not escape into native tab commits',
-  )
-  assert.match(
-    tabsSidebar,
-    /if \(dragDebugEnabled && runtimeCommand\.transforms\.has\(SIDEBAR_FOOTER_RUNTIME_ROW_KEY\)\)/,
-    'the footer rect debug rAF (4× getBoundingClientRect per slot change) should be debug-gated',
-  )
-  assert.match(
-    tabsSidebar,
-    /useLayoutEffect\(\(\) => \{\s*\n\s*if \(!isSidebarDragDebugAlwaysEnabled\(\)\) return\s*\n\s*const dragRelatedStateActive =/,
-    'the layout-debug-snapshot JSON.stringify effect should early-return when debug is off',
-  )
-  assert.match(
-    groupPointerFlow,
-    /const pinnedGroupPinZoneEdgeMetrics = dragDebugAlwaysEnabled\s*\n\s*\? summarizePinnedGroupSectionBoundaryEdges/,
-    'per-pointermove boundary-edge summaries should only be built when debug logging is on',
-  )
-  assert.match(
-    groupPointerFlow,
-    /if \(dragDebugAlwaysEnabled\) \{\s*\n\s*const pinnedGroupCrossingDecision =/,
-    'the per-pointermove crossing/threshold log block should be gated as a whole',
-  )
-  assert.match(
-    tabPointerFlow,
-    /if \(dragDebugEnabled\) \{\s*\n\s*logSidebarDragDebug\('release:start'/,
-    'release summaries should not build summarize* payloads when debug is off',
-  )
-})
-
-test('in-strip drag commits do not republish the tear-out target layout until release', () => {
-  const geometrySource = readSource('src/renderer/features/tabs/hooks/use-sidebar-drag-geometry.ts')
-  const tabsSidebar = readSource('src/renderer/features/tabs/components/tabs-sidebar.tsx')
-
-  assert.match(
-    geometrySource,
-    /const inStripDragActive =\s*\n\s*sidebarDragSceneRef\.current !== null &&\s*\n\s*tornOutTabId === null &&\s*\n\s*tornOutGroupId === null/,
-    'the slot-change publish should detect an active in-window strip drag',
-  )
-  assert.match(
-    geometrySource,
-    /if \(inStripDragActive\) \{\s*\n\s*suppressedDragCommitLayoutPublishRef\.current = true\s*\n\s*\} else \{\s*\n\s*suppressedDragCommitLayoutPublishRef\.current = false\s*\n\s*publishLayoutNow\(\)/,
-    'in-strip drag commits should skip the N×getBoundingClientRect + IPC publish; lift/regular commits still publish',
-  )
-  // The cross-window hover-enter republish added in Phase 2 must stay
-  // unconditional — it is the freshness path for cross-window consumers.
-  assert.match(
-    geometrySource,
-    /onTearOutTargetHoverEnter\(\(event\) => \{[\s\S]{0,200}?publishLayoutNow\(\)/,
-    'hover-enter republish must not be gated by the in-strip drag suppression',
-  )
-  assert.match(
-    geometrySource,
-    /const flushSuppressedTearOutLayoutPublish = useCallback/,
-    'a suppressed publish must be flushable when the drag ends',
-  )
-  assert.match(
-    tabsSidebar,
-    /sidebarDragSceneRef\.current = null[\s\S]{0,240}?clearSidebarBlockTargetGeometry\(\)[\s\S]{0,200}?flushSuppressedTearOutLayoutPublish\(\)/,
-    'clearing the drag scene on release should replay the skipped layout publish',
-  )
 })

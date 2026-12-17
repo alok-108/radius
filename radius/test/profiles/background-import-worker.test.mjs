@@ -3,24 +3,17 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createCipheriv } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 
-const require = createRequire(import.meta.url)
-const ts = require('typescript')
-const root = fileURLToPath(new URL('../../', import.meta.url))
-const code = ts.transpileModule(readFileSync(join(root,
-  'src/main/features/profiles/import/background-import-task.ts'), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText
-const exports = {}
-runInNewContext(code, { exports, require, __dirname: join(root, 'out/main'), setTimeout, clearTimeout })
-const read = exports.readImportInBackground
+import * as fixtures from '../../../packages/profile-extractor/test/chromium-reader-fixtures.ts'
+import { readImportInBackground } from '../../src/main/features/profiles/import/background-import-task.ts'
+
+const bundle = { bundleDirectory: () => fileURLToPath(new URL('../../out/main', import.meta.url)) }
+const read = (task, context) => readImportInBackground(task, context, bundle)
 
 test('a locked source database does not stop main-thread timers', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'radius-worker-heartbeat-'))
@@ -80,12 +73,6 @@ test('worker requests the shared key and decrypts without modifying it', async (
 })
 
 test('encrypted Chrome tabs reuse the authorized key in a worker without changing the caller key', async () => {
-  const fixtures = {}
-  const fixtureCode = ts.transpileModule(readFileSync(join(root,
-    '../packages/profile-extractor/test/chromium-reader-fixtures.ts'), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  runInNewContext(fixtureCode, { exports: fixtures, Buffer })
   const directory = mkdtempSync(join(tmpdir(), 'radius-worker-session-'))
   const key = Buffer.alloc(16, 7)
   try {

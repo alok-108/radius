@@ -5,16 +5,14 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import * as fs from 'node:fs'
-import { runInNewContext } from 'node:vm'
 import test from 'node:test'
-import ts from 'typescript'
+import '../helpers/electron.ts'
 import { BrowserImportReceiptStore, importPlanFingerprint, reuseImportResult, storeImportResult } from '../../src/main/features/profiles/import/browser-import-receipts'
 import { planBrowserImport } from '../../src/main/features/profiles/import/browser-import-plan'
-import * as startup from '../../src/shared/profiles/imported-tabs-startup'
 import { CHROMIUM_IMPORT_SOURCES } from '../../src/shared/profiles/import-sources'
 import type { ImportBrowserProfileInput, BrowserImportProfileResult } from '../../src/shared/profiles/contracts'
-import type { fingerprintBrowserImport } from '../../src/main/features/profiles/import/browser-import-receipts-runtime'
+
+const { fingerprintBrowserImport: fingerprint } = await import('../../src/main/features/profiles/import/browser-import-receipts-runtime.ts')
 
 const directories: string[] = []
 test.after(() => directories.forEach(dir => rmSync(dir, { recursive: true, force: true })))
@@ -187,21 +185,8 @@ test('a separate live process owns the lease; a SIGKILLed owner permits a new se
   release()
 })
 
-function loadFingerprint() {
-  const source = readFileSync(new URL('../../src/main/features/profiles/import/browser-import-receipts-runtime.ts', import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const dependencies: Record<string, unknown> = { electron: {}, 'node:fs': fs, 'node:path': path,
-    '@shared/profiles/imported-tabs-startup': startup, './browser-import-receipts': { importPlanFingerprint },
-    '@main/features/tabs/tab-session-store': {},
-  }
-  const exports = {} as { fingerprintBrowserImport: typeof fingerprintBrowserImport }
-  runInNewContext(code, { exports, require: (name: string) => { assert.ok(name in dependencies); return dependencies[name] } })
-  return exports.fingerprintBrowserImport
-}
-
 test('declaring which warnings are expected notes does not change what an import matches', () => {
   const f = fixture()
-  const fingerprint = loadFingerprint()
   const selected = { ...f.profiles[0], sourceWarnings: ['Session command 42 is not supported.', 'Some cookies were refused.'] }
   const saved = fingerprint([selected])
   // A receipt saved before the field existed must still match the same selection.
@@ -212,7 +197,6 @@ test('declaring which warnings are expected notes does not change what an import
 
 test('source fingerprint detects retargeted source paths, but ignores synthetic group timestamps and deselected tabs', () => {
   const f = fixture()
-  const fingerprint = loadFingerprint()
   const other = path.join(f.directory, 'other-source')
   mkdirSync(other)
   const alias = path.join(f.directory, 'alias')

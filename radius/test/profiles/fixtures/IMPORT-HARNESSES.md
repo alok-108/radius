@@ -7,9 +7,9 @@ Keychain item, account or app launch is required for the default suites.
 From the monorepo root:
 
 ```sh
-pnpm -C radius test:import-fixtures             # Both suites
-pnpm -C radius test:import-fixtures:ardia       # Checked-in Ardia corpus
-pnpm -C radius test:import-fixtures:yab         # Yab-derived generated cases
+pnpm -C radius test test/profiles/browser-import-corpus-ardia.test.ts test/profiles/browser-import-corpus-yab.test.ts   # Both suites
+pnpm -C radius test test/profiles/browser-import-corpus-ardia.test.ts   # Checked-in Ardia corpus
+pnpm -C radius test test/profiles/browser-import-corpus-yab.test.ts     # Yab-derived generated cases
 pnpm -C radius test:import-fixtures:strict      # Strict regression gate; no TODO exemptions
 pnpm -C radius fixtures:import                 # Keep inspectable copies in a new temp directory
 pnpm -C radius fixtures:import --out /tmp/my-import-inputs  # Must not already exist
@@ -20,7 +20,7 @@ repository, and `sqlite3` on PATH. The binary Safari plist/direct-history case
 uses production macOS `/usr/bin/plutil` and `/usr/bin/sqlite3`; it explicitly
 skips on non-macOS. Use macOS for the full corpus. Missing SQLite is a failure,
 not an empty successful import. Python/OpenSSL are **not** needed to consume the
-checked-in fixtures. Both suites also run under `pnpm -C radius test:profiles`.
+checked-in fixtures. Both suites also run under `pnpm -C radius test profiles`.
 
 `fixtures:import` prints absolute source paths and writes `fixture-inputs.json`
 in its output directory. It copies the Ardia corpus and generates the Yab cases

@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { projectFolderArtwork } from '../../../packages/brand-icons/src/file-icons/project-folder.generated.mts'
 
-test('original upright folder artwork is shared unchanged by web and native icons', () => {
-  const native = readFileSync(new URL('../../native/macos-native-browser-shell/src/swift/Sources/RadiusNativeTabs/RadiusNativeProjectFolderArtwork.generated.swift', import.meta.url), 'utf8')
+test('folder artwork stays upright, with no perspective, gusset or filter', () => {
   for (const state of ['closed', 'open'] as const) {
-    const svg = readFileSync(new URL(`../../src/shared/icons/project-folder-${state}.svg`, import.meta.url), 'utf8').trim()
-    assert.equal(projectFolderArtwork[state], svg)
-    assert(native.includes(svg))
+    const svg = projectFolderArtwork[state]
     assert(!svg.includes('transform='))
     assert(!svg.includes('data-radius-folder-perspective'))
     assert(!svg.includes('gusset'))

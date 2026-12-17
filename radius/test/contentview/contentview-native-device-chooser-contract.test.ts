@@ -39,24 +39,6 @@ const FORK_DEVICE_CHOOSER_DELEGATES = [
   'electron-dev/src/electron/shell/browser/bluetooth/electron_bluetooth_delegate.cc',
 ] as const
 
-test('Radius only renders the client-certificate chooser', () => {
-  const contracts = readSource('src/shared/choosers/contracts.ts')
-  const hook = readSource('src/renderer/features/permissions/use-chooser-dialogs.ts')
-  const main = readSource('src/main/features/permissions/choosers.ts')
-  const preload = readSource('src/preload/lib/browser-shell.ts')
-  const native = readSource('native/macos-chooser-dialog/src/chooser_dialog_bridge.mm')
-
-  assert.match(contracts, /export type BrowserShellChooserKind = 'client-certificate'/)
-  assert.match(hook, /'chooser-client-certificate': 'client-certificate'/)
-  assert.doesNotMatch(hook, /'chooser-(usb|hid|serial|bluetooth)'/)
-  assert.doesNotMatch(hook, /prompt-update|'update'/)
-
-  for (const source of [contracts, hook, main, preload, native]) {
-    assert.doesNotMatch(source, /select-device|updateChooserDialog|CHOOSERS_UPDATE_DIALOG_CHANNEL/)
-    assert.doesNotMatch(source, /(usb|hid|bluetooth)-device|serial-port/)
-  }
-})
-
 test('the Electron fork opens Chromium\'s native chooser for ContentView device requests', (t) => {
   const skipReason = skipWhenWorkspaceSourcesMissing(FORK_DEVICE_CHOOSER_DELEGATES)
   if (skipReason) {

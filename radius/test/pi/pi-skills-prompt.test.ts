@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import {
@@ -55,13 +54,6 @@ test('Pi skills prompt aliases repeated skill roots when shorter', () => {
   assert.match(prompt, /- `r0` = `\/Users\/test\/Library\/Application Support\/Radius\/Very\/Long\/Skill\/Root\/skills`/)
   assert.match(prompt, /\(file: r0\/first-skill\/SKILL\.md\)/)
   assert.match(prompt, /expand the listed short `path`/)
-})
-
-test('Pi skills prompt tracks repeated roots with a set', async () => {
-  const source = await readFile(new URL('../../src/main/lib/pi/runtime-extension/skills-prompt.ts', import.meta.url), 'utf8')
-
-  assert.match(source, /const seen = new Set<string>\(\)/)
-  assert.doesNotMatch(source, /const seen = new Map<string, string>\(\)/)
 })
 
 test('Pi runtime extension replaces Pi stock skills XML with Radius resolver wording', () => {

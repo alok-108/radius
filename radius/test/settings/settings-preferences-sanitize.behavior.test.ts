@@ -1,31 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { normalizeReleaseKitSelectableUpdateChannel } from '@sandbox-technologies/release-kit/desktop'
-import { loadSourceDeclarations } from '../helpers/source-declarations'
-import { radiusReleaseKitProduct } from '../../src/main/lib/updates/release-kit-product'
-import { EMPTY_CHAT_LAST_USED_RUNTIME_MEMORY, parseChatLastUsedRuntimeMemory } from '../../src/shared/chat/last-used-runtime'
+import '../helpers/electron.ts'
 
 // Runs the real preference sanitizer that every settings-preferences.json read
-// passes through. Unrelated sub-normalizers are identity stubs.
+// passes through.
+const { sanitizePreferences } = await import('../../src/main/features/settings/settings-preferences-store.ts')
 
-const { sanitizePreferences } = loadSourceDeclarations('src/main/features/settings/settings-preferences-store.ts', [
-  'VALID_PREFERRED_EDITORS', 'parseThemePreference', 'parseTabLayoutPreference', 'parseBookmarkBarVisibilityPreference',
-  'parseEnterDuringTurnPreference', 'parsePreferredEditor', 'parseUpdateChannel', 'parseStringRecord',
-  'DEFAULT_SETTINGS_PREFERENCES', 'sanitizePreferences',
-], {
-  EMPTY_CHAT_LAST_USED_RUNTIME_MEMORY, parseChatLastUsedRuntimeMemory,
-  PROJECT_GIT_OPEN_FILE_APP_OPTIONS: [{ id: 'system' }, { id: 'cursor' }],
-  DEFAULT_PREFERRED_EDITOR: 'system',
-  DEFAULT_APP_ICON_ID: 'default',
-  normalizeAppIconId: (value: unknown) => value,
-  parseModelFavorites: () => ({}),
-  normalizeAgentHarnessModelCatalogs: () => ({}),
-  normalizeAgentHarnessModelCatalogsByCredentialSource: () => ({}),
-  normalizeReleaseKitSelectableUpdateChannel, radiusReleaseKitProduct,
-})
-
-const sanitize = (input: Record<string, unknown> | null) => sanitizePreferences(input) as Record<string, unknown>
+const sanitize = (input: Record<string, unknown> | null) =>
+  sanitizePreferences(input as Parameters<typeof sanitizePreferences>[0]) as unknown as Record<string, unknown>
 
 test('focus-mode overlay preference stays unset until chosen so the build default keeps applying', () => {
   assert.equal(sanitize(null).focusModeTabsOverlay, null)

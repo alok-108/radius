@@ -1,39 +1,25 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
+import test, { type TestContext } from 'node:test'
+import '../helpers/electron.ts'
 
-const mainRoot = new URL('../../src/main/', import.meta.url)
+// Dynamic, so the stand-in is in place before the module loads.
+const { loadNativeModule } = await import('../../src/main/lib/native/load-native-module.ts')
 
-function readMain(relativePath: string): string {
-  return readFileSync(new URL(relativePath, mainRoot), 'utf8')
-}
-
-// The loader needs electron at import time, so it is run in a sandbox with
-// recording stand-ins for every dependency that could touch the disk.
-function runLoader() {
-  const source = readMain('lib/native/load-native-module.ts')
-  const executable = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
+// Runs the real loader with recording stand-ins for everything that could touch the disk.
+function harness(t: TestContext) {
   const touched: string[] = []
   const errors: unknown[][] = []
-  const dependencies: Record<string, unknown> = {
-    fs: { existsSync: (path: string) => { touched.push(`existsSync ${path}`); return true } },
-    path: { join },
-    electron: { app: { isPackaged: false, getAppPath: () => '/app' } },
+  t.mock.method(console, 'error', (...args: unknown[]) => { errors.push(args) })
+  t.mock.method(console, 'warn', (...args: unknown[]) => { errors.push(args) })
+  const deps = {
+    existsSync: (path: string) => { touched.push(`existsSync ${path}`); return true },
+    requireModule: (path: string): unknown => {
+      touched.push(`require ${path}`)
+      throw new Error(`Cannot find module '${path}'`)
+    },
   }
-  const sandboxRequire = (name: string) => {
-    if (name in dependencies) return dependencies[name]
-    touched.push(`require ${name}`)
-    throw new Error(`Cannot find module '${name}'`)
-  }
-  const exports = {} as typeof import('../../src/main/lib/native/load-native-module')
-  const console = { error: (...args: unknown[]) => { errors.push(args) }, warn: (...args: unknown[]) => { errors.push(args) } }
-  vm.runInNewContext(executable, { exports, console, process, require: sandboxRequire })
-  return { loadNativeModule: exports.loadNativeModule, touched, errors }
+  return { load: (dir: string, file: string) => loadNativeModule(dir, file, undefined, deps), touched, errors }
 }
 
 function withPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
@@ -46,9 +32,9 @@ function withPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
   }
 }
 
-test('shared loader returns null on win32 without touching the disk or logging', () => {
+test('shared loader returns null on win32 without touching the disk or logging', t => {
   withPlatform('win32', () => {
-    const { loadNativeModule, touched, errors } = runLoader()
+    const { load, touched, errors } = harness(t)
     for (const [dir, file] of [
       ['macos-settings', 'macos_settings_bridge.node'],
       ['macos-native-browser-shell', 'native_browser_shell_bridge.node'],
@@ -56,18 +42,18 @@ test('shared loader returns null on win32 without touching the disk or logging',
       ['macos-worktree-delete-dialog', 'worktree_delete_dialog_bridge.node'],
       ['macos-dock', 'dock_bridge.node'],
     ]) {
-      assert.equal(loadNativeModule(dir, file), null)
+      assert.equal(load(dir, file), null)
     }
     assert.deepEqual(touched, [])
     assert.deepEqual(errors, [])
   })
 })
 
-test('shared loader still probes the disk on darwin', () => {
+test('shared loader still probes the disk on darwin', t => {
   withPlatform('darwin', () => {
-    const { loadNativeModule, touched } = runLoader()
-    assert.equal(loadNativeModule('macos-dock', 'dock_bridge.node'), null)
+    const { load, touched } = harness(t)
+    assert.equal(load('macos-dock', 'dock_bridge.node'), null)
     assert.ok(touched.some(entry => entry.startsWith('existsSync ')))
-    assert.ok(touched.includes(`require ${join('/app', 'native', 'macos-dock', 'build', 'Release', 'dock_bridge.node')}`))
+    assert.ok(touched.includes(`require ${join(process.cwd(), 'native', 'macos-dock', 'build', 'Release', 'dock_bridge.node')}`))
   })
 })

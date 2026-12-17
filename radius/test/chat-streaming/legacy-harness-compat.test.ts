@@ -1,19 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import * as legacyCompatModule from '../../../packages/chat-core/src/agent/legacy-harness-compat.ts'
-import type { ToolMetadata } from '../../../packages/chat-core/src/agent/types.ts'
-
-const {
+import {
   LEGACY_TOOL_NAME_TO_KIND,
   legacyToolKindForName,
   upgradeLegacyToolMetadata,
   legacyInterleavedModeForSource,
   legacySubagentBrandForToolName,
   resolveHarnessBrand,
-} = (
-  legacyCompatModule as typeof legacyCompatModule & { default?: typeof legacyCompatModule }
-).default ?? legacyCompatModule
+} from '../../../packages/chat-core/src/agent/legacy-harness-compat.ts'
+import type { ToolMetadata } from '../../../packages/chat-core/src/agent/types.ts'
 
 test('legacy name table maps every journaled-era row identity', () => {
   assert.deepEqual(LEGACY_TOOL_NAME_TO_KIND, {

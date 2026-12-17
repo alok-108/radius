@@ -15,21 +15,8 @@ import {
   SurfaceChatTurnRuntime,
   type RadiusCoreChatTurnApi,
 } from '../../src/renderer/internal-pages/chat/surface-chat-turn-runtime.ts'
-import * as canonicalRadiusEventsModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
-import * as radiusEventReducerModule from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
-
-const canonicalRadiusEvents = (
-  canonicalRadiusEventsModule as typeof canonicalRadiusEventsModule & {
-    default?: typeof canonicalRadiusEventsModule
-  }
-).default ?? canonicalRadiusEventsModule
-const { createCanonicalRadiusAgentEvent } = canonicalRadiusEvents
-const radiusEventReducer = (
-  radiusEventReducerModule as typeof radiusEventReducerModule & {
-    default?: typeof radiusEventReducerModule
-  }
-).default ?? radiusEventReducerModule
-const { RadiusAgentEventReducer } = radiusEventReducer
+import { createCanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
+import { RadiusAgentEventReducer } from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
 
 // Regression contracts for the memory-bound history migration. Each test pins a
 // behavior the measured-height virtualizer and the transcript's per-identity

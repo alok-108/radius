@@ -1,36 +1,16 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
-import ts from 'typescript'
+import { AgentBrowserPip } from '../../src/renderer/features/browser-harness/agent-browser-pip'
 import * as geometry from '../../src/renderer/features/browser-harness/agent-browser-pip-geometry'
 import * as preview from '../../src/renderer/features/browser-harness/agent-browser-preview-store'
 import * as motion from '../../src/shared/ui-motion'
 import type { BrowserHarnessPreviewFrame } from '../../src/shared/browser-harness/preview-contracts'
 
-// Render the production component and store. Only unrelated focus commands
-// and icon artwork are stubbed; no test-side presence implementation.
-const source = readFileSync(new URL('../../src/renderer/features/browser-harness/agent-browser-pip.tsx', import.meta.url), 'utf8')
-const imports: Record<string, unknown> = {
-  react: React,
-  'lucide-react': { Maximize2: () => null, Minimize2: () => null, X: () => null },
-  '@shared/ui-motion': motion,
-  '@renderer/features/tabs/agent-tabs/renderer-agent-tabs-bridge-service': { rendererAgentTabsBridgeService: {} },
-  './agent-browser-preview-store': preview,
-  './agent-browser-pip-geometry': geometry,
-}
-const module = { exports: {} as { AgentBrowserPip: React.ComponentType<{ conversationId: string }> } }
-const executable = ts.transpileModule(source, { compilerOptions: {
-  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React,
-} }).outputText
-new Function('require', 'module', 'exports', executable)((id: string) => {
-  assert.ok(Object.hasOwn(imports, id), `Unexpected dependency: ${id}`)
-  return imports[id]
-}, module, module.exports)
-const { AgentBrowserPip } = module.exports
+// Render the production component and store; no test-side presence implementation.
 
 function frame(targetWebContentsId = 7): BrowserHarnessPreviewFrame {
   return { conversationId: 'chat', requestId: 'r', turnId: 't', sequence: targetWebContentsId,

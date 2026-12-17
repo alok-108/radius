@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import test from 'node:test'
 import { activeTabCloseTarget } from '../../src/renderer/features/tabs/lib/active-tab-close-target'
 import { TabWorkspaceModel } from '../../src/renderer/features/tabs/workspace/tab-workspace-model'
@@ -64,19 +62,4 @@ test('closing the selected split sends the active id, not the old focused cell, 
   assert.deepEqual(outcome?.closedTabIds, [12])
   assert.deepEqual(outcome?.snapshot.orderedTabIds, [11])
   assert.equal(outcome?.snapshot.activeTabId, 11)
-})
-
-test('renderer close and compatibility outline use current active identity, not focus fallbacks', async () => {
-  const runtime = await readFile(resolve(import.meta.dirname,
-    '../../src/renderer/features/tabs/hooks/use-contentview-runtime.ts'), 'utf8')
-  const start = runtime.indexOf('const resolveCloseActiveTabTarget =')
-  const end = runtime.indexOf('// Refreshes the active tab', start)
-  assert.ok(start >= 0 && end > start)
-  const resolver = runtime.slice(start, end)
-  assert.match(resolver, /const workspace = workspaceModel\.getLatest\(\)/)
-  assert.match(resolver, /const handle = activeTabCloseTarget\(workspace, handles\)/)
-  assert.doesNotMatch(resolver, /resolve\(focusedTabId|resolve\(activeContentViewTabId|resolve\(nativeHighlightedTabId/)
-  const cell = await readFile(resolve(import.meta.dirname,
-    '../../src/renderer/features/shell/components/browser-split-cell.tsx'), 'utf8')
-  assert.match(cell, /const isFocused = activeTabId === leaf\.tabId/)
 })

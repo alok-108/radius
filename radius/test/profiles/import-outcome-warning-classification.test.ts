@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { EventEmitter } from 'node:events'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { discoverBrowserProfiles } from '../../../packages/profile-extractor/src/profile-extractor'
@@ -12,45 +9,49 @@ import { diaOutcomeFixture, DIA_COMPATIBILITY_NOTE } from './fixtures/dia-import
 import { toRadiusDiscoveredBrowserImportProfile, toRadiusImportBrowserProfileInput } from '../../src/main/features/profiles/import/lib/profile-extractor-radius-adapter'
 import { classifyBrowserImportFidelityWarnings, prepareBrowserImportSource } from '../../src/main/features/profiles/import/browser-import-source-read'
 import { importChromiumBookmarksToProfile } from '../../src/main/features/profiles/import/chromium-bookmark-import'
+import '../helpers/electron.ts'
+import type { BrowserSecretImportDeps } from '../../src/main/features/profiles/import/browser-secret-import'
 
-function load<T>(path: string, dependencies: Record<string, unknown>): T {
-  const code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const exports = {}
-  runInNewContext(code, { exports, setTimeout, clearTimeout, Buffer,
-    require: (id: string) => dependencies[id] ?? {},
-  })
-  return exports as T
+const { ChromiumDestinationWriter } = await import('../../src/main/features/settings/import-data/writer')
+const { importBrowserSecretsToProfile } = await import('../../src/main/features/profiles/import/browser-secret-import')
+
+/** The source reader, destination writer and run context of a Chromium secret import; nothing else is reached. */
+function secretImportDeps(parts: Pick<BrowserSecretImportDeps, 'ChromiumDestinationWriter'> & {
+  ChromiumImportReader: unknown; ImportContext: unknown; session?: unknown
+}): BrowserSecretImportDeps {
+  const notPartOfAChromiumImport = (name: string) => () => { throw new Error(`${name} is not part of a Chromium secret import`) }
+  return {
+    app: { on: notPartOfAChromiumImport('app'), removeListener: notPartOfAChromiumImport('app') },
+    extractBrowserProfiles: notPartOfAChromiumImport('extractBrowserProfiles'),
+    extractChromiumCookiesFromProfile: notPartOfAChromiumImport('extractChromiumCookiesFromProfile'),
+    getChromiumSafeStoragePassword: notPartOfAChromiumImport('getChromiumSafeStoragePassword'),
+    querySqliteSnapshot: notPartOfAChromiumImport('querySqliteSnapshot'),
+    ...parts,
+    session: { fromPartition: () => parts.session ?? {} },
+  } as unknown as BrowserSecretImportDeps
 }
 
 test('cookie fixture diagnostics come from the actual writer and Chromium secret-import adapter', async () => {
-  const app = new EventEmitter()
   const session = { cookies: { async get() { return [] }, async set() { throw new Error('Synthetic destination rejection') }, async flushStore() {} } }
-  const writer = load<typeof import('../../src/main/features/settings/import-data/writer')>(
-    '../../src/main/features/settings/import-data/writer.ts', { electron: { app } })
   let contextDisposed = false
-  const adapter = load<typeof import('../../src/main/features/profiles/import/browser-secret-import')>(
-    '../../src/main/features/profiles/import/browser-secret-import.ts', {
-      electron: { app, session: { fromPartition: () => session } },
-      '@shared/profiles/import-sources': { isChromiumImportSource: (source: string) => source === 'dia' },
-      '@main/features/settings/import-data/context': { ImportContext: class { async dispose() { contextDisposed = true } } },
-      '@main/features/settings/import-data/writer': writer,
-      '@main/features/settings/import-data/chromium-reader': { ChromiumImportReader: class {
-        async read() { return { skipped: 0, batch: { kind: 'cookies', entries: [{ url: 'https://fixture.invalid', name: 'test', value: 'synthetic' }] } } }
-      } },
-    })
+  const deps = secretImportDeps({
+    session,
+    ImportContext: class { async dispose() { contextDisposed = true } },
+    ChromiumDestinationWriter,
+    ChromiumImportReader: class {
+      async read() { return { skipped: 0, batch: { kind: 'cookies', entries: [{ url: 'https://fixture.invalid', name: 'test', value: 'synthetic' }] } } }
+    },
+  })
   const fixture = diaOutcomeFixture('cookie-warning')
   const profile = fixture.profiles[0].profile
   assert.ok(profile)
-  const result = await adapter.importBrowserSecretsToProfile({ sourceBrowser: 'dia', sourceProfilePath: '/synthetic/dia',
-    profile, stores: { cookies: true, passwords: false, creditCards: false }, allowKeychainPrompt: true })
+  const result = await importBrowserSecretsToProfile({ sourceBrowser: 'dia', sourceProfilePath: '/synthetic/dia',
+    profile, stores: { cookies: true, passwords: false, creditCards: false }, allowKeychainPrompt: true }, deps)
   assert.equal(result.skipped.cookies, 1)
   assert.equal(result.expectedWarnings, undefined, 'a refused cookie is a loss')
   assert.equal(result.skippedByDesign, undefined)
   assert.deepEqual(Array.from(result.warnings), [fixture.profiles[0].summary.warnings[1]])
   assert.deepEqual(JSON.parse(JSON.stringify(result.warningDetails)), fixture.profiles[0].summary.warningDetails)
-  assert.equal(app.listenerCount('child-process-gone'), 0)
   assert.equal(contextDisposed, true)
 })
 
@@ -314,23 +315,20 @@ test('an extractor warning gets its kind from its code where discovery and sourc
 
 test('password skips are by design only when every one was a duplicate or a sign-in Radius never stores', async () => {
   for (const unreadable of [0, 1]) {
-    const adapter = load<typeof import('../../src/main/features/profiles/import/browser-secret-import')>(
-      '../../src/main/features/profiles/import/browser-secret-import.ts', {
-        electron: { app: new EventEmitter(), session: { fromPartition: () => ({}) } },
-        '@shared/profiles/import-sources': { isChromiumImportSource: () => true },
-        '@main/features/settings/import-data/context': { ImportContext: class { async dispose() {} } },
-        '@main/features/settings/import-data/writer': { ChromiumDestinationWriter: class {
-          async write() { return { count: 4, skipped: 3, duplicates: 3, warnings: [] } }
-          async close() {}
-        } },
-        '@main/features/settings/import-data/chromium-reader': { ChromiumImportReader: class {
-          async read() { return { skipped: 2 + unreadable, unsupported: 2, batch: { kind: 'passwords', entries: [{}] } } }
-        } },
-      })
+    const deps = secretImportDeps({
+      ImportContext: class { async dispose() {} },
+      ChromiumDestinationWriter: class {
+        async write() { return { count: 4, skipped: 3, duplicates: 3, warnings: [] } }
+        async close() {}
+      } as unknown as BrowserSecretImportDeps['ChromiumDestinationWriter'],
+      ChromiumImportReader: class {
+        async read() { return { skipped: 2 + unreadable, unsupported: 2, batch: { kind: 'passwords', entries: [{}] } } }
+      },
+    })
     const profile = diaOutcomeFixture().profiles[0].profile
     assert.ok(profile)
-    const result = await adapter.importBrowserSecretsToProfile({ sourceBrowser: 'chrome', sourceProfilePath: '/synthetic/chrome',
-      profile, stores: { cookies: false, passwords: true, creditCards: false }, allowKeychainPrompt: true })
+    const result = await importBrowserSecretsToProfile({ sourceBrowser: 'chrome', sourceProfilePath: '/synthetic/chrome',
+      profile, stores: { cookies: false, passwords: true, creditCards: false }, allowKeychainPrompt: true }, deps)
     assert.deepEqual(Array.from(result.warnings), ['Some passwords could not be read from the source browser.'], 'the user-facing warning is unchanged')
     assert.equal(result.skipped.passwords, 5 + unreadable)
     assert.equal(result.skippedByDesign?.passwords, 5)
@@ -339,11 +337,9 @@ test('password skips are by design only when every one was a duplicate or a sign
 })
 
 test('the writer reports how many skipped passwords were already here', async () => {
-  const writer = load<typeof import('../../src/main/features/settings/import-data/writer')>(
-    '../../src/main/features/settings/import-data/writer.ts', { electron: { app: new EventEmitter() } })
   const session = { importPasswords: async () => ({ success: true, counts: { passwords: 1 },
     skipped: [{ count: 3, reason: 'Duplicate credential' }, { count: 1, reason: 'Malformed origin' }] }) }
-  const result = await new writer.ChromiumDestinationWriter(session as never).write({ kind: 'passwords', entries: [{}] } as never)
+  const result = await new ChromiumDestinationWriter(session as never).write({ kind: 'passwords', entries: [{}] } as never)
   assert.equal(result.skipped, 4)
   assert.equal(result.duplicates, 3)
   assert.deepEqual(Array.from(result.warnings), ['Malformed origin'])

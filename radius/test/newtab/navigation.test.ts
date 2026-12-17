@@ -30,8 +30,12 @@ test('isDirectNavigationInput rejects whitespace and search-y inputs', () => {
   assert.equal(isDirectNavigationInput('what is the weather'), false)
 })
 
+test('localhost is a direct navigation that opens over http', () => {
+  assert.equal(isDirectNavigationInput('localhost'), true)
+  assert.equal(buildNavigationUrl('localhost'), 'http://localhost')
+})
+
 test('isDirectNavigationInput rejects single-segment hostnames and very short TLDs', () => {
-  assert.equal(isDirectNavigationInput('localhost'), false)
   assert.equal(isDirectNavigationInput('example'), false)
   assert.equal(isDirectNavigationInput('example.x'), false)
 })

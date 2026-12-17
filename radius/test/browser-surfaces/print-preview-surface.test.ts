@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import test from 'node:test'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
-import * as printContracts from '../../src/shared/print/contracts'
-import * as printOwner from '../../src/main/features/print/print-preview-owner'
+import test, { afterEach, mock } from 'node:test'
+
+import { resetElectron } from '../helpers/electron.ts'
+import type { PrintPreviewSurfaceDeps } from '../../src/main/features/print/print-preview-surface.ts'
+
+const { registerPrintPreviewSurfaceHandlers } = await import('../../src/main/features/print/print-preview-surface.ts')
+
+afterEach(() => mock.restoreAll())
 
 const SOURCE_TAB_ID = 17
 const PREVIEW_TAB_ID = 23
@@ -60,40 +61,20 @@ function harness() {
       return true
     },
   })
-  const dependencies: Record<string, unknown> = {
-    electron: {
-      app: new EventEmitter(),
-      BrowserWindow: { getAllWindows: () => [owner] },
-      ipcMain: { handle: () => {} },
-      webContents: {},
+  mock.method(console, 'warn', (...args: unknown[]) => { errors.push(args) })
+  mock.method(console, 'error', (...args: unknown[]) => { errors.push(args) })
+  resetElectron()
+  // Run the production handlers, replacing only the window list and the popup host.
+  registerPrintPreviewSurfaceHandlers({
+    BrowserWindow: { getAllWindows: () => [owner] },
+    BrowserSurfacePopupHost: class {
+      show(request: PopupRequest) {
+        calls.push('show')
+        requests.push(request)
+        return show(request)
+      }
     },
-    '@main/features/browser-surfaces/browser-surface-popup': {
-      BrowserSurfacePopupHost: class {
-        show(request: PopupRequest) {
-          calls.push('show')
-          requests.push(request)
-          return show(request)
-        }
-      },
-    },
-    '@shared/print/contracts': printContracts,
-    './print-preview-owner': printOwner,
-  }
-  // Execute the production handler, mocking only Electron and the popup host.
-  const source = readFileSync(resolve(import.meta.dirname, '../../src/main/features/print/print-preview-surface.ts'), 'utf8')
-  const code = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const exports = {} as { registerPrintPreviewSurfaceHandlers: () => void }
-  runInNewContext(code, {
-    exports,
-    require: (name: string) => {
-      assert.ok(name in dependencies, `Unexpected dependency ${name}`)
-      return dependencies[name]
-    },
-    console: { warn: (...args: unknown[]) => errors.push(args), error: (...args: unknown[]) => errors.push(args) },
-  })
-  exports.registerPrintPreviewSurfaceHandlers()
+  } as unknown as PrintPreviewSurfaceDeps)
   return {
     calls, requests, errors, owner, ownerWebContents,
     get preview() { return preview },

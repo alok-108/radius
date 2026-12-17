@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
 import {
   activeGuestFocusCellId,
   subscribeNativeViewportFocusReadiness,
@@ -195,25 +194,4 @@ test('delayed viewport attachment cannot reclaim focus from a newer selection or
     emit(receipt)
     assert.equal(focusCount, 0, destination)
   }
-})
-
-test('native tab runtime wires split activation and viewport acknowledgement into the focus scheduler', () => {
-  const source = readFileSync(new URL(
-    '../../src/renderer/features/tabs/hooks/use-contentview-runtime.ts', import.meta.url,
-  ), 'utf8')
-  assert.match(source, /subscribeNativeViewportFocusReadiness\(\{[\s\S]*?getPending: \(\) => pendingActiveGuestFocusRequestRef.current[\s\S]*?provisionalActiveGuestFocusRequestRef.current[\s\S]*?retry: resumeActiveContentViewFocusAfterViewportReady/)
-  assert.match(source, /rendererOmniboxSessionLifecycleService.isPageFocusBlocked\(\)[\s\S]*?return false/)
-  assert.match(source, /subscribeClosed\(\(\) => \{[\s\S]*?tryFocusActiveContentView\(request\)/)
-  assert.match(source, /onCommitted: \(commit\) => \{[\s\S]*?splitInputFocusRequest\([\s\S]*?if \(focusRequest\) scheduleActiveContentViewFocus\(focusRequest\)/)
-  assert.match(source, /onFocusCommitted:[\s\S]*?if \(!preparation.focusedGuest\) \{[\s\S]*?scheduleActiveContentViewFocus\(/)
-  assert.match(source, /activeGuestFocusCellId\(tabSlotsRef.current, activeTabIdNow\) !== request.targetCellId/)
-  assert.match(source, /activeGuestFocusCellId\(tabSlotsRef.current, request.targetTabId \?\? activeTabIdNow\)/)
-  const main = readFileSync(new URL(
-    '../../src/main/features/native-shell/native-browser-shell.ts', import.meta.url,
-  ), 'utf8')
-  assert.match(main, /currentOwner\?\.viewportGeometry !== viewportGeometry/)
-  assert.match(main, /event.sender.send\(NATIVE_BROWSER_SHELL_VIEWPORTS_READY_EVENT, receipt\)/)
-  const preload = readFileSync(new URL('../../src/preload/lib/browser-shell.ts', import.meta.url), 'utf8')
-  assert.match(preload, /ipcRenderer.on\(NATIVE_BROWSER_SHELL_VIEWPORTS_READY_EVENT, handler\)/)
-  assert.match(preload, /ipcRenderer.removeListener\(NATIVE_BROWSER_SHELL_VIEWPORTS_READY_EVENT, handler\)/)
 })

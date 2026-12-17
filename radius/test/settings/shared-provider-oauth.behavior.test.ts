@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { afterEach } from 'node:test'
 
-import {
-  getPiInferenceProviderDefinition,
-  parsePiInferenceProviderId,
-  PI_DEFAULT_INFERENCE_PROVIDER_ID,
-} from '../../src/shared/pi/inference-providers'
-import { loadSourceDeclarations } from '../helpers/source-declarations'
+import '../helpers/electron.ts'
+import type { AgentAuthConnectDeps, AgentAuthConnectOptions } from '../../src/main/lib/agent-auth/agent-auth-service.ts'
 
 // Runs the real agent-auth connect/cancel bookkeeping that Settings and
-// onboarding (NUX) share for one provider OAuth login. Pi's login, Electron
-// dialogs and the broadcast are fakes.
+// onboarding (NUX) share for one provider OAuth login. Pi's login and the
+// broadcast are fakes.
+const service = await import('../../src/main/lib/agent-auth/agent-auth-service.ts')
 
 type LoginOptions = {
   signal: AbortSignal
@@ -21,25 +18,28 @@ type LoginOptions = {
 function harness() {
   const logins: Array<LoginOptions & { provider: string; finish: () => void }> = []
   const effects: string[] = []
-  const auth = loadSourceDeclarations('src/main/lib/agent-auth/agent-auth-service.ts', [
-    'UNOWNED_AGENT_AUTH_SUBSCRIBER', 'connectInFlightByProvider', 'isAgentAuthCancellationError',
-    'notifyAgentAuthDeviceCodeSubscriber', 'connectAgentAuthOnce', 'agentAuthSubscriberKey',
-    'connectAgentAuth', 'cancelAgentAuth', 'cancelAgentAuthForOwner',
-  ], {
-    getPiInferenceProviderDefinition, parsePiInferenceProviderId, PI_DEFAULT_INFERENCE_PROVIDER_ID,
+  const deps = {
     loginToPiOAuthProvider: (provider: string, options: LoginOptions) => new Promise<void>((resolve, reject) => {
       options.signal.addEventListener('abort', () => reject(Object.assign(new Error('Login cancelled'), { name: 'AbortError' })))
       logins.push({ ...options, provider, finish: resolve })
     }),
-    shell: { openExternal: async () => {} },
-    BrowserWindow: { getFocusedWindow: () => null },
-    dialog: { showMessageBox: async () => ({ response: 0 }) },
-    getRadiusDialogIcon: () => undefined,
     resetIdlePiSessions: () => effects.push('reset-idle-pi-sessions'),
     emitAgentAuthChanged: () => effects.push('auth-changed'),
-  })
+  } as unknown as AgentAuthConnectDeps
+  const auth = {
+    connectAgentAuth: (provider: 'openai-codex' | 'anthropic', options: AgentAuthConnectOptions) =>
+      service.connectAgentAuth(provider, options, deps),
+    cancelAgentAuth: service.cancelAgentAuth,
+    cancelAgentAuthForOwner: service.cancelAgentAuthForOwner,
+  }
   return { auth, logins, effects }
 }
+
+// A login left open by one test would be joined by the next.
+afterEach(() => {
+  service.cancelAgentAuth('openai-codex')
+  service.cancelAgentAuth('anthropic')
+})
 
 const DEVICE_CODE = { userCode: 'ABCD-1234', verificationUri: 'https://auth.example/device' }
 
@@ -79,7 +79,7 @@ test('closing Settings keeps the onboarding subscriber’s login alive', async (
   assert.equal(logins[0].signal.aborted, true, 'the last subscriber leaving aborts the login')
   const result = await pending
   assert.equal(result.canceled, true)
-  assert.match(result.message, /login canceled/)
+  assert.match(result.message ?? '', /login canceled/)
 })
 
 test('a late onboarding subscriber is replayed the device code already shown', () => {

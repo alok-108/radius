@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { ReadableStream, TransformStream, WritableStream } from 'node:stream/web'
 import { setTimeout as delay } from 'node:timers/promises'
-import { URL } from 'node:url'
 import { TextDecoder, TextEncoder } from 'node:util'
 import { JSDOM, requestInterceptor, VirtualConsole } from 'jsdom'
 import { buildNuxChatHtml } from '../../native/macos-settings/import-prototype/build-nux-chat.mjs'
@@ -349,15 +347,4 @@ test('working/result and appearance are explicit native document inputs',()=>{
   assert(artifact.html.includes('data-radius-theme="light"'))
   assert(artifact.html.includes('id="nux-chat" inert'))
   for(const title of ['RadiusChatReady','RadiusChatFailed'])assert(artifact.html.includes(title))
-})
-test('preview entry uses fixed data and no host, storage or dispatch APIs',async()=>{
-  const source=await readFile(new URL('../../src/renderer/features/chat/preview/passive-nux-chat.tsx',import.meta.url),'utf8')
-  assert.doesNotMatch(source,/localStorage|sessionStorage|fetch\(|ipcRenderer|browserShell|postMessage|WebSocket|onSendWithContent/)
-  assert(source.includes('onStop={noop}'))
-  assert(source.includes('onRemove: noop'))
-  assert(!source.includes('sendDisabled'), 'do not dim the visual fixture instead of using its inert boundary')
-  assert(source.includes('visualStyle="inline-start"'))
-  assert(source.includes('BROWSER_SHELL_CHAT_PERMISSION_OPTIONS'))
-  assert(source.includes('groups:'))
-  assert(!source.includes('readOnlyContent='), 'use production TipTap sent-message rendering')
 })

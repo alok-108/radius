@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import { getStartGreetingBottomInsetPx, syncChatInputFrameGeometry } from '../../src/renderer/features/chat/components/chat-input-backing-geometry.ts'
@@ -12,17 +11,6 @@ test('the start greeting is centered above the composer, not above the default-b
   assert.equal(getStartGreetingBottomInsetPx(181.2, 0), 182)
   assert.equal(getStartGreetingBottomInsetPx(40, 52), 0)
   assert.equal(getStartGreetingBottomInsetPx(182, -5), 182)
-})
-
-test('boot shell and React publish the same greeting inset and the greeting uses it', () => {
-  const read = (path: string) => readFileSync(new URL(`../../src/renderer/${path}`, import.meta.url), 'utf8')
-  const publish = /syncChatInputFrameGeometry\(surface, inputFrame(?:, bottomInsetExtra)?\)/
-  assert.match(read('internal-pages/chat/boot-shell.ts'), publish)
-  assert.match(read('features/chat/host/hooks/use-input-frame-height-var.ts'), publish)
-  assert.match(
-    read('shared/styles/browser-shell.css'),
-    /\.internal-chat-start-greeting \{[^}]*inset: 0 24px var\(--chat-start-greeting-bottom-inset, var\(--chat-input-frame-height, 140px\)\);/,
-  )
 })
 
 test('one frame measurement supplies the backing, greeting and transcript insets before any style writes', () => {

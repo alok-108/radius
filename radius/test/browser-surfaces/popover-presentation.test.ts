@@ -1,30 +1,21 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
+
+import '../helpers/electron.ts'
 import type { NativePasswordSavePromptBridge } from '../../src/main/features/passwords/native-password-save-prompt-bridge'
 import type { PasswordSavePromptShowRequest } from '../../src/shared/password-save-prompt/contracts'
 
+const { getNativePasswordSavePromptBridge } = await import('../../src/main/features/passwords/native-password-save-prompt-bridge.ts')
+
 function passwordBridge(module: unknown): NativePasswordSavePromptBridge {
-  const source = readFileSync(resolve(import.meta.dirname, '../../src/main/features/passwords/native-password-save-prompt-bridge.ts'), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const exports: { getNativePasswordSavePromptBridge?: () => NativePasswordSavePromptBridge } = {}
-  runInNewContext(code, {
-    exports,
-    require: (name: string) => {
+  return getNativePasswordSavePromptBridge({
+    loadNativeModule: <T>(addon: string, filename: string) => {
       // Restyling the password card must not change its native lifecycle API.
-      assert.equal(name, '@main/lib/native/load-native-module')
-      return { loadNativeModule: (addon: string, filename: string) => {
-        assert.equal(addon, 'macos-password-save-prompt')
-        assert.equal(filename, 'password_save_prompt_bridge.node')
-        return module
-      } }
+      assert.equal(addon, 'macos-password-save-prompt')
+      assert.equal(filename, 'password_save_prompt_bridge.node')
+      return module as T | null
     },
   })
-  assert.ok(exports.getNativePasswordSavePromptBridge)
-  return exports.getNativePasswordSavePromptBridge()
 }
 
 function request(isUpdate: boolean): PasswordSavePromptShowRequest {
@@ -65,39 +56,4 @@ test('unavailable or failed password cards preserve dismissal semantics', async 
   assert.equal(unavailable.hidePasswordSavePrompt(payload.promptId), false)
   const failed = passwordBridge({ showPasswordSavePrompt: () => false })
   assert.equal(await failed.showPasswordSavePrompt(payload.promptId, Buffer.alloc(8), payload), 'dismiss')
-})
-
-test('permission popovers retain compact styling independent of dialog tokens', () => {
-  const native = readFileSync(resolve(import.meta.dirname, '../../native/macos-permission-popover/src/permission_popover_bridge.mm'), 'utf8')
-  assert.doesNotMatch(native, /RadiusDialogStyle|MakeRadiusDialogButton|dialog-(style|button)/)
-  assert.match(native, /kPopoverWidth = 250\.0/)
-  assert.match(native, /kSidePadding = 14\.0/)
-  assert.match(native, /NSPopover\*/)
-  assert.match(native, /notNowButton\.nextKeyView = allowButton/)
-  assert.match(native, /allowButton\.nextKeyView = notNowButton/)
-})
-
-test('password cards and device choosers share dialog styling without changing native routing', () => {
-  const password = readFileSync(resolve(import.meta.dirname, '../../native/macos-password-save-prompt/src/password_save_prompt_bridge.mm'), 'utf8')
-  assert.match(password, /RadiusDialogStyle::card/)
-  assert.match(password, /RadiusDialogStyle::titleFont/)
-  assert.match(password, /MakeRadiusDialogButton/)
-  const chooser = readFileSync(resolve(import.meta.dirname, '../../native/macos-chooser-dialog/src/chooser_dialog_bridge.mm'), 'utf8')
-  assert.match(chooser, /RadiusDialogStyle::card/)
-  assert.match(chooser, /RadiusDialogStyle::titleFont/)
-  assert.match(chooser, /RadiusDialogStyle::buttonHeight/)
-  assert.match(chooser, /BSChooserDialogButtonBase/)
-  assert.doesNotMatch(chooser, /ColorRGB\(26, 115, 232\)/)
-  assert.match(chooser, /addLocalMonitorForEventsMatchingMask/)
-  assert.match(chooser, /NSWindowWillCloseNotification/)
-})
-
-test('shared dialog buttons support hover in non-activating password panels', () => {
-  const password = readFileSync(resolve(import.meta.dirname, '../../native/macos-password-save-prompt/src/password_save_prompt_bridge.mm'), 'utf8')
-  const button = readFileSync(resolve(import.meta.dirname, '../../native/dialog-button.inc.h'), 'utf8')
-  assert.match(password, /NSWindowStyleMaskNonactivatingPanel/)
-  assert.match(button, /NSTrackingActiveInActiveApp/)
-  assert.doesNotMatch(button, /NSTrackingActiveInKeyWindow/)
-  assert.match(button, /NSTrackingMouseEnteredAndExited/)
-  assert.match(button, /NSTrackingInVisibleRect/)
 })

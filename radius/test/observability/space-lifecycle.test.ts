@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
-import type { BeginSpaceOperation, SpaceOperationAttributes } from '../../src/main/lib/observability/space-lifecycle'
+import '../helpers/electron.ts'
+import type { BeginSpaceOperation, SpaceLifecycleDeps, SpaceOperationAttributes } from '../../src/main/lib/observability/space-lifecycle'
+
+type SpaceLifecycleModule = typeof import('../../src/main/lib/observability/space-lifecycle')
+const moduleUrl = new URL('../../src/main/lib/observability/space-lifecycle.ts', import.meta.url).href
+let monitors = 0
 
 type Log = { level: string; data: Record<string, unknown> }
-function monitor() {
+// Each monitor loads its own copy of the module, so the once-per-stage issue limit starts empty.
+async function monitor() {
   const logs: Log[] = [], issues: unknown[] = []
   let now = 0, enabled = true, throws = false
   const log = (level: string) => (_message: string, data: Record<string, unknown>) => {
@@ -16,21 +18,18 @@ function monitor() {
   }
   const sdk = { logger: { info: log('info'), error: log('error') }, addBreadcrumb() {},
     captureMessage: (_message: string, context: unknown) => issues.push(context) }
-  const exports = {} as { beginSpaceOperation: BeginSpaceOperation }, require = createRequire(import.meta.url)
-  const code = ts.transpileModule(readFileSync(new URL('../../src/main/lib/observability/space-lifecycle.ts', import.meta.url), 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText
-  vm.runInNewContext(code, { exports, require: (id: string) => {
-    if (id.endsWith('sentry-runtime')) return { withSentryMain: (run: (s: typeof sdk) => void) => { if (enabled) run(sdk) } }
-    if (id === 'node:perf_hooks') return { performance: { now: () => now } }
-    return require(id)
-  } })
-  return { begin: exports.beginSpaceOperation, logs, issues,
+  const { beginSpaceOperation } = await import(`${moduleUrl}?monitor=${++monitors}`) as SpaceLifecycleModule
+  const deps = {
+    withSentryMain: (run: (s: typeof sdk) => void) => { if (enabled) run(sdk) },
+    now: () => now,
+  } as unknown as SpaceLifecycleDeps
+  const begin: BeginSpaceOperation = (operation, attributes) => beginSpaceOperation(operation, attributes, deps)
+  return { begin, logs, issues,
     advance: (value: number) => { now += value }, disable: () => { enabled = false }, fail: () => { throws = true } }
 }
 
-test('overlapping operations retain independent correlations and elapsed time; finish is idempotent', () => {
-  const m = monitor(), first = m.begin('switch', { sourceWindowId: 1 })
+test('overlapping operations retain independent correlations and elapsed time; finish is idempotent', async () => {
+  const m = await monitor(), first = m.begin('switch', { sourceWindowId: 1 })
   m.advance(10)
   const second = m.begin('switch', { sourceWindowId: 1 })
   m.advance(25)
@@ -46,16 +45,16 @@ test('overlapping operations retain independent correlations and elapsed time; f
   assert.equal(m.issues.length, 0)
 })
 
-test('all failures are logged but issues are bounded per operation and readiness stage', () => {
-  const m = monitor()
+test('all failures are logged but issues are bounded per operation and readiness stage', async () => {
+  const m = await monitor()
   for (let i = 0; i < 5; i++) m.begin('runtime-ready', { windowId: 1 }).finish('failed', { stage: 'document' })
   m.begin('runtime-ready', { windowId: 2 }).finish('failed', { stage: 'native-shell' })
   assert.equal(m.logs.filter(log => log.level === 'error').length, 6)
   assert.equal(m.issues.length, 2)
 })
 
-test('lifecycle logs allow only bounded structural metadata, even with unexpected runtime fields', () => {
-  const m = monitor()
+test('lifecycle logs allow only bounded structural metadata, even with unexpected runtime fields', async () => {
+  const m = await monitor()
   const unsafe = { sourceWindowId: 1, tabCount: 4, groupCount: Infinity, restored: true,
     stage: 'https://private.test', url: 'https://private.test', name: 'Private', profileId: 'secret',
     error: new Error('/private/path'), tabs: [{ title: 'Secret' }], operationId: 'secret' }
@@ -67,18 +66,18 @@ test('lifecycle logs allow only bounded structural metadata, even with unexpecte
   assert.doesNotMatch(JSON.stringify(m.logs), /private|Private|secret|Secret|https:|tabs|error/)
 })
 
-test('disabled and throwing Sentry do not break lifecycle work', () => {
-  const disabled = monitor()
+test('disabled and throwing Sentry do not break lifecycle work', async () => {
+  const disabled = await monitor()
   disabled.disable()
   disabled.begin('create', {}).finish('failed')
   assert.equal(disabled.logs.length, 0)
-  const broken = monitor()
+  const broken = await monitor()
   broken.fail()
   assert.doesNotThrow(() => broken.begin('create', {}).finish('failed'))
 })
 
-test('a failed sidebar attach carries its request count and refusal as a fixed identifier only', () => {
-  const m = monitor()
+test('a failed sidebar attach carries its request count and refusal as a fixed identifier only', async () => {
+  const m = await monitor()
   m.begin('runtime-ready', { windowId: 7 }).finish('failed',
     { stage: 'native-shell', attachRequests: 3, attachRefusal: 'initial-geometry-pending' })
   const issue = m.issues[0] as { tags: Record<string, string>; extra: Record<string, unknown> }
@@ -86,7 +85,7 @@ test('a failed sidebar attach carries its request count and refusal as a fixed i
   assert.equal(issue.extra.attachRefusal, 'initial-geometry-pending')
   assert.equal(issue.tags.attachRefusal, 'initial-geometry-pending')
   // Anything that is not a short identifier is dropped, so no message can pass.
-  const other = monitor()
+  const other = await monitor()
   other.begin('runtime-ready', { windowId: 8 }).finish('failed',
     { stage: 'native-shell', attachRefusal: 'Error: /Users/private/path failed' })
   const dropped = other.issues[0] as { tags: Record<string, string>; extra: Record<string, unknown> }

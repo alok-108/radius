@@ -2,15 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import type { AgentRunEntry, InterleavedExploreItem, ToolItem } from '@inspector/chat-core'
-import * as interleavedWorkOrderModule from '../../../packages/chat-ui/src/shells/interleavedWorkOrder.ts'
+import { expandInterleavedWorkInArrivalOrder } from '../../../packages/chat-ui/src/shells/interleavedWorkOrder.ts'
 import { capAgentRunsForSnapshot } from '../../src/shared/internal-pages/chat-snapshot-agentruns-cap.ts'
 import { CHAT_TURN_VIEWPORT_PROJECTION_MAX_STRING_CHARS } from '../../src/shared/chat/contracts.ts'
-
-const { expandInterleavedWorkInArrivalOrder } = (
-  interleavedWorkOrderModule as typeof interleavedWorkOrderModule & {
-    default?: typeof interleavedWorkOrderModule
-  }
-).default ?? interleavedWorkOrderModule
 
 function stringChars(value: unknown): number {
   if (typeof value === 'string') return value.length

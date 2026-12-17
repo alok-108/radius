@@ -61,18 +61,8 @@ test('browser_run does not expose a tab foreground-focus primitive', () => {
   assert.equal(typeof tabs.release, 'function')
 })
 
-test('agent focus is removed across the IPC contract and main native service', async () => {
-  const [contract, controller, native, chatTurnService, skill] = await Promise.all([
-    readFile(join(repoRoot, 'radius/src/shared/tabs/agent-tabs.ts'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/main/features/browser-harness/agent-tabs/agent-tabs-controller.ts'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/main/features/browser-harness/agent-tabs/native-agent-tabs-service.ts'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/main/lib/chat/chat-turn-service.ts'), 'utf8'),
-    readFile(join(repoRoot, 'radius/assets/default-skills/radius-browser-harness/SKILL.md'), 'utf8'),
-  ])
+test('the browser harness skill tells agents they cannot foreground tabs', async () => {
+  const skill = await readFile(join(repoRoot, 'radius/assets/default-skills/radius-browser-harness/SKILL.md'), 'utf8')
 
-  assert.doesNotMatch(contract, /AgentTabsFocusCommand/)
-  assert.doesNotMatch(controller, /kind: 'focus'/)
-  assert.doesNotMatch(native, /type: 'activate'|kind === 'focus'/)
-  assert.match(chatTurnService, /access: 'agent'/)
   assert.match(skill, /Browser-use agents cannot foreground tabs/)
 })

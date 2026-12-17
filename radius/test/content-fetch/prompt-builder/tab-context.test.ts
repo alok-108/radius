@@ -174,12 +174,12 @@ test('preparePiPrompt prioritizes visible browser-view tabs over global open tab
   assert.doesNotMatch(availableBlock, /Preview \(https:\/\/preview\.example\.com\)/)
 })
 
-test('preparePiPrompt anchors side mode to attached internal Radius pages', async () => {
+test('preparePiPrompt anchors BTW mode to attached internal Radius pages', async () => {
   const request: BrowserShellChatStartRequest = {
     ...BASE_REQUEST,
     context: {
       ...BASE_REQUEST.context,
-      surfaceMode: 'side',
+      surfaceMode: 'btw',
       currentBrowserTab: { tabId: 'tab:103', title: 'Chat', url: 'radius://chat/' },
       visibleBrowserTabs: [
         { tabId: 'tab:103', title: 'Chat', url: 'radius://chat/' },
@@ -191,7 +191,7 @@ test('preparePiPrompt anchors side mode to attached internal Radius pages', asyn
     },
     request: {
       ...BASE_REQUEST.request,
-      surfaceMode: 'side',
+      surfaceMode: 'btw',
       attachedPages: [
         {
           id: 'tab:103',
@@ -215,7 +215,7 @@ test('preparePiPrompt anchors side mode to attached internal Radius pages', asyn
   const prepared = await preparePiPrompt(request, '/tmp/root')
   assert.ok(prepared)
   const text = prepared.parts.map((p) => (p.type === 'text' ? p.text : '')).join('\n')
-  assert.match(text, /\[Side Mode\]/)
+  assert.match(text, /\[BTW Mode\]/)
   assert.match(text, /Treat attached pages as the primary referent/)
   assert.match(text, /Do not choose another open tab/)
   assert.match(text, /\[Attached Page Context\]/)
@@ -232,7 +232,7 @@ test('preparePiPrompt emits attached Radius chat page messages when present', as
     ...BASE_REQUEST,
     context: {
       ...BASE_REQUEST.context,
-      surfaceMode: 'side',
+      surfaceMode: 'btw',
       currentBrowserTab: { tabId: 'tab:7', title: 'Green Send Button', url: 'radius://chat/?id=chat%3Atarget' },
       visibleBrowserTabs: [
         { tabId: 'tab:7', title: 'Green Send Button', url: 'radius://chat/?id=chat%3Atarget' },
@@ -240,7 +240,7 @@ test('preparePiPrompt emits attached Radius chat page messages when present', as
     },
     request: {
       ...BASE_REQUEST.request,
-      surfaceMode: 'side',
+      surfaceMode: 'btw',
       attachedPages: [
         {
           id: 'tab:7',

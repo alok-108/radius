@@ -1,21 +1,17 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
-import type { chooseBrowserImportRecovery } from '../../src/main/features/profiles/import/browser-import-recovery'
+import '../helpers/electron.ts'
+import type { BrowserImportRecoveryDeps } from '../../src/main/features/profiles/import/browser-import-recovery.ts'
+
+const { chooseBrowserImportRecovery } = await import('../../src/main/features/profiles/import/browser-import-recovery.ts')
 
 function harness(previous: { operationId: string; state: string; recoveryRequired: boolean; matchesPlan?: boolean } | null, response = 0) {
   const dialogs: Array<{ buttons: string[]; detail: string; cancelId: number }> = []
-  const source = readFileSync(new URL('../../src/main/features/profiles/import/browser-import-recovery.ts', import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const exports = {} as { chooseBrowserImportRecovery: typeof chooseBrowserImportRecovery }
-  const dependencies: Record<string, unknown> = { electron: { dialog: { showMessageBox: async (options: typeof dialogs[number]) => { dialogs.push(options); return { response } } } },
-    '@main/lib/observability/native-modal-interval': { duringNativeModal: <T,>(run: () => T) => run() },
-    './browser-import-orchestrator': { findMatchingBrowserImport: () => previous ? { matchesPlan: true, ...previous } : null },
-  }
-  runInNewContext(code, { exports, require: (name: string) => dependencies[name] })
-  return { dialogs, run: () => exports.chooseBrowserImportRecovery({ profiles: [] }) }
+  const deps = {
+    dialog: { showMessageBox: async (options: typeof dialogs[number]) => { dialogs.push(options); return { response } } },
+    findMatchingBrowserImport: () => previous ? { matchesPlan: true, ...previous } : null,
+  } as unknown as BrowserImportRecoveryDeps
+  return { dialogs, run: () => chooseBrowserImportRecovery({ profiles: [] }, deps) }
 }
 
 test('fresh import has no retry prompt; matching committed import requires an explicit reuse/copy/cancel choice', async () => {

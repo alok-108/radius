@@ -10,7 +10,7 @@ import { BROWSER_SHELL_READ_TEXT_FILE_MAX_BYTES } from '../../src/shared/files/c
 import { createTextFileWriter, textFileRevision } from '../../src/main/lib/files/write-text-file.ts'
 import type { FileSaveStorage } from '../../src/main/lib/files/file-save-storage.ts'
 
-const nativePath = join(process.cwd(), 'native/macos-file-exchange/build/Release/file_exchange.node')
+const nativePath = join(process.cwd(), 'native', 'macos-file-exchange', 'build', 'Release', 'file_exchange.node')
 const native = process.platform === 'darwin' && existsSync(nativePath)
   ? createRequire(import.meta.url)(nativePath) as Pick<FileSaveStorage, 'exchangeFiles'> : null
 const emulatedExchangeFiles: FileSaveStorage['exchangeFiles'] = async (source, target) => {
@@ -250,7 +250,7 @@ test('an ambiguous exchange error never deletes a potentially displaced version'
   assert.equal(await readFile(path, 'utf8'), 'Radius draft')
 })
 
-test('native macOS exchange swaps existing files and never creates a missing destination', { skip: !native && 'Build native/macos-file-exchange to exercise the OS primitive' }, async (context) => {
+test('native macOS exchange swaps existing files and never creates a missing destination', { skip: !native && 'Build the macos-file-exchange addon to exercise the OS primitive' }, async (context) => {
   const directory = await mkdtemp(join(tmpdir(), 'radius-native-exchange-'))
   context.after(() => rm(directory, { recursive: true, force: true }))
   const source = join(directory, 'source')

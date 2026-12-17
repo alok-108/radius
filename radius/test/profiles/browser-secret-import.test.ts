@@ -1,24 +1,26 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-import test from 'node:test'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
+import test, { mock } from 'node:test'
 
 import type { ExtractedCookie } from '@inspector/profile-extractor'
-import { parseFirefoxCookieRows } from '@inspector/profile-extractor'
-import type { importCookiesToProfile } from '../../src/main/features/profiles/import/browser-secret-import.ts'
+import '../helpers/electron.ts'
+import type { BrowserSecretImportDeps } from '../../src/main/features/profiles/import/browser-secret-import.ts'
 
-const source = readFileSync(new URL('../../src/main/features/profiles/import/browser-secret-import.ts', import.meta.url), 'utf8')
-const code = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-}).outputText
+const { importCookiesToProfile } = await import('../../src/main/features/profiles/import/browser-secret-import.ts')
+
+// Each cookie write and flush is given this long before the import gives up.
+const COOKIE_STORE_TIMEOUT_MS = 15_000
 const now = Date.now()
+test.beforeEach(() => { mock.timers.enable({ apis: ['setTimeout', 'Date'], now }) })
+test.afterEach(() => { mock.timers.reset() })
+
 const fixture = (overrides: Partial<ExtractedCookie> = {}): ExtractedCookie => ({
   host: '.fixture.test', name: 'fixture', value: 'synthetic', path: '/',
   secure: true, httpOnly: true, expiresAt: now + 86_400_000, ...overrides,
 })
+const notPartOfACookieImport = (name: string) => class {
+  constructor() { throw new Error(`${name} is not part of a cookie import`) }
+}
 
 function harness(entries: ExtractedCookie[], options: {
   set?: () => Promise<void>
@@ -28,56 +30,32 @@ function harness(entries: ExtractedCookie[], options: {
   const app = new EventEmitter()
   const writes: Array<Record<string, unknown>> = []
   let flushes = 0
-  let nextTimer = 0
-  const timers = new Map<number, () => void>()
-  const dependencies: Record<string, unknown> = {
-    '@shared/profiles/import-sources': {},
-    '@main/features/settings/import-data/context': {},
-    '@main/features/settings/import-data/chromium-reader': {},
-    '@main/features/settings/import-data/writer': {},
-    'node:fs': { existsSync: () => true },
-    'node:path': path,
-    electron: { app, session: { fromPartition: () => ({ cookies: {
+  const deps = {
+    ChromiumDestinationWriter: notPartOfACookieImport('ChromiumDestinationWriter'),
+    ChromiumImportReader: notPartOfACookieImport('ChromiumImportReader'),
+    ImportContext: notPartOfACookieImport('ImportContext'),
+    app,
+    extractBrowserProfiles: () => ({ profiles: [{ cookies: { entries } }], warnings: [] }),
+    extractChromiumCookiesFromProfile: () => ({ count: entries.length, entries }),
+    getChromiumSafeStoragePassword: async () => 'fixture',
+    querySqliteSnapshot: () => options.firefoxRows ?? entries.map(cookie => ({
+      ...cookie, expiry: cookie.expiresAt! / 1000, isSecure: 1, isHttpOnly: 1, originAttributes: '',
+    })),
+    session: { fromPartition: () => ({ cookies: {
       set: async (details: Record<string, unknown>) => { writes.push(details); await options.set?.() },
       flushStore: async () => { flushes++; await options.flush?.() },
-    } }) } },
-    '@inspector/profile-extractor': {
-      parseFirefoxCookieRows,
-      extractChromiumCookiesFromProfile: () => ({ count: entries.length, entries }),
-      extractBrowserProfiles: () => ({ profiles: [{ cookies: { entries } }], warnings: [] }),
-    },
-    './chromium-secret-codec': { deriveChromiumMacSecret: () => Buffer.alloc(16) },
-    './chromium-safe-storage': { getChromiumSafeStoragePassword: async () => 'fixture' },
-    './browser-sqlite': { querySqliteSnapshot: () => options.firefoxRows ?? entries.map(cookie => ({
-      ...cookie, expiry: cookie.expiresAt! / 1000, isSecure: 1, isHttpOnly: 1, originAttributes: '',
-    })) },
-  }
-  const exports = {} as { importCookiesToProfile: typeof importCookiesToProfile }
-  runInNewContext(code, {
-    exports, Buffer, URL, Error, Date: class extends Date { static now() { return now } },
-    require: (name: string) => {
-      assert.ok(name in dependencies, `Unexpected dependency: ${name}`)
-      return dependencies[name]
-    },
-    setTimeout: (callback: () => void, delay: number) => {
-      assert.equal(delay, 15_000)
-      timers.set(++nextTimer, callback)
-      return nextTimer
-    },
-    clearTimeout: (id: number) => { timers.delete(id) },
-  })
+    } }) },
+  } as unknown as BrowserSecretImportDeps
   return {
-    app, writes, timers,
+    app, writes,
     get flushes() { return flushes },
-    run: (sourceBrowser: 'chrome' | 'safari' | 'firefox' = 'chrome') => exports.importCookiesToProfile({
+    run: (sourceBrowser: 'chrome' | 'safari' | 'firefox' = 'chrome') => importCookiesToProfile({
       sourceBrowser, sourceProfilePath: '/synthetic/Default', cookieDbPath: '/synthetic/Default/Cookies',
       profile: { partition: 'synthetic' } as Parameters<typeof importCookiesToProfile>[0]['profile'],
-    }),
-    expire: () => { assert.equal(timers.size, 1); [...timers.values()][0]() },
-    assertClean: () => {
-      assert.equal(timers.size, 0)
-      assert.equal(app.listenerCount('child-process-gone'), 0)
-    },
+    }, deps),
+    /** True while a cookie write or flush is still waiting on the cookie store. */
+    get waiting() { return app.listenerCount('child-process-gone') === 1 },
+    assertClean: () => { assert.equal(app.listenerCount('child-process-gone'), 0) },
   }
 }
 
@@ -154,7 +132,8 @@ test('a network-service crash stops writes promptly and propagates to the import
   const run = h.run()
   await new Promise(setImmediate)
   h.app.emit('child-process-gone', {}, { type: 'Utility', serviceName: 'unrelated.service' })
-  assert.equal(h.timers.size, 1)
+  await new Promise(setImmediate)
+  assert.equal(h.waiting, true)
   h.app.emit('child-process-gone', {}, { type: 'Utility', serviceName: 'network.mojom.NetworkService' })
   await assert.rejects(run, /network service exited/)
   assert.equal(h.writes.length, 1)
@@ -171,7 +150,10 @@ for (const stage of ['set', 'flush'] as const) {
     })
     const run = h.run()
     await new Promise(setImmediate)
-    h.expire()
+    mock.timers.tick(COOKIE_STORE_TIMEOUT_MS - 1)
+    await new Promise(setImmediate)
+    assert.equal(h.waiting, true)
+    mock.timers.tick(1)
     await assert.rejects(run, /cookie store did not respond/)
     assert.equal(h.writes.length, stage === 'set' ? 1 : 2)
     h.assertClean()

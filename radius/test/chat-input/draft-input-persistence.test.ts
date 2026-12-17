@@ -1,13 +1,7 @@
-import { readChatPageSource } from '../helpers/chat-page-source.ts'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import { createPageDraft } from '../../src/renderer/internal-pages/chat/use-chat-page-draft.ts'
-
-function readRepoSource(relativePath: string): string {
-  return readFileSync(new URL(`../../${relativePath}`, import.meta.url), 'utf8')
-}
 
 test('typing updates only the local subscriber and mirrors the latest draft to the host after 250 ms', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -52,20 +46,4 @@ test('sending cancels a pending write and clears only the sending surface immedi
   assert.equal(side.getSnapshot(), 'private')
   t.mock.timers.tick(250)
   assert.deepEqual(writes, ['', 'private'])
-})
-
-test('Radius composer forwards rich draft HTML from TipTap for sending and queueing', () => {
-  const chatSurfaceSource = readChatPageSource(
-    'use-chat-attachments.tsx', 'use-chat-submission.ts', 'use-chat-composer.tsx',
-  )
-  const chatInputSource = readRepoSource('../packages/chat-ui/src/composer/ChatInput.tsx')
-  const tipTapEditorSource = readRepoSource('../packages/chat-ui/src/composer/TipTapEditor.tsx')
-
-  assert.match(chatSurfaceSource, /onContentChange: handleDraftContentChange/)
-  assert.match(chatSurfaceSource, /draftHtmlRef\.current = next/)
-  assert.match(chatSurfaceSource, /editorHtmlFromContent\(draftHtmlRef\.current, pageDraft\.getSnapshot\(\)\)/)
-  assert.match(chatInputSource, /onContentChange=\{handleEditorContentChange\}/)
-  assert.match(chatInputSource, /const handleEditorContentChange = [\s\S]{0,400}?editor\?\.onContentChange\?\.\(content\)/)
-  assert.match(tipTapEditorSource, /onChange\(text\)/)
-  assert.match(tipTapEditorSource, /onContentChange\?\.\(\{ text, html: currentEditor\.getHTML\(\) \}\)/)
 })

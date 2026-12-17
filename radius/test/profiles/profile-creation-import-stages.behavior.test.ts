@@ -1,37 +1,18 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
-import { runInNewContext } from 'node:vm'
 import test from 'node:test'
-import * as startup from '../../src/shared/profiles/imported-tabs-startup'
-import * as conversion from '../../src/shared/profiles/imported-tabs-session'
-import * as palette from '../../src/shared/profiles/palette'
+import '../helpers/electron.ts'
 import * as sources from '../../src/shared/profiles/import-sources'
+import { DEFAULT_PROFILE_COLOR_ID } from '../../src/shared/profiles/palette'
 import { DEFAULT_SEARCH_PROVIDER, getSearchProviderById, type SearchProvider } from '../../src/shared/navigation/intent'
-import type { BrowserShellProfileRecord, ImportBrowserProfileInput } from '../../src/shared/profiles/contracts'
+import type { BrowserImportOrchestratorDeps } from '../../src/main/features/profiles/import/browser-import-orchestrator'
+import type { ProfileCreationDeps } from '../../src/main/features/profiles/import/create-or-import-profile'
+import type { ProfileRegistry } from '../../src/main/features/profiles/registry/profile-registry'
+import type { BrowserShellImportedTabsSnapshot, BrowserShellProfileRecord, ImportBrowserProfileInput } from '../../src/shared/profiles/contracts'
 
-const require = createRequire(import.meta.url)
-const ts: typeof import('typescript') = require('typescript')
-const root = resolve(import.meta.dirname, '../..')
-
-/** Executes the real production modules with injected IO (same approach as
- * deferred-startup-publication.test.ts). Nothing touches Electron or disk. */
-function load<T>(path: string, dependencies: Record<string, unknown>): T {
-  const output = ts.transpileModule(readFileSync(resolve(root, path), 'utf8'), { compilerOptions: {
-    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
-  } }).outputText
-  const module = { exports: {} }
-  runInNewContext(output, {
-    module, exports: module.exports, console, Buffer, setTimeout, clearTimeout,
-    require(id: string) {
-      if (Object.hasOwn(dependencies, id)) return dependencies[id]
-      if (id.startsWith('node:')) return require(id)
-      throw new Error(`Uninjected dependency: ${id}`)
-    },
-  }, { filename: path })
-  return module.exports as T
-}
+// The real profile-creation and import modules, with injected IO (same approach
+// as deferred-startup-publication.test.ts). Nothing touches Electron or disk.
+const profileCreation = await import('../../src/main/features/profiles/import/create-or-import-profile')
+const importOrchestrator = await import('../../src/main/features/profiles/import/browser-import-orchestrator')
 
 function input(): ImportBrowserProfileInput {
   return { name: 'Synthetic', sourceBrowser: 'chrome', sourceProfileName: 'Original account',
@@ -55,7 +36,7 @@ function fixture(nativeSearchProvider?: SearchProvider) {
     upsertProfile(profile: BrowserShellProfileRecord) {
       records.set(profile.id, structuredClone(profile)); return structuredClone(profile)
     },
-  }
+  } as unknown as ProfileRegistry
   const browserSession = {
     getBrowserProfile: () => ({ name: 'Synthetic', searchProvider: nativeSearchProvider,
       import: { success: true, imported: [], warnings: [] } }),
@@ -67,59 +48,68 @@ function fixture(nativeSearchProvider?: SearchProvider) {
       })
     },
   }
-  const deps: Record<string, unknown> = {
-    '@main/lib/observability/operation': { observeOperation: async (_name: string, run: () => Promise<unknown>) => run() },
-    '@shared/profiles/import-sources': sources,
-    '@shared/profiles/imported-tabs-startup': startup,
-    '@shared/profiles/imported-tabs-session': conversion,
-    '@shared/profiles/palette': palette,
-    '@shared/navigation/intent': { DEFAULT_SEARCH_PROVIDER },
-    '@main/features/profiles/registry/profile-registry': { getProfileRegistry: () => registry },
-    '@main/features/profiles/registry/partition': { buildProfilePartition: (id: string) => `persist:${id}` },
-    '@main/features/downloads/session': { registerDownloadsForSession() {} },
-    '@main/features/files/file-preview-protocol': { registerFilePreviewProtocolForProfile() {} },
-    '@main/features/profiles/session/display-media': { registerDisplayMediaForSession() {} },
-    '@main/features/profiles/session/webauthn-accounts': { registerWebAuthnAccountSelectionForSession() {} },
-    '@main/features/radius-core-surfaces/loader': {
-      loadRadiusCoreExtensionForProfile() { if (builtInsFail) throw new Error('synthetic built-ins failure') },
-    },
-    '@main/features/radius-webui-resource-bundles/loader': { registerRadiusWebUiResourceBundlesForProfile() {} },
-    '@main/features/tabs/tab-session-store': { readTabSessionProfile: () => null, writeTabSessionProfileSnapshot: () => true },
-    './imported-tabs-archive-store': { writeImportedTabsArchive: () => true },
-    './sanitize-imported-chromium-preferences': { sanitizeImportedChromiumPreferences() {} },
-    electron: { session: {
+  const creationDeps = {
+    loadRadiusCoreExtensionForProfile() { if (builtInsFail) throw new Error('synthetic built-ins failure') },
+    readTabSessionProfile: () => null,
+    registerDisplayMediaForSession() {},
+    registerDownloadsForSession() {},
+    registerFilePreviewProtocolForProfile() {},
+    registerRadiusWebUiResourceBundlesForProfile() {},
+    registerWebAuthnAccountSelectionForSession() {},
+    sanitizeImportedChromiumPreferences() {},
+    session: {
       createBrowserProfile(options: Record<string, unknown>) { createOptions.push(options); return browserSession },
       fromPartition: () => browserSession,
-    } },
+    },
+    startPreparingProfileBuiltIns() {},
+    writeImportedTabsArchive: () => true,
+    writeTabSessionProfileSnapshot: () => true,
+  } as unknown as ProfileCreationDeps
+  const unused = (name: string) => () => { throw new Error(`${name} is not part of a single-account import`) }
+  const orchestratorDeps = {
+    attachImportedSpace: unused('attachImportedSpace'),
+    captureBrowserImportFailure(source: string, stage: string, _stores: unknown, error: unknown) {
+      failures.push({ source, stage, message: error instanceof Error ? error.message : String(error) })
+    },
+    captureBrowserImportStage(source: string, stage: string) { stages.push(`${source}:${stage}`) },
+    fingerprintBrowserImport: unused('fingerprintBrowserImport'),
+    fingerprintImportedNativeSession: unused('fingerprintImportedNativeSession'),
+    getBrowserImportReceiptStore: unused('getBrowserImportReceiptStore'),
+    getChromiumCookiePathForProfile: () => '/synthetic/cookies',
+    getProfileRegistry: () => registry,
+    getSpaceRegistry: unused('getSpaceRegistry'),
+    importBrowserExtensionsToProfile: async () => ({ importedCount: 0, skippedCount: 0, warnings: [] }),
+    importBrowserProfile: (request: ImportBrowserProfileInput, profiles: ProfileRegistry, options: Parameters<typeof profileCreation.importBrowserProfile>[2]) =>
+      profileCreation.importBrowserProfile(request, profiles, options, creationDeps),
+    importBrowserSecretsToProfile: async () => ({ imported: [], counts: {}, skipped: {}, warnings: [] }),
+    importChromiumBookmarksToProfile: async () => ({ count: 0, warnings: [] }),
+    importCookiesToProfile: async () => ({ importedCount: 0, skippedCount: 0, warnings: [] }),
+    importFirefoxProfileToProfile: async () => ({ imported: [], counts: {}, warnings: [] }),
+    importSafariArchiveToProfile: async () => ({ imported: [], counts: {}, warnings: [] }),
+    importSafariDirectToProfile: async () => ({ imported: [], counts: {}, warnings: [] }),
+    orderImportedSpaces: unused('orderImportedSpaces'),
+    prepareBrowserImportSource: unused('prepareBrowserImportSource'),
+    prepareProfileBuiltIns: (profile: BrowserShellProfileRecord) => profileCreation.prepareProfileBuiltIns(profile, creationDeps),
+    publishDeferredImportedStartupTabs: (profile: BrowserShellProfileRecord, snapshot: BrowserShellImportedTabsSnapshot | undefined, profiles: ProfileRegistry) =>
+      profileCreation.publishDeferredImportedStartupTabs(profile, snapshot, profiles, creationDeps),
+    registerDownloadsForSession() {},
+    waitForImportProfileStageYield: async () => {},
+    waitForImportedStartupTabs: profileCreation.waitForImportedStartupTabs,
+  } as unknown as BrowserImportOrchestratorDeps
+  const creation = {
+    createProfile: (request: Parameters<typeof profileCreation.createProfile>[0]) =>
+      profileCreation.createProfile(request, registry, creationDeps),
+    importBrowserProfile: (request: ImportBrowserProfileInput) =>
+      profileCreation.importBrowserProfile(request, registry, {}, creationDeps),
+    ensureProfileRecord: (options: Parameters<typeof profileCreation.ensureProfileRecord>[0]) =>
+      profileCreation.ensureProfileRecord(options, registry, creationDeps),
+    enableChromeInternalPagesForProfile: (id: string) =>
+      profileCreation.enableChromeInternalPagesForProfile(id, registry, creationDeps),
   }
-  const creation = load<typeof import('../../src/main/features/profiles/import/create-or-import-profile')>(
-    'src/main/features/profiles/import/create-or-import-profile.ts', deps)
-  const orchestrator = load<typeof import('../../src/main/features/profiles/import/browser-import-orchestrator')>(
-    'src/main/features/profiles/import/browser-import-orchestrator.ts', {
-      ...deps,
-      '@main/features/profiles/registry/space-store': {},
-      './chromium-bookmark-import': { importChromiumBookmarksToProfile: async () => ({ count: 0, warnings: [] }) },
-      './firefox-profile-import': { importFirefoxProfileToProfile: async () => ({ imported: [], counts: {}, warnings: [] }) },
-      './browser-import-source-read': { classifyBrowserImportFidelityWarnings: () => ({ warnings: [], expected: [] }) },
-      './browser-import-plan': {}, './browser-import-spaces': {}, './browser-import-receipts': {},
-      './browser-import-receipts-runtime': {},
-      'node:fs': { existsSync: () => true },
-      '@main/features/settings/import-data/context': { ImportContext: class {} },
-      './browser-import-discovery': { getChromiumCookiePathForProfile: () => '/synthetic/cookies' },
-      './create-or-import-profile': creation,
-      './browser-secret-import': {
-        importBrowserSecretsToProfile: async () => ({ imported: [], counts: {}, skipped: {}, warnings: [] }),
-        importCookiesToProfile: async () => ({ importedCount: 0, skippedCount: 0, warnings: [] }),
-      },
-      './browser-extension-import': { importBrowserExtensionsToProfile: async () => ({ importedCount: 0, skippedCount: 0, warnings: [] }) },
-      './safari-archive-import': { importSafariArchiveToProfile: async () => ({ imported: [], counts: {}, warnings: [] }) },
-      '@main/lib/observability/browser-import-sentry-adapter': {
-        captureBrowserImportStage(source: string, stage: string) { stages.push(`${source}:${stage}`) },
-        captureBrowserImportFailure(source: string, stage: string, _stores: unknown, error: unknown) {
-          failures.push({ source, stage, message: error instanceof Error ? error.message : String(error) })
-        },
-      },
-    })
+  const orchestrator = {
+    runSingleBrowserImport: (request: ImportBrowserProfileInput) =>
+      importOrchestrator.runSingleBrowserImport(request, undefined, registry, undefined, orchestratorDeps),
+  }
   return { events, stages, failures, searchPrefs, createOptions, creation, orchestrator,
     releasePreload: () => releasePreload(), failBuiltIns: () => { builtInsFail = true } }
 }
@@ -131,6 +121,14 @@ test('a new blank profile uses Google search, both in its record and in the engi
   const profile = f.creation.createProfile({ name: 'Blank' })
   assert.deepEqual(profile.searchProvider, DEFAULT_SEARCH_PROVIDER)
   assert.deepEqual(JSON.parse(JSON.stringify(f.searchPrefs)), [{ searchProvider: DEFAULT_SEARCH_PROVIDER }])
+})
+
+test('a new profile keeps a valid chosen color and otherwise gets the shared default color', () => {
+  const f = fixture()
+  assert.equal(f.creation.createProfile({ name: 'Chosen', color: 'purple' }).color, 'purple')
+  assert.equal(f.creation.createProfile({ name: 'Unknown', color: 'not-a-profile-color' }).color, DEFAULT_PROFILE_COLOR_ID)
+  assert.equal(f.creation.createProfile({ name: 'Unset' }).color, DEFAULT_PROFILE_COLOR_ID)
+  assert.equal(f.creation.importBrowserProfile(input()).color, DEFAULT_PROFILE_COLOR_ID)
 })
 
 test('an imported profile keeps the search engine it brought instead of being forced to Google', () => {
@@ -180,6 +178,17 @@ test('reopening a Safari profile preserves a user-selected search provider witho
   const reopened = f.creation.enableChromeInternalPagesForProfile(profile.id)
   assert.deepEqual(reopened?.searchProvider, provider)
   assert.deepEqual(f.searchPrefs, [])
+})
+
+test('a Chromium import that names no stores asks the engine to copy history from the source profile', async () => {
+  const f = fixture()
+  const run = f.orchestrator.runSingleBrowserImport({ ...input(), importOptions: undefined })
+  for (let i = 0; i < 5; i += 1) await tick()
+  f.releasePreload()
+  await run
+  assert.equal(f.createOptions.length, 1)
+  assert.equal(f.createOptions[0].browserProfilePath, '/synthetic/profile')
+  assert.equal((f.createOptions[0].importOptions as { history?: boolean }).history, true)
 })
 
 test('an import does not finish until its startup tabs have been preloaded into the engine', async () => {

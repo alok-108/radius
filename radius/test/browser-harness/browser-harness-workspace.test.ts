@@ -1,9 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 
+import { assertRadiusExtensionPermission, hasRadiusPiExtension } from '@inspector/chat-core'
+
+import {
+  BROWSER_HARNESS_EXTENSION_ID,
+  browserHarnessExtensionManifest,
+} from '../../src/main/features/browser-harness/workspace/browser-harness-extension.ts'
 import {
   buildBrowserHarnessSkillHint,
   getBrowserHarnessProfileKey,
@@ -15,6 +21,10 @@ import {
 import {
   emitSkillsChanged,
 } from '../../src/main/lib/skills/skills-service.ts'
+import {
+  BROWSER_HARNESS_TOOL_NAMES,
+  isBrowserHarnessToolName,
+} from '../../src/main/lib/pi/runtime-extension/tools/tool-names.ts'
 import {
   normalizeBrowserRunInspectRoutesOptions,
   resolveBrowserRunInspectRouteUrls,
@@ -30,68 +40,7 @@ import {
 import { buildRadiusCoreChatPageUrl } from '../../src/shared/chat/chat-url.ts'
 import type { RadiusAgentHostBrowserHarnessContext } from '../../src/shared/agent-runtime/agent-host-contracts.ts'
 
-const repoRoot = join(import.meta.dirname, '../../..')
-const runtimeExtensionDir = join(repoRoot, 'radius/src/main/lib/pi/runtime-extension')
-// The harness-agnostic browser-use primitive (tool factory, schemas, redaction) lives
-// beside the pi extension and is bundled into it; the aggregate spans both trees.
-const browserUseDir = join(repoRoot, 'radius/src/main/lib/browser-use')
-
-async function walkRuntimeExtensionFiles(dir: string): Promise<string[]> {
-  const collected: string[] = []
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) collected.push(...(await walkRuntimeExtensionFiles(full)))
-    else if (entry.isFile() && entry.name.endsWith('.ts')) collected.push(full)
-  }
-  return collected
-}
-
-async function readRuntimeExtensionAggregate(): Promise<string> {
-  const files = [
-    ...(await walkRuntimeExtensionFiles(runtimeExtensionDir)),
-    ...(await walkRuntimeExtensionFiles(browserUseDir)),
-  ]
-  const sources = await Promise.all(files.map((file) => readFile(file, 'utf8')))
-  return sources.join('\n')
-}
-
-async function readBrowserPageSessionAggregate(): Promise<string> {
-  const root = join(repoRoot, 'radius/src/main/features/browser-harness/page-session')
-  const files = await readdir(root, { withFileTypes: true })
-  const sources = await Promise.all(
-    files
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
-      .map((entry) => readFile(join(root, entry.name), 'utf8')),
-  )
-  return sources.join('\n')
-}
-
-async function readUserRuntimeAggregate(): Promise<string> {
-  const root = join(repoRoot, 'radius/src/main/features/browser-harness/user-runtime')
-  const walk = async (dir: string): Promise<string[]> => {
-    const out: string[] = []
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name)
-      if (entry.isDirectory()) out.push(...(await walk(full)))
-      else if (entry.isFile() && entry.name.endsWith('.ts')) out.push(full)
-    }
-    return out
-  }
-  const files = await walk(root)
-  const sources = await Promise.all(files.map((file) => readFile(file, 'utf8')))
-  return sources.join('\n')
-}
-
-async function readOperationsAggregate(): Promise<string> {
-  const root = join(repoRoot, 'radius/src/main/features/browser-harness/operations')
-  const files = await readdir(root, { withFileTypes: true })
-  const sources = await Promise.all(
-    files
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
-      .map((entry) => readFile(join(root, entry.name), 'utf8')),
-  )
-  return sources.join('\n')
-}
+const browserHarnessSkillPath = join(import.meta.dirname, '../../assets/default-skills/radius-browser-harness/SKILL.md')
 
 async function withTempWorkspace(fn: (roots: BrowserHarnessStorageRoots) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), 'radius-browser-harness-'))
@@ -131,19 +80,10 @@ function makeContext(url = 'https://docs.example.com/guide/start'): RadiusAgentH
   }
 }
 
-test('browser harness built-in extension declares Pi and browser permissions', async () => {
-  const extensionSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/workspace/browser-harness-extension.ts'),
-    'utf8',
-  )
-  const chatCoreSource = await readFile(
-    join(repoRoot, 'packages/chat-core/src/agent/radius-extension.ts'),
-    'utf8',
-  )
-
-  assert.match(extensionSource, /id: BROWSER_HARNESS_EXTENSION_ID/)
-  assert.match(extensionSource, /trustLevel: 'builtin'/)
-  assert.match(extensionSource, /agent:\s*\{[\s\S]*pi:\s*\{[\s\S]*entry:/)
+test('the built-in browser harness extension is a trusted Pi extension holding its browser and filesystem permissions', () => {
+  assert.equal(browserHarnessExtensionManifest.id, BROWSER_HARNESS_EXTENSION_ID)
+  assert.equal(browserHarnessExtensionManifest.trustLevel, 'builtin')
+  assert.equal(hasRadiusPiExtension(browserHarnessExtensionManifest), true)
   for (const permission of [
     'agent.pi-extension',
     'agent.tools',
@@ -153,11 +93,9 @@ test('browser harness built-in extension declares Pi and browser permissions', a
     'browser.navigation',
     'filesystem.read',
     'filesystem.write',
-  ]) {
-    assert.match(extensionSource, new RegExp(permission.replace('.', '\\.')))
+  ] as const) {
+    assert.doesNotThrow(() => assertRadiusExtensionPermission(browserHarnessExtensionManifest, permission), permission)
   }
-  assert.match(chatCoreSource, /permissions\.add\('agent\.pi-extension'\)/)
-  assert.match(chatCoreSource, /manifest\.agent\.pi\.permissions/)
 })
 
 test('browser harness workspace keys are stable per profile/project identity', () => {
@@ -764,297 +702,46 @@ test('browser harness refuses chat pages but allows newtab as a transient target
   assert.match(CHAT_SURFACE_TARGET_ERROR, /cannot target the chat page/)
 })
 
-test('browser harness service keeps resolved tab identity across navigation', async () => {
-  const sessionSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/session/agent-browser-session.ts'),
-    'utf8',
-  )
-
-  // Identity is the session's activePage: bound once, durable across
-  // navigation and turns, self-healing on WebContents destruction. No
-  // per-call cache keys, no turn-scoped maps.
-  assert.match(sessionSource, /activePage: AgentPage \| null/)
-  assert.match(sessionSource, /ensureActivePageWithInfo/)
-  assert.match(sessionSource, /onDestroyed/)
-  assert.doesNotMatch(sessionSource, /turnId/)
-})
-
-test('browser harness keeps fullscreen chat fullscreen when browser tools start browsing', async () => {
-  const serviceSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/rpc/browser-harness-service.ts'),
-    'utf8',
-  )
-  const nativeSource = await readOperationsAggregate()
-  const runSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/operations/run.ts'),
-    'utf8',
-  )
-  const sessionTabsSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/operations/session-tabs.ts'),
-    'utf8',
-  )
-  const runtimeExtensionAggregate = await readRuntimeExtensionAggregate()
-
-  assert.match(serviceSource, /case 'browser_navigate':/)
-  assert.match(nativeSource, /parseBrowserNavigateInput/)
-  // Target identity is the conversation session's activePage — operations
-  // never run per-call cache/waterfall resolution. The goto error contract
-  // (superseded-abort tolerance, genuine failures thrown) and the seeding
-  // rules are covered behaviorally in agent-page.test.ts and
-  // agent-browser-session.test.ts; this test only pins the wiring.
-  assert.match(nativeSource, /browserSessions\.for\(context\)/)
-  assert.doesNotMatch(nativeSource, /resolveTargetWebContents/)
-  assert.doesNotMatch(nativeSource, /allowDisallowedInitialTarget/)
-  assert.match(nativeSource, /ensureActivePageWithInfo\(context, \{[\s\S]*allowCreate: false,[\s\S]*groupTitle/)
-  assert.match(nativeSource, /page\.goto\(url, \{ timeoutMs, label: 'browser_navigate' \}\)/)
-  // browser_run reuses the durable session target — no chat-page fallback
-  // fork, no second open path; user-code navigation shares goto.
-  assert.match(runSource, /ensureActivePageWithInfo\(context, \{[\s\S]*allowCreate: false,[\s\S]*groupTitle/)
-  assert.doesNotMatch(runSource, /isBrowserHarnessDisallowedTargetUrl/)
-  assert.match(runSource, /gotoUrl: \(gotoTarget, gotoTimeoutMs, label, waitUntil\) => page\.goto\(/)
-  assert.match(sessionTabsSource, /export function normalizedOpenedPage/)
-  assert.match(runtimeExtensionAggregate, /export const BrowserNavigateParams: JsonSchema = \{/)
-  assert.match(runtimeExtensionAggregate, /groupTitle[\s\S]*?only if this call must open a new agent-owned tab/)
-  assert.match(runtimeExtensionAggregate, /Existing tabs keep their current tab and group layout/)
-  assert.match(runtimeExtensionAggregate, /name: 'browser_navigate'/)
-  assert.match(runtimeExtensionAggregate, /executeBrowserHarnessTool\('browser_navigate'/)
-  assert.match(runtimeExtensionAggregate, /keeps? the chat full-screen/)
-  assert.doesNotMatch(runtimeExtensionAggregate, /side-chat transition|cue.*side chat|moves? .*side chat/)
-})
-
-test('browser harness exposes the active native surface and keeps legacy RPC renderable', async () => {
-  const serviceSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/rpc/browser-harness-service.ts'),
-    'utf8',
-  )
-  const observationSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/operations/browser-harness-observation.ts'),
-    'utf8',
-  )
-  const nativeSource = await readOperationsAggregate()
-  const browserPageSessionSource = await readBrowserPageSessionAggregate()
-  const observeOpsSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/operations/browser-harness-observe-ops.ts'),
-    'utf8',
-  )
-  const inputSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/operations/browser-harness-inputs.ts'),
-    'utf8',
-  )
-  const workspaceSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/workspace/workspace.ts'),
-    'utf8',
-  )
-  const browserHarnessPrompt = await readFile(
-    join(repoRoot, 'radius/assets/default-skills/radius-browser-harness/SKILL.md'),
-    'utf8',
-  )
-  const agentSystemPrompt = await readFile(
-    join(runtimeExtensionDir, 'agent-system-prompt.md'),
-    'utf8',
-  )
-  const runtimeExtensionAggregate = await readRuntimeExtensionAggregate()
-  const toolNamesSource = await readFile(
-    join(runtimeExtensionDir, 'tools/tool-names.ts'),
-    'utf8',
-  )
-
-  const activeToolSource = toolNamesSource.slice(
-    toolNamesSource.indexOf('export const BROWSER_HARNESS_TOOL_NAMES = ['),
-    toolNamesSource.indexOf('] as const'),
-  )
-  assert.deepEqual(
-    Array.from(activeToolSource.matchAll(/'([^']+)'/g), (match) => match[1]),
-    [
-      'browser_observe',
-      'browser_navigate',
-      'browser_tabs',
-      'browser_claim_tab',
-      'browser_run',
-      'browser_save_skill',
-    ],
-  )
-
-  for (const method of [
+test('only the six browser tools are announced to Pi; the legacy per-action tools are not', () => {
+  assert.deepEqual([...BROWSER_HARNESS_TOOL_NAMES], [
     'browser_observe',
     'browser_navigate',
     'browser_tabs',
     'browser_claim_tab',
     'browser_run',
     'browser_save_skill',
-  ]) {
-    assert.match(runtimeExtensionAggregate, new RegExp(`name: '${method}'`))
+  ])
+  for (const legacy of ['browser_state', 'browser_click', 'browser_type', 'browser_wait', 'done']) {
+    assert.equal(isBrowserHarnessToolName(legacy), false)
   }
-  assert.doesNotMatch(runtimeExtensionAggregate, /name: 'done'/)
+})
 
-  for (const method of [
-    'browser_state',
-    'browser_screenshot',
-    'browser_visible_dom',
-    'browser_click',
-    'browser_double_click',
-    'browser_copy',
-    'browser_paste',
-    'browser_move',
-    'browser_drag',
-    'browser_type',
-    'browser_keypress',
-    'browser_scroll',
-    'browser_clipboard_read_text',
-    'browser_clipboard_write_text',
-    'browser_clipboard_read',
-    'browser_clipboard_write',
-    'browser_dom_click',
-    'browser_dom_double_click',
-    'browser_dom_scroll',
-    'browser_dom_keypress',
-    'browser_dom_type',
-    'browser_wait',
-  ]) {
-    assert.match(serviceSource, new RegExp(`case '${method}':`))
-    assert.doesNotMatch(activeToolSource, new RegExp(method))
-  }
+test('the bundled browser harness skill documents the tool surface, the run workbench and tab etiquette', async () => {
+  const browserHarnessPrompt = await readFile(browserHarnessSkillPath, 'utf8')
 
-  assert.match(workspaceSource, /BROWSER_HARNESS_SYSTEM_SKILL_ID = 'radius-browser-harness'/)
-  assert.match(workspaceSource, /stripSkillFrontmatter/)
-  assert.match(workspaceSource, /loadBrowserHarnessAgentPrompt/)
-  assert.match(workspaceSource, /formatSiteSkillOptions/)
   assert.match(browserHarnessPrompt, /Browser tools: browser_observe, browser_navigate, browser_tabs, browser_claim_tab, browser_run, browser_save_skill, done/)
   assert.match(browserHarnessPrompt, /web_search is available for current and factual information/)
   assert.match(browserHarnessPrompt, /Figma, GitHub, and Linear browser site skills are always visible as Browser Harness resolver options/)
   assert.match(browserHarnessPrompt, /tools:\n {2}- browser_observe[\s\S]* {2}- figma_copy_svg/)
   assert.match(browserHarnessPrompt, /## Sharing progress updates/)
   assert.match(browserHarnessPrompt, /Use existing browser authentication when available/)
-  assert.match(agentSystemPrompt, /Follow the injected Browser Harness system skill/)
-  assert.doesNotMatch(agentSystemPrompt, /The efficient default path is browser_run/)
   assert.match(browserHarnessPrompt, /tab\.query\.searchPage/)
   assert.match(browserHarnessPrompt, /tab\.query\.findText/)
   assert.match(browserHarnessPrompt, /tab\.query\.findElements/)
-  assert.match(serviceSource, /case 'browser_observe':/)
-  assert.match(nativeSource, /parseBrowserObserveInput/)
-  assert.match(nativeSource, /resolveBrowserRunActionTraceMode/)
-  assert.match(nativeSource, /INSPECTOR_AGENT_HARNESS === '1' \? 'evidence' : 'off'/)
-  // The CDP capture goes through the page session (held in a local so the
-  // letterbox clip can read its emulation state first).
-  assert.match(observeOpsSource, /const session = getBrowserPageSession\(wc\)[\s\S]*session\.captureScreenshot\(/)
-  assert.match(observeOpsSource, /wc\.capturePage\(surfaceRect\)/)
-  assert.match(observeOpsSource, /deviceScaleFactor/)
-  assert.match(observeOpsSource, /buffer\.toString\('base64'\)/)
-  assert.match(observeOpsSource, /buildBrowserHarnessObservation/)
-  assert.match(observationSource, /getBrowserPageSession\(wc\)\.observe/)
-  assert.match(nativeSource, /summarizeBrowserHarnessActionDelta/)
-  assert.match(nativeSource, /targetDelta/)
-  assert.match(nativeSource, /captureTargetDeltaAround/)
-  assert.match(nativeSource, /targetId/)
-  assert.match(observeOpsSource, /getVisibleDom/)
-  assert.match(observationSource, /BrowserHarnessObservation/)
-  assert.match(observationSource, /BrowserHarnessControl/)
-  assert.match(observationSource, /BrowserHarnessActionDelta/)
-  assert.doesNotMatch(observationSource, /executeJavaScript|buildObservationExpression/)
-  assert.match(browserPageSessionSource, /getBoundingClientRect/)
-  assert.match(browserPageSessionSource, /valueSummary/)
-  assert.match(browserPageSessionSource, /sensitivePattern/)
-  assert.match(browserPageSessionSource, /aria-expanded/)
-  assert.match(browserPageSessionSource, /aria-selected/)
-  assert.match(browserPageSessionSource, /aria-checked/)
-  assert.match(browserPageSessionSource, /role="combobox"/)
-  assert.match(browserPageSessionSource, /role="listbox"/)
-  assert.match(browserPageSessionSource, /role="menu"/)
-  assert.match(browserPageSessionSource, /role="dialog"/)
-  assert.match(browserPageSessionSource, /role="status"/)
-  assert.match(browserPageSessionSource, /node_id: nodeIdFor\(node\)/)
-  assert.match(browserPageSessionSource, /redacted: true/)
-  assert.match(browserPageSessionSource, /Input\.dispatchMouseEvent/)
-  assert.match(browserPageSessionSource, /DOM\.getBoxModel/)
-  assert.match(serviceSource, /case 'browser_drag':/)
-  assert.match(serviceSource, /case 'browser_tabs':/)
-  assert.match(serviceSource, /case 'browser_claim_tab':/)
-  assert.match(nativeSource, /wc\.copy\(\)/)
-  assert.match(nativeSource, /wc\.paste\(\)/)
-  assert.match(nativeSource, /electronClipboard\.readText\(\)/)
-  assert.match(nativeSource, /electronClipboard\.writeText\(text\)/)
-  assert.match(nativeSource, /electronClipboard\.write\(items\)/)
-  assert.doesNotMatch(nativeSource, /clipboard\.readHTML\(\)|clipboard\.readRTF\(\)|clipboard\.readImage\(\)/)
-  assert.match(nativeSource, /browser_dom_click/)
-  assert.match(nativeSource, /getBrowserPageSession\(wc\)\.insertText\(text\)/)
-  assert.doesNotMatch(nativeSource, /domNodeRectExpression|domNodeScrollExpression/)
-  assert.doesNotMatch(nativeSource, /wc\.sendInputEvent|wc\.executeJavaScript|wc\.insertText/)
-  assert.match(inputSource, /ControlOrMeta/i)
-  assert.match(nativeSource, /document\.readyState/)
-  assert.doesNotMatch(nativeSource, /allowDisallowedInitialTarget: true \}\)\n\s*const viewport/)
-  assert.match(runtimeExtensionAggregate, /redactedBrowserHarnessValue/)
-  assert.match(runtimeExtensionAggregate, /\[image data omitted\]/)
-  assert.match(browserHarnessPrompt, /Use existing browser authentication when available/)
-})
 
-test('browser harness run VM exposes persistent Playwright-shaped workbench primitives', async () => {
-  const nativeSource = await readOperationsAggregate()
-  const runtimeSource = await readUserRuntimeAggregate()
-  const browserPageSessionSource = await readBrowserPageSessionAggregate()
-  const runtimeSessionSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/user-runtime/sandbox/session.ts'),
-    'utf8',
-  )
-  const runtimeWebPrimitivesSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/user-runtime/sandbox/web-primitives.ts'),
-    'utf8',
-  )
-  const runtimeInputSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/user-runtime/inputs.ts'),
-    'utf8',
-  )
-  const runtimeNativeInputSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/user-runtime/native-input.ts'),
-    'utf8',
-  )
-  const runtimeCapabilitiesSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/user-runtime/capabilities.ts'),
-    'utf8',
-  )
-  const runtimeClipboardSource = await readFile(
-    join(repoRoot, 'radius/src/main/features/browser-harness/user-runtime/facades/clipboard.ts'),
-    'utf8',
-  )
-  const browserHarnessPrompt = await readFile(
-    join(repoRoot, 'radius/assets/default-skills/radius-browser-harness/SKILL.md'),
-    'utf8',
-  )
-  const chatTurnServiceSource = await readFile(
-    join(repoRoot, 'radius/src/main/lib/chat/chat-turn-service.ts'),
-    'utf8',
-  )
-  const runtimeExtensionAggregate = await readRuntimeExtensionAggregate()
+  assert.match(browserHarnessPrompt, /persistent JavaScript workbench/)
+  assert.match(browserHarnessPrompt, /tab\.radiuswright\.selectOption/)
+  assert.match(browserHarnessPrompt, /Use tab\.radiuswright\.selectOption/)
+  assert.match(browserHarnessPrompt, /tab\.radiuswright\.expectPopup/)
+  assert.match(browserHarnessPrompt, /tab\.playwright/)
+  assert.match(browserHarnessPrompt, /frameLocator/)
+  assert.match(browserHarnessPrompt, /auto-scroll/)
+  assert.match(browserHarnessPrompt, /globalThis\.\*/)
+  assert.match(browserHarnessPrompt, /fetch/)
+  assert.match(browserHarnessPrompt, /sleep/)
+  assert.match(browserHarnessPrompt, /Never read or return hidden input values/)
+  assert.match(browserHarnessPrompt, /avoid spending a turn narrating DOM-topology guesses/)
 
-  assert.match(nativeSource, /runBrowserHarnessCode/)
-  assert.match(runtimeSessionSource, /createContext/)
-  assert.match(runtimeSessionSource, /browserRunSessions/)
-  assert.match(runtimeSource, /runInContext\(session\.vmContext/)
-  assert.match(runtimeSessionSource, /BrowserRunSandboxTimers/)
-  assert.match(runtimeSource, /createPlaywrightFacade/)
-  assert.match(runtimeSource, /inspectBrowserRunPage/)
-  assert.match(runtimeSource, /inspectRoutes/)
-  assert.match(runtimeSource, /url: \(\) => wc\.getURL\(\)/)
-  assert.match(runtimeSource, /getURL: \(\) => wc\.getURL\(\)/)
-  assert.match(runtimeSource, /tab\.playwright\.waitForLoadState/)
-  assert.match(runtimeSource, /tab\.query/)
-  assert.match(runtimeSource, /createBrowserRunQueryFacade/)
-  assert.match(runtimeSource, /createRadiuswrightFacade/)
-  assert.match(runtimeSource, /tab\.radiuswright/)
-  assert.match(runtimeSource, /selectModernControlOption/)
-  assert.match(runtimeSource, /expectPopup/)
-  assert.match(runtimeSource, /dragAndDrop/)
-  assert.match(runtimeSource, /agent/)
-  assert.match(runtimeSource, /browsers/)
-  assert.match(runtimeSource, /capabilities: tabCapabilities/)
-  assert.match(runtimeSource, /BROWSER_RUN_TAB_CAPABILITIES/)
-  assert.match(runtimeCapabilitiesSource, /guardrails/)
-  assert.match(runtimeNativeInputSource, /sendDragToWebContents/)
-  assert.match(runtimeClipboardSource, /createBrowserRunClipboardFacade/)
-  assert.match(runtimeSource, /options\.getObservation/)
-  assert.match(runtimeSource, /options\.captureTargetDelta/)
-  assert.match(runtimeSource, /targetId: `wc:\$\{wc\.id\}`/)
-  assert.match(runtimeSource, /isRegExpLike/)
-  assert.match(runtimeSource, /namePattern/)
   assert.match(browserHarnessPrompt, /do not call browser_tabs or browser_claim_tab just to confirm/)
   assert.match(browserHarnessPrompt, /Create new Radius tabs with the `radius` CLI/)
   assert.match(browserHarnessPrompt, /radius group create "Task title" --tab "\$RADIUS_TAB_ID"/)
@@ -1065,75 +752,6 @@ test('browser harness run VM exposes persistent Playwright-shaped workbench prim
   assert.doesNotMatch(browserHarnessPrompt, /Use browser\.tabs\.focus/)
   assert.match(browserHarnessPrompt, /Do not rename, regroup, or move an existing group/)
   assert.match(browserHarnessPrompt, /preserve its current tab and group layout/)
-  assert.match(runtimeExtensionAggregate, /BrowserRunParams[\s\S]*?groupTitle/)
   assert.match(browserHarnessPrompt, /Tabs under agent control are released automatically when your turn ends/)
   assert.match(browserHarnessPrompt, /including newly opened task-group tabs/)
-  assert.match(chatTurnServiceSource, /releaseAgentControlledTabsAtTurnEnd\(active\)/)
-  assert.match(chatTurnServiceSource, /releaseAgentControlledTabsAtTurnEnd\(context\)/)
-  assert.match(chatTurnServiceSource, /radiusAutomationEnvironment/)
-  assert.match(chatTurnServiceSource, /access: 'agent'/)
-  assert.match(chatTurnServiceSource, /tabId: encodeTabId\(nativeTabId\)/)
-  assert.match(browserHarnessPrompt, /Use tab\.radiuswright\.selectOption/)
-  assert.match(browserHarnessPrompt, /avoid spending a turn narrating DOM-topology guesses/)
-  assert.match(runtimeSource, /parseBrowserRunLocatorSelector/)
-  assert.match(runtimeSource, /function locatorActionSucceeded/)
-  assert.match(runtimeSource, /\(result as Record<string, unknown>\)\.ok === false/)
-  assert.match(runtimeSource, /:has-text/)
-  assert.match(runtimeSource, /startsWith\('text='\)/)
-  assert.match(runtimeSource, /createBrowserRunLocator/)
-  assert.match(runtimeSource, /createBrowserRunFrameLocator/)
-  assert.match(runtimeSource, /frameLocator/)
-  assert.match(browserPageSessionSource, /queryAllDeep/)
-  assert.match(browserPageSessionSource, /shadowRoot/)
-  assert.match(browserPageSessionSource, /observe/)
-  assert.match(browserPageSessionSource, /valuePattern/)
-  assert.match(browserPageSessionSource, /frameElement/)
-  assert.match(browserPageSessionSource, /strict mode violation: locator matched/)
-  assert.match(browserPageSessionSource, /element is not visible/)
-  assert.match(browserPageSessionSource, /element is not enabled/)
-  assert.match(browserPageSessionSource, /element does not have a clickable bounding box/)
-  assert.match(browserPageSessionSource, /element does not receive pointer events at the click point/)
-  assert.match(runtimeSource, /scrollIntoViewIfNeeded/)
-  assert.match(browserPageSessionSource, /scrollNodeIntoViewIfNeeded/)
-  assert.match(browserPageSessionSource, /Page\.addScriptToEvaluateOnNewDocument/)
-  assert.match(browserPageSessionSource, /Page\.createIsolatedWorld/)
-  assert.match(browserPageSessionSource, /Page\.captureScreenshot/)
-  assert.match(browserPageSessionSource, /Page\.setLifecycleEventsEnabled/)
-  assert.match(browserPageSessionSource, /Target\.attachedToTarget/)
-  assert.match(runtimeSource, /getByRole/)
-  assert.match(runtimeSource, /getByText/)
-  assert.match(runtimeSource, /dom_cua/)
-  assert.match(runtimeInputSource, /parseBrowserRunClickInput/)
-  assert.match(runtimeSessionSource, /createBrowserRunTimers/)
-  assert.match(runtimeSessionSource, /setTimeout: safeSetTimeout/)
-  assert.match(runtimeSessionSource, /createBrowserRunWebPrimitives/)
-  assert.match(runtimeWebPrimitivesSource, /AbortController: globalThis\.AbortController/)
-  assert.doesNotMatch(runtimeWebPrimitivesSource, /globalThis\.fetch/)
-  assert.match(runtimeSource, /createBrowserRunPageFetch/)
-  assert.match(runtimeSource, /fetch: browserFetch/)
-  assert.match(runtimeSource, /actionTraceMode = options\.actionTraceMode \?\? 'off'/)
-  assert.match(runtimeSource, /shouldRecordActionTrace = actionTraceMode !== 'off'/)
-  assert.match(runtimeSource, /shouldCaptureActionEvidence = actionTraceMode === 'evidence'/)
-  assert.match(runtimeSource, /\.\.\.\(shouldRecordActionTrace \? \{ actionTrace: \[\.\.\.actionTrace\], actionTraceDropped \} : \{\}\)/)
-  assert.match(runtimeSource, /safeDomSummary: \(\) => options\.getDomSummary\(\)/)
-  assert.match(runtimeSource, /sleep: sleepFn/)
-  // tab.url()/tab.title() are async so `.then`/`.catch` chaining works like the rest of tab.*
-  assert.match(runtimeSource, /url: async \(\) => wc\.getURL\(\)/)
-  assert.match(runtimeSource, /title: async \(\) => wc\.getTitle\(\)/)
-  // tab.playwright.evaluate waits for a parsed document so agent `document.body.*` reads don't hit a transient null
-  assert.match(runtimeSource, /waitForEvaluableDocument\(wc\)/)
-  assert.match(runtimeSource, /document\.readyState !== "loading" && !!document\.body/)
-  // keypress accepts the bare-string form, consistent with scroll's positional form
-  assert.match(runtimeInputSource, /if \(typeof input === 'string'\) \{/)
-  assert.match(browserHarnessPrompt, /persistent JavaScript workbench/)
-  assert.match(browserHarnessPrompt, /tab\.radiuswright\.selectOption/)
-  assert.match(browserHarnessPrompt, /tab\.radiuswright\.expectPopup/)
-  assert.match(browserHarnessPrompt, /tab\.playwright/)
-  assert.match(browserHarnessPrompt, /frameLocator/)
-  assert.match(browserHarnessPrompt, /auto-scroll/)
-  assert.match(browserHarnessPrompt, /globalThis\.\*/)
-  assert.match(browserHarnessPrompt, /fetch/)
-  assert.match(runtimeExtensionAggregate, /AbortController/)
-  assert.match(browserHarnessPrompt, /sleep/)
-  assert.match(browserHarnessPrompt, /Never read or return hidden input values/)
 })

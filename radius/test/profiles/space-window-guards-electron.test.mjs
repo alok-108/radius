@@ -21,12 +21,12 @@ test('a Space window can neither appear on its own nor hold its surface closing'
   const { build } = createRequire(require.resolve('electron-vite'))('esbuild')
   // One bundle preserves the shared prompt/transaction registry just like the
   // real main process; independent bundles would create independent registries.
-  await build({ stdin: { contents: [
-    'src/main/features/profiles/window-manager/profile-space-presentation.ts',
-    'src/main/features/profiles/window-manager/request-profile-window-close.ts',
-    'src/main/windows/update-restart-window-close.ts',
-    'src/main/windows/window-close-transaction.ts',
-  ].map(path => `export * from ${JSON.stringify('./' + path)}`).join('\n'), resolveDir: radius },
+  await build({ stdin: { contents: `
+export * from './src/main/features/profiles/window-manager/profile-space-presentation.ts'
+export * from './src/main/features/profiles/window-manager/request-profile-window-close.ts'
+export * from './src/main/windows/update-restart-window-close.ts'
+export * from './src/main/windows/window-close-transaction.ts'
+`, resolveDir: radius },
   bundle: true, platform: 'node', format: 'cjs', external: ['electron'], outfile: join(dir, 'runtime.cjs') })
   const headers = process.env.RADIUS_NODE_HEADERS ?? join(homedir(), 'Library/Caches/node-gyp/44.2.0/include/node')
   execFileSync('/usr/bin/clang++', ['-std=c++17', '-shared', '-fPIC', '-undefined', 'dynamic_lookup', '-fobjc-arc',

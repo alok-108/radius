@@ -314,6 +314,7 @@ test('reselecting an already projected native tab still requests keyboard owners
   const context = vm.createContext({
     React: { useCallback: (callback: unknown) => callback },
     window: { performance: { now: () => 0 } },
+    isMainOwnedWindow: () => false,
     manager: { list: () => [handle] },
     activeTabIdRef: { current: 42 }, tabSlotsRef: { current: { focusedCellId: 'cell-42' } },
     readAcceptedNativeProjection: () => ({ statesById: new Map() }),

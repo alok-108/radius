@@ -1,38 +1,89 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
 
-const repoRoot = resolve(import.meta.dirname, '..', '..')
+import { runNativeBrowserCurrentWindowOperation } from '../../src/preload/lib/native-browser-current-window.ts'
 
-function source(path: string): string {
-  return readFileSync(resolve(repoRoot, path), 'utf8')
+type Handle = { id: number; setHighlighted: (highlighted: boolean) => boolean }
+
+function pageWorld() {
+  const calls: unknown[][] = []
+  const states = [
+    { id: 1, browserTabId: 1001, browserWindowId: 9, groupId: 40, highlighted: true },
+    { id: 2, browserTabId: 1002, browserWindowId: 9, groupId: 40 },
+    { id: 3, browserTabId: 1003, browserWindowId: 9 },
+  ]
+  const groups = [{ id: 40, groupId: 40, windowId: 9, collapsed: false, color: 'grey', title: 'Research', shared: false }]
+  const handles = new Map<number, Handle>()
+  const handle = (id: number): Handle => {
+    if (!handles.has(id)) {
+      handles.set(id, { id, setHighlighted: (highlighted) => { calls.push(['setHighlighted', id, highlighted]); return true } })
+    }
+    return handles.get(id)!
+  }
+  const namespace = {
+    getCurrentWindowSnapshot: () => ({ ids: states.map(state => state.id), states: states.map(state => ({ ...state })), groups }),
+    fromId: (id: number) => (states.some(state => state.id === id) ? handle(id) : null),
+    setTabPinned: (tab: Handle, pinned: boolean) => { calls.push(['setTabPinned', tab.id, pinned]); return true },
+    moveTabs: (tabs: Handle[], options: unknown) => { calls.push(['moveTabs', tabs.map(tab => tab.id), options]) },
+    closeTabs: async (tabs: Handle[], options: unknown) => {
+      calls.push(['closeTabs', tabs.map(tab => tab.id), options])
+      return { closedTabIds: tabs.map(tab => tab.id), blockedTabIds: [] }
+    },
+    duplicateTab: (source: Handle) => { calls.push(['duplicateTab', source.id]); return { id: 3, browserTabId: 1003 } },
+    updateTabGroup: (groupId: number, properties: unknown) => { calls.push(['updateTabGroup', groupId, properties]); return groups[0] },
+    moveTabGroup: (groupId: number, index: number) => { calls.push(['moveTabGroup', groupId, index]); return groups[0] },
+  }
+  return { calls, window: { webContents: namespace } }
 }
 
-const preloadSource = source('src/preload/lib/browser-shell.ts')
-const pageWorldSource = source('src/preload/lib/native-browser-current-window.ts')
+async function inPageWorld<T>(window: unknown, run: () => T | Promise<T>): Promise<T> {
+  const previous = (globalThis as { window?: unknown }).window
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: window })
+  try {
+    return await run()
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(globalThis, 'window')
+    else Object.defineProperty(globalThis, 'window', { configurable: true, value: previous })
+  }
+}
 
-test('browserShell.nativeBrowser current-window tabs route through window.webContents', () => {
-  assert.doesNotMatch(preloadSource, /NATIVE_BROWSER_TABS_/)
-  assert.match(preloadSource, /contextBridge\.executeInMainWorld/)
-  assert.match(preloadSource, /func: runNativeBrowserCurrentWindowOperation,/)
-  assert.match(pageWorldSource, /nativeBrowser current-window tabs require page-world window\.webContents/)
-  assert.match(pageWorldSource, /const namespace = root\.webContents/)
-  assert.match(preloadSource, /getTabsSnapshot: async \(\) => \{\s*return await invokeNativeBrowserCurrentWindow\('getTabsSnapshot'\)/)
-  assert.match(preloadSource, /onTabsChanged:[\s\S]*invokeNativeBrowserCurrentWindow\('subscribeTabsChanged', undefined, callback\)/)
-  assert.match(pageWorldSource, /case 'setActive':[\s\S]*setHighlighted\(handleForBrowserTabId\(tabId\), true\)/)
-  assert.match(pageWorldSource, /case 'setPinned':[\s\S]*namespace\.setTabPinned/)
-  assert.match(pageWorldSource, /case 'move':[\s\S]*namespace\.moveTabs/)
-  assert.match(pageWorldSource, /case 'close':[\s\S]*namespace\.closeTabs/)
-  assert.match(pageWorldSource, /case 'duplicate':[\s\S]*namespace\.duplicateTab/)
-  assert.match(pageWorldSource, /case 'groupTabs':[\s\S]*namespace\.groupTabs/)
-  assert.match(pageWorldSource, /case 'ungroupTabs':[\s\S]*namespace\.ungroupTabs/)
-  assert.match(pageWorldSource, /case 'updateGroup':[\s\S]*namespace\.updateTabGroup/)
-  assert.match(pageWorldSource, /case 'moveGroup':[\s\S]*namespace\.moveTabGroup/)
+test('current-window tab operations fail without the page-world webContents namespace', async () => {
+  await inPageWorld({}, () => {
+    assert.throws(
+      () => runNativeBrowserCurrentWindowOperation('getTabsSnapshot', undefined),
+      /nativeBrowser current-window tabs require page-world window\.webContents/,
+    )
+  })
 })
 
-test('browserShell.nativeBrowser keeps non-current-window storage paths on IPC', () => {
-  assert.match(preloadSource, /getSession:[\s\S]*NATIVE_BROWSER_SESSION_GET_CHANNEL/)
-  assert.match(preloadSource, /getSavedGroups:[\s\S]*NATIVE_BROWSER_SAVED_GROUPS_GET_CHANNEL/)
-  assert.match(preloadSource, /getCredentialSuggestions:[\s\S]*NATIVE_BROWSER_CREDENTIALS_GET_SUGGESTIONS_CHANNEL/)
+test('each current-window tab operation becomes one webContents namespace call on the resolved handle', async () => {
+  const page = pageWorld()
+  await inPageWorld(page.window, async () => {
+    const run = runNativeBrowserCurrentWindowOperation as (operation: string, request: unknown) => unknown
+
+    assert.equal((run('setActive', { tabId: 1002 }) as { webContentsId: number }).webContentsId, 2)
+    assert.equal((run('setPinned', { tabId: 1002, value: true }) as { id: number }).id, 1002)
+    run('move', { tabId: 1003, index: 0 })
+    assert.equal(await run('close', { tabId: 1001 }), true)
+    assert.equal((run('duplicate', { tabId: 1001 }) as { id: number }).id, 1003)
+    assert.deepEqual((run('updateGroup', { groupId: 40, title: 'Reading', collapsed: true }) as { tabIds: number[] }).tabIds, [1001, 1002])
+    assert.equal((run('moveGroup', { groupId: 40, index: 2 }) as { id: number }).id, 40)
+
+    assert.throws(() => run('move', { tabId: 1003 }), /nativeBrowser\.move requires a numeric index/)
+    assert.throws(() => run('activate', { tabId: 1001 }), /Unsupported nativeBrowser current-window operation: activate/)
+  })
+
+  assert.deepEqual(page.calls, [
+    ['setHighlighted', 2, true],
+    ['setTabPinned', 2, true],
+    ['moveTabs', [3], { placement: { index: 0 } }],
+    ['closeTabs', [1], {
+      chromePhase: 'fast-if-no-beforeunload',
+      snapshotMode: 'full',
+      cause: { source: 'radius', label: 'browserShell.nativeBrowser.close' },
+    }],
+    ['duplicateTab', 1],
+    ['updateTabGroup', 40, { title: 'Reading', collapsed: true }],
+    ['moveTabGroup', 40, 2],
+  ])
 })

@@ -2,15 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import type { AgentEventItem, CanonicalRadiusAgentEvent } from '@inspector/chat-core'
-import * as canonicalRadiusEventsModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
+import { createCanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 import { projectChatTurnForViewport } from '../../src/main/lib/chat/chat-turn-viewport-projection.ts'
-
-const canonicalRadiusEvents = (
-  canonicalRadiusEventsModule as typeof canonicalRadiusEventsModule & {
-    default?: typeof canonicalRadiusEventsModule
-  }
-).default ?? canonicalRadiusEventsModule
-const { createCanonicalRadiusAgentEvent } = canonicalRadiusEvents
 
 function event(
   seq: number,

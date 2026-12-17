@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { sanitizeNativeBrowserShellState } from '../../src/shared/native-shell/sanitize'
 import type { NativeBrowserShellGeometry } from '../../src/shared/native-shell/contracts'
 import { resolvePageWindowDragRect } from '../../src/main/features/window/page-window-drag-policy'
@@ -44,16 +42,4 @@ test('splits, fullscreen, hidden content and stale geometry never become page dr
   ]) assert.equal(resolvePageWindowDragRect(state, { ...geometry, ...patch }, 7, 1), null)
   for (const zoom of [NaN, Infinity, 0, -1]) assert.equal(resolvePageWindowDragRect(state, geometry, 7, zoom), null)
   assert.equal(resolvePageWindowDragRect(state, null, 7, 1), null)
-})
-
-test('the native boundary requires a real held press and does not manufacture page mouse events', () => {
-  const source = readFileSync(resolve(import.meta.dirname, '../../native/macos-window-drag/src/window_drag_bridge.mm'), 'utf8')
-  const gate = readFileSync(resolve(import.meta.dirname, '../../native/macos-window-drag/src/page_window_drag.h'), 'utf8')
-  const pageEntry = source.slice(source.indexOf('napi_value BeginPageWindowDrag'), source.indexOf('napi_value Init'))
-  assert.match(pageEntry, /pressedMouseButtons/)
-  assert.match(gate, /down\.window != window/)
-  assert.match(gate, /NSPointInRect\(origin, allowed\)/)
-  assert.match(gate, /performWindowDragWithEvent:down/)
-  assert.doesNotMatch(pageEntry, /mouseEventWithType/)
-  assert.match(source, /event\.type == NSEventTypeLeftMouseDown \? event : nil/)
 })

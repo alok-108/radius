@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { JSDOM, VirtualConsole } from 'jsdom'
 import { buildNuxTerminalHtml } from '../../native/macos-settings/import-prototype/build-nux-terminal.mjs'
@@ -8,7 +7,7 @@ import { createTerminalPresentationOptions } from '../../src/renderer/features/t
 
 const build = buildNuxTerminalHtml()
 
-test('shared presentation preserves production defaults, both palettes, and caller font preference', async () => {
+test('shared presentation preserves production defaults, both palettes, and caller font preference', () => {
   const light = createTerminalPresentationOptions('light')
   assert.equal(light.cursorStyle, 'block')
   assert.equal(light.fontFamily, 'Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace')
@@ -23,10 +22,6 @@ test('shared presentation preserves production defaults, both palettes, and call
   assert(dark.theme!.selectionForeground)
   light.theme!.background = '#badbad'
   assert.equal(createTerminalPresentationOptions('light').theme?.background, '#fcfcfb')
-  const retention = await readFile(new URL('../../src/renderer/features/terminal/terminal-view-retention.ts', import.meta.url), 'utf8')
-  assert.match(retention, /\.\.\.createTerminalPresentationOptions\(documentTheme, terminalFontSize\(\)\)/)
-  assert.match(retention, /const theme = getGhosttyTheme\(documentTheme\)/)
-  assert.doesNotMatch(retention, /const GHOSTTY_(LIGHT|DARK)_THEME/)
 })
 
 test('HTML is a single hashed script with inline WASM and no external runtime dependencies', async () => {

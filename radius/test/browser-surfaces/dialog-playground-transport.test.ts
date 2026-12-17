@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
-import { runInNewContext } from 'node:vm'
 
 import { installRadiusCoreSurfaceBrowserShellShim } from '../../src/renderer/features/radius-core-surfaces/browser-shell-shim'
 import type { DialogPlaygroundRequest, DialogPlaygroundResult } from '../../src/shared/dialogs/playground'
@@ -61,9 +58,7 @@ type PlaygroundWindow = {
   } }
 }
 
-const pageBridgeSource = readFileSync(resolve(import.meta.dirname, '../../src/shared/radius-core-surfaces/bridge/contentview-bridge.js'), 'utf8')
-
-for (const url of ['radius://dialog-playground/', buildRadiusCoreExtensionSurfaceUrl('dialog-playground')]) {
+for (const [index, url] of ['radius://dialog-playground/', buildRadiusCoreExtensionSurfaceUrl('dialog-playground')].entries()) {
   test(`playground shim completes readiness, show, and cancel through channel-gated page transport: ${url}`, async () => {
     const pageChannels = getRadiusCoreSurfaceAllowedPageChannels('dialog-playground')
     const hostChannels = getRadiusCoreSurfaceAllowedHostChannels('dialog-playground')
@@ -74,6 +69,12 @@ for (const url of ['radius://dialog-playground/', buildRadiusCoreExtensionSurfac
     const setTimer = (callback: () => void, delay: number) => {
       timers.set(++nextTimer, { callback, delay })
       return nextTimer
+    }
+    const elapse = () => {
+      for (const [id, { callback }] of [...timers]) {
+        timers.delete(id)
+        callback()
+      }
     }
     const page: PlaygroundWindow = {
       location: new URL(url), crypto: globalThis.crypto,
@@ -88,13 +89,15 @@ for (const url of ['radius://dialog-playground/', buildRadiusCoreExtensionSurfac
       // The native embedder/preload applies this second directional allowlist.
       if (hostChannels.includes(channel)) page.__dispatchContentViewPageMessage?.(channel, payload)
     }
-    runInNewContext(pageBridgeSource, {
-      URL, window: page,
-      document: { querySelector: () => ({ getAttribute: () => config, setAttribute: (_name: string, value: string) => { config = value } }) },
-    })
     const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
     Object.defineProperty(globalThis, 'window', { configurable: true, value: page })
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+      querySelector: () => ({ getAttribute: () => config, setAttribute: (_name: string, value: string) => { config = value } }),
+    } })
     try {
+      // The page bridge is a classic script: each import runs it once more, against this page.
+      await import(`../../src/shared/radius-core-surfaces/bridge/contentview-bridge.js?page=${index}`)
       installRadiusCoreSurfaceBrowserShellShim()
       assert.ok(requests.some((request) => request.channel === RADIUS_CORE_API_READY_REQUEST_CHANNEL), 'The real page bridge must forward the readiness request')
       assert.equal(timers.size, 0, 'The allowed ready reply must clear the handshake deadline and retry timer')
@@ -107,6 +110,8 @@ for (const url of ['radius://dialog-playground/', buildRadiusCoreExtensionSurfac
       const request = requests.findLast((entry) => entry.channel === RADIUS_CORE_API_REQUEST_CHANNEL)?.payload as RadiusCoreApiRequest
       assert.equal(request?.path, 'dialogPlayground.show')
       assert.deepEqual(request.args, [{ scenarioId: 'worktree-delete', variant: 'default' }])
+      // However long a person takes to answer, the preview must not time out.
+      elapse()
       deliver(RADIUS_CORE_API_RESPONSE_CHANNEL, { requestId: request.requestId, success: true, result: { action: 'cancel' } })
       assert.deepEqual(await pending, { action: 'cancel' })
 
@@ -118,12 +123,19 @@ for (const url of ['radius://dialog-playground/', buildRadiusCoreExtensionSurfac
       assert.equal(await cancelling, false)
       assert.equal(timers.size, 0)
 
+      const unanswered = api.cancel()
+      await Promise.resolve()
+      elapse()
+      await assert.rejects(unanswered, /timed out/, 'Every other API call keeps its response deadline')
+
       const count = requests.length
       page.contentViewPage?.postMessage('chat:command', { type: 'send' })
       assert.equal(requests.length, count, 'Unrelated page channels must remain blocked')
     } finally {
       if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow)
       else Reflect.deleteProperty(globalThis, 'window')
+      if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument)
+      else Reflect.deleteProperty(globalThis, 'document')
     }
   })
 }

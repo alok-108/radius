@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { loadSourceDeclarations } from '../helpers/source-declarations'
-import { recordChatLastUsedRuntime, type ChatLastUsedRuntimeMemory } from '../../src/shared/chat/last-used-runtime'
-import { isAgentPermissionSetting } from '../../src/shared/chat/agent-permission-settings'
-import { SETTINGS_PREFERENCES_UPDATED_EVENT } from '../../src/shared/settings/channels'
-import { isPiCodexIntelligenceLevel } from '../../src/shared/pi/codex-runtime-settings'
+import '../helpers/electron.ts'
+import type { ChatLastUsedRuntimeMemory } from '../../src/shared/chat/last-used-runtime'
+import type { SettingsPreferenceActionsDeps } from '../../src/main/features/settings/settings-preference-actions.ts'
+
+const { createSettingsPreferenceActions } = await import('../../src/main/features/settings/settings-preference-actions.ts')
 
 function fixture() {
   let memory: ChatLastUsedRuntimeMemory = {
@@ -12,12 +12,7 @@ function fixture() {
     projects: { '/project': { model: 'claude-code/project' } },
   }
   const effects: unknown[][] = []
-  const api = loadSourceDeclarations('src/main/features/settings/settings-preference-actions.ts', [
-    'observers', 'observeSettingsPreferenceChanges', 'notifySettingsPreferenceChanges',
-    'broadcastSettingsPreferences', 'recordNativeChatRuntimeUse', 'alignLastUsedRuntimeWithDeclaredDefault',
-    'setNativeDefaultChatModel', 'setNativeDefaultChatEffort', 'setNativeDefaultChatPermissions',
-  ], {
-    recordChatLastUsedRuntime, isAgentPermissionSetting, isPiCodexIntelligenceLevel, SETTINGS_PREFERENCES_UPDATED_EVENT,
+  const deps = {
     getNativeSettingsPreferences: () => ({ chatLastUsedRuntime: memory }),
     updateNativeSettingsPreferences: (update: { chatLastUsedRuntime: ChatLastUsedRuntimeMemory }) => {
       memory = update.chatLastUsedRuntime; effects.push(['remember', memory])
@@ -25,12 +20,13 @@ function fixture() {
     writeRadiusDeclaredChatDefaults: (patch: unknown) => effects.push(['defaults', patch]),
     writeRadiusChatPermissions: (value: string) => effects.push(['permissions', value]),
     getSettingsPreferencesPayload: () => ({ chatLastUsedRuntime: memory }),
-    BrowserWindow: { getAllWindows: () => [
+    getAllWindows: () => [
       { isDestroyed: () => true, webContents: { send: () => assert.fail('destroyed window') } },
       { isDestroyed: () => false, webContents: { send: (...args: unknown[]) => effects.push(['broadcast', ...args]) } },
-    ] },
+    ],
     refreshSettingsPreferences: () => effects.push(['refresh-loaded-settings']),
-  })
+  }
+  const api = createSettingsPreferenceActions(deps as unknown as SettingsPreferenceActionsDeps)
   return { api, effects, memory: () => memory }
 }
 
@@ -45,7 +41,7 @@ test('model defaults persist, invalidate only the global remembered pick and bro
 
 test('main policy receives accepted settings before renderer broadcasts and can unsubscribe', () => {
   const f = fixture()
-  const off = f.api.observeSettingsPreferenceChanges((value: unknown) => f.effects.push(['native-policy', value])) as () => void
+  const off = f.api.observeSettingsPreferenceChanges(value => { f.effects.push(['native-policy', value]) })
   f.api.setNativeDefaultChatEffort('high')
   assert.deepEqual(f.effects.map(effect => effect[0]), ['defaults', 'remember', 'native-policy', 'broadcast', 'refresh-loaded-settings'])
   off(); f.effects.length = 0
@@ -67,7 +63,7 @@ test('invalid inputs and unchanged composer choices do not write, broadcast or l
   const f = fixture()
   f.api.setNativeDefaultChatModel('  ')
   f.api.setNativeDefaultChatEffort('invalid')
-  f.api.setNativeDefaultChatPermissions('invalid')
+  f.api.setNativeDefaultChatPermissions('invalid' as never)
   f.api.recordNativeChatRuntimeUse(null, f.memory().global)
   assert.deepEqual(f.effects, [])
   f.api.recordNativeChatRuntimeUse('/project', { model: 'codex-bridge/project' })

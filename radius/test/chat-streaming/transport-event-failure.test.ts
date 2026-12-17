@@ -1,20 +1,16 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
-import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
+import test, { type TestContext } from 'node:test'
 
-// Execute the production transport, including its real async chunk queue.
-// Only Electron IPC and the surrounding host services are substituted.
-const compiled = ts.transpileModule(readFileSync(new URL(
-  '../../src/renderer/features/chat/transport/browser-shell-chat-transport.ts', import.meta.url,
-), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText
+import { setBrowserShellChatContext } from '../../src/renderer/features/chat/host/browser-shell-chat-context-registry.ts'
+import { browserShellRadiusTurnStore } from '../../src/renderer/features/chat/host/browser-shell-radius-turn-store.ts'
+import { browserShellChatTransport } from '../../src/renderer/features/chat/transport/browser-shell-chat-transport.ts'
 
 type Event = { eventId: string; seq: number; kind: string; payload: Record<string, unknown> }
 type End = { reportedRunId?: string; ok: boolean; reason?: string; message?: string }
+type SendEvents = (request: unknown, options: { signal: AbortSignal; onTurnAssigned?: (id: string, turn: string, index: number) => void }) => Promise<AsyncIterable<unknown>>
+
+let fixtures = 0
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -23,76 +19,64 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-async function fixture(options: { onTurnAssigned?: (id: string, turn: string, index: number) => void; assigned?: number; failReduce?: boolean; failCancel?: boolean; failEnd?: boolean; duringContinue?: 'complete' | 'fail' } = {}) {
+// Runs the production transport against its real context registry, turn store
+// and schedulers. Only the preload API (window.browserShell) is a fake, and
+// time is driven by hand.
+async function fixture(t: TestContext, options: { onTurnAssigned?: (id: string, turn: string, index: number) => void; assigned?: number; failReduce?: boolean; failCancel?: boolean; failEnd?: boolean; duringContinue?: 'complete' | 'fail' } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  // Past the 16 ms event coalescing delay, short of the recovery poll.
+  const settle = async () => { t.mock.timers.tick(100); await setImmediate() }
   let onEvents!: (payload: { events: Event[] }) => void
   let onEnd!: (end: End) => void
-  let resumeTick!: () => void
   let replayCount = 0
   let cancels = 0
   let detached = 0
-  let state = 'idle'
   const ends: End[] = []
   const accepted: Event[] = []
   const warnings: string[] = []
   const replay = deferred<{ ok: boolean; events: Event[]; end?: End }>()
+  const scopeId = `scope-${++fixtures}`
+  const sessionId = 'session'
   const context = {
-    identity: { scopeId: 'scope', sessionId: 'session', conversationId: 'chat' },
+    identity: { scopeId, sessionId, conversationId: `chat-${fixtures}` },
     runtime: { provider: 'codex-bridge', model: 'test' }, openBrowserTabs: [],
   }
-  const noop = () => {}
-  const imports = {
-    startChatSubmissionTrace: () => ({ trace: {}, finish: noop }),
-    getBrowserShellChatContext: () => context,
-    browserShellRadiusTurnStore: {
-      beginTurn: () => { state = 'streaming' },
-      applyEvents: ({ events }: { events: Event[] }) => {
-        if (options.failReduce) throw new Error('Reducer failed')
-        accepted.push(...events)
-      },
-      endTurn: ({ end }: { end: End }) => {
-        state = 'ended'; ends.push(end)
-        if (options.failEnd) throw new Error('Turn listener failed')
-      },
+  setBrowserShellChatContext(scopeId, sessionId, context as unknown as Parameters<typeof setBrowserShellChatContext>[2])
+  t.mock.method(console, 'warn', (_prefix: string, name: string) => { warnings.push(name) })
+  if (options.failReduce) t.mock.method(browserShellRadiusTurnStore, 'applyEvents', () => { throw new Error('Reducer failed') })
+  const state = () => browserShellRadiusTurnStore.getSnapshot(scopeId, sessionId)
+  t.after(browserShellRadiusTurnStore.subscribeTurnCompleted((completion) => {
+    if (completion.scopeId === scopeId) accepted.push(...completion.events)
+  }))
+  // Every end the transport reports, including one the store would ignore.
+  const endTurn = browserShellRadiusTurnStore.endTurn.bind(browserShellRadiusTurnStore)
+  t.mock.method(browserShellRadiusTurnStore, 'endTurn', (input: Parameters<typeof endTurn>[0]) => { ends.push(input.end); endTurn(input) })
+  // A subscribed surface keeps the ended snapshot readable.
+  t.after(browserShellRadiusTurnStore.subscribe(scopeId, sessionId, () => {
+    if (options.failEnd && state().end) throw new Error('Turn listener failed')
+  }))
+  Reflect.set(globalThis, 'window', { browserShell: {
+    chatTurnStart: async () => ({ ok: true, turnId: 'turn', requestId: 'request', activeTurnIndex: options.assigned, events: [] }),
+    chatTurnContinue: async () => {
+      if (options.duringContinue === 'complete') onEnd({ ok: true })
+      if (options.duringContinue === 'fail') {
+        onEvents({ events: [{ eventId: 'event-2', seq: 2, kind: 'turn.started', payload: {} }] })
+        await settle()
+        replay.reject(new Error('Replay failed before continue ACK'))
+        await setImmediate()
+      }
+      return { ok: true }
     },
-    scheduleCoalesced: queueMicrotask,
-    setUnthrottledInterval: (callback: () => void) => {
-      resumeTick = callback
-      return () => { detached++ }
-    },
-    debugChatSend: noop, warnChatSend: (name: string) => warnings.push(name),
-    debugHarnessSelection: noop, warnHarnessSelection: noop,
-    runtimeSelectionForProviderExecution: (value: unknown) => value,
-    resolveChatRequestActiveTurnIndex: () => 0,
-    observeBrowserShellChatTurn: () => ({ release: noop }),
-    radiusAgentEventObserverRegistry: { notify: noop },
-  }
-  const exports = {} as { browserShellChatTransport: {
-    sendEvents: (request: unknown, options: { signal: AbortSignal; onTurnAssigned?: (id: string, turn: string, index: number) => void }) => Promise<AsyncIterable<unknown>>
-  } }
-  vm.runInNewContext(compiled, {
-    exports, require: () => imports, Error, Date, Math, Promise, Set, Map,
-    performance, TextEncoder, Response, ReadableStream,
-    window: { browserShell: {
-      chatTurnStart: async () => ({ ok: true, turnId: 'turn', requestId: 'request', activeTurnIndex: options.assigned, events: [] }),
-      chatTurnContinue: async () => {
-        if (options.duringContinue === 'complete') onEnd({ ok: true })
-        if (options.duringContinue === 'fail') {
-          onEvents({ events: [{ eventId: 'event-2', seq: 2, kind: 'turn.started', payload: {} }] })
-          await setImmediate()
-          replay.reject(new Error('Replay failed before continue ACK'))
-          await setImmediate()
-        }
-        return { ok: true }
-      },
-      onChatTurnEvents: (_id: string, callback: typeof onEvents) => { onEvents = callback; return noop },
-      onChatTurnEnd: (_id: string, callback: typeof onEnd) => { onEnd = callback; return noop },
-      chatTurnResume: () => { replayCount++; return replay.promise },
-      chatTurnCancel: () => { cancels++; if (options.failCancel) throw new Error('IPC closed') },
-    } },
-  })
+    chatTurnSubscribe: async () => ({ ok: false }),
+    onChatTurnEvents: (_id: string, callback: typeof onEvents) => { onEvents = callback; return () => { detached++ } },
+    onChatTurnEnd: (_id: string, callback: typeof onEnd) => { onEnd = callback; return () => {} },
+    chatTurnResume: () => { replayCount++; return replay.promise },
+    chatTurnCancel: () => { cancels++; if (options.failCancel) throw new Error('IPC closed') },
+  } })
   const controller = new AbortController()
   const user = Object.freeze({ id: 'question', role: 'user', metadata: { clientMessageId: 'client' } })
-  const iterable = await exports.browserShellChatTransport.sendEvents({ id: 'session', scopeId: 'scope', messages: [user] }, { signal: controller.signal, onTurnAssigned: options.onTurnAssigned })
+  const sendEvents = browserShellChatTransport.sendEvents as SendEvents
+  const iterable = await sendEvents({ id: sessionId, scopeId, messages: [user] }, { signal: controller.signal, onTurnAssigned: options.onTurnAssigned })
   const chunks: unknown[] = []
   let settled = false
   let failure: Error | null = null
@@ -104,19 +88,19 @@ async function fixture(options: { onTurnAssigned?: (id: string, turn: string, in
   return {
     emit: (seq: number) => onEvents({ events: [{ eventId: `event-${seq}`, seq, kind: 'turn.started', payload: {} }] }),
     end: (payload: End = { ok: true }) => onEnd(payload),
-    poll: () => resumeTick(),
-    controller, replay, consumed, chunks, ends, accepted, warnings,
-    snapshot: () => ({ state, settled, failure, replayCount, cancels, detached }),
+    poll: () => t.mock.timers.runAll(),
+    settle, controller, replay, consumed, chunks, ends, accepted, warnings,
+    snapshot: () => ({ state: state().isStreaming ? 'streaming' : state().end ? 'ended' : 'idle', settled, failure, replayCount, cancels, detached }),
   }
 }
 
-test('a rejected gap replay terminates the consumer without waiting for a backend end', async () => {
-  const f = await fixture()
+test('a rejected gap replay terminates the consumer without waiting for a backend end', async (t) => {
+  const f = await fixture(t)
   f.emit(2)
-  await setImmediate()
+  await f.settle()
   assert.equal(f.snapshot().replayCount, 1)
   f.replay.reject(new Error('Journal unavailable'))
-  await setImmediate()
+  await f.settle()
   assert.equal(f.snapshot().settled, true)
   assert.equal(f.snapshot().failure?.message, 'Journal unavailable')
   assert.equal(f.snapshot().state, 'ended')
@@ -124,19 +108,19 @@ test('a rejected gap replay terminates the consumer without waiting for a backen
   assert.equal(f.snapshot().detached, 1)
   assert.deepEqual(JSON.parse(JSON.stringify(f.ends)), [{ ok: false, reason: 'error', message: 'Journal unavailable' }])
   f.emit(3); f.end()
-  await setImmediate()
+  await f.settle()
   assert.equal(f.ends.length, 1, 'Late delivery cannot revive or successfully finish the failed run')
   assert.equal(f.accepted.length, 0)
 })
 
-test('backend completion racing a rejected final batch still ends as a failure', async () => {
-  const f = await fixture()
+test('backend completion racing a rejected final batch still ends as a failure', async (t) => {
+  const f = await fixture(t)
   f.emit(2)
-  await setImmediate()
+  await f.settle()
   f.end()
   assert.equal(f.snapshot().detached, 1)
   f.replay.reject(new Error('Final replay failed'))
-  await setImmediate()
+  await f.settle()
   assert.equal(f.snapshot().settled, true)
   assert.equal(f.snapshot().failure?.message, 'Final replay failed')
   assert.equal(f.ends.length, 1)
@@ -144,21 +128,21 @@ test('backend completion racing a rejected final batch still ends as a failure',
   assert.equal(f.chunks.length, 0, 'No successful finish chunk after failure')
 })
 
-test('reducer exceptions and a failed cancellation IPC still settle the stream', async () => {
-  const f = await fixture({ failReduce: true, failCancel: true })
+test('reducer exceptions and a failed cancellation IPC still settle the stream', async (t) => {
+  const f = await fixture(t, { failReduce: true, failCancel: true })
   f.emit(1)
-  await setImmediate()
+  await f.settle()
   assert.equal(f.snapshot().settled, true)
   assert.equal(f.snapshot().failure?.message, 'Reducer failed')
   assert.equal(f.snapshot().state, 'ended')
   assert(f.warnings.includes('chat-transport:cancel-failed'))
 })
 
-test('normal completion flushes the final event and succeeds', async () => {
-  const f = await fixture()
+test('normal completion flushes the final event and succeeds', async (t) => {
+  const f = await fixture(t)
   f.emit(1)
   f.end()
-  await setImmediate()
+  await f.settle()
   assert.equal(f.snapshot().settled, true)
   assert.equal(f.snapshot().failure, null)
   assert.equal(f.accepted.length, 1)
@@ -167,13 +151,13 @@ test('normal completion flushes the final event and succeeds', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(f.chunks)), [{ type: 'finish' }])
 })
 
-test('a replay rejection after explicit stop cannot settle a replacement turn', async () => {
-  const f = await fixture()
+test('a replay rejection after explicit stop cannot settle a replacement turn', async (t) => {
+  const f = await fixture(t)
   f.emit(2)
-  await setImmediate()
+  await f.settle()
   f.controller.abort()
   f.replay.reject(new Error('Late old-run failure'))
-  await setImmediate()
+  await f.settle()
   assert.equal(f.snapshot().settled, true)
   assert.equal(f.snapshot().failure?.name, 'AbortError')
   assert.equal(f.ends.length, 1)
@@ -181,46 +165,47 @@ test('a replay rejection after explicit stop cannot settle a replacement turn', 
   assert.equal(f.snapshot().cancels, 1)
 })
 
-test('a periodic recovery-poll failure stays retryable while live delivery succeeds', async () => {
-  const f = await fixture()
+test('a periodic recovery-poll failure stays retryable while live delivery succeeds', async (t) => {
+  const f = await fixture(t)
   f.poll()
+  assert.equal(f.snapshot().replayCount, 1)
   f.replay.reject(new Error('Transient poll error'))
-  await setImmediate()
+  await f.settle()
   assert.equal(f.snapshot().settled, false)
   assert.equal(f.snapshot().cancels, 0)
   f.emit(1); f.end()
-  await setImmediate()
+  await f.settle()
   assert.equal(f.snapshot().failure, null)
   assert.equal(f.ends[0].ok, true)
 })
 
-test('completion before the continue ACK is consumed, not discarded as AbortError', async () => {
-  const f = await fixture({ duringContinue: 'complete' })
-  await setImmediate()
+test('completion before the continue ACK is consumed, not discarded as AbortError', async (t) => {
+  const f = await fixture(t, { duringContinue: 'complete' })
+  await f.settle()
   assert.equal(f.snapshot().settled, true)
   assert.equal(f.snapshot().failure, null)
   assert.deepEqual(JSON.parse(JSON.stringify(f.chunks)), [{ type: 'finish' }])
 })
 
-test('a processing failure before the continue ACK retains its actual error', async () => {
-  const f = await fixture({ duringContinue: 'fail' })
-  await setImmediate()
+test('a processing failure before the continue ACK retains its actual error', async (t) => {
+  const f = await fixture(t, { duringContinue: 'fail' })
+  await f.settle()
   assert.equal(f.snapshot().settled, true)
   assert.equal(f.snapshot().failure?.message, 'Replay failed before continue ACK')
   assert.equal(f.snapshot().failure?.name, 'Error')
 })
 
-test('a failed completion listener cannot strand the transport consumer', async () => {
-  const f = await fixture({ failReduce: true, failEnd: true })
+test('a failed completion listener cannot strand the transport consumer', async (t) => {
+  const f = await fixture(t, { failReduce: true, failEnd: true })
   f.emit(1)
-  await setImmediate()
+  await f.settle()
   assert.equal(f.snapshot().settled, true)
   assert.equal(f.snapshot().failure?.message, 'Reducer failed')
   assert(f.warnings.includes('chat-transport:event-processing-cleanup-failed'))
 })
 
-test('a main-assigned index updates the session through a chunk without mutating published messages', async () => {
-  const f = await fixture({ assigned: 5 })
+test('a main-assigned index updates the session through a chunk without mutating published messages', async (t) => {
+  const f = await fixture(t, { assigned: 5 })
   f.end()
   await f.consumed
   assert.deepEqual(structuredClone(f.chunks[0]), {
@@ -228,18 +213,18 @@ test('a main-assigned index updates the session through a chunk without mutating
   })
 })
 
-test('the failed stream keeps the main report ID without changing the visible error', async () => {
-  const f = await fixture()
+test('the failed stream keeps the main report ID without changing the visible error', async (t) => {
+  const f = await fixture(t)
   f.end({ ok: false, reason: 'error', message: 'Turn failed', reportedRunId: 'run-id' })
-  await setImmediate()
+  await f.settle()
   const error = f.snapshot().failure
   assert.equal(error?.message, 'Turn failed')
   assert.equal(Reflect.get(error!, 'reportedRunId'), 'run-id')
 })
 
-test('a session receives the assigned turn once before a failed continue completes', async () => {
+test('a session receives the assigned turn once before a failed continue completes', async (t) => {
   const assigned: unknown[] = []
-  const f = await fixture({ assigned: 5, duringContinue: 'fail', onTurnAssigned: (...args) => assigned.push(args) })
+  const f = await fixture(t, { assigned: 5, duringContinue: 'fail', onTurnAssigned: (...args) => assigned.push(args) })
   await f.consumed
   assert.deepEqual(assigned, [['question', 'turn', 5]])
   assert.equal(f.chunks.length, 0)

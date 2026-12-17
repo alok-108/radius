@@ -1,79 +1,72 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { createRequire } from 'node:module'
-import { runInNewContext } from 'node:vm'
+import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import ts from 'typescript'
-import * as catalog from '../../src/main/features/settings/import-data/space-catalog-transaction'
+import '../helpers/electron.ts'
 import * as journal from '../../src/main/features/settings/import-data/space-import-journal'
-import * as reconciliation from '../../src/main/features/settings/import-data/space-import-reconciliation'
-import * as sourceKinds from '../../src/shared/profiles/import-sources'
-import * as conversion from '../../src/shared/profiles/imported-tabs-session'
-import * as plan from '../../src/main/features/settings/import-data/plan'
-import * as identity from '../../src/main/features/settings/import-data/import-identity'
-import { dirname } from 'node:path'
 import { ImportContext } from '../../src/main/features/settings/import-data/context'
 import { acknowledgeSpaceImportRecovery } from '../../src/main/features/settings/import-data/space-import-startup'
 import { imported, openFixture, profile } from './fixtures/space-import-journal-fixture'
-import type { ImportJob } from '../../src/main/features/settings/import-data/flow'
+import type { ImportCandidate, ImportJob, ImportOutcome } from '../../src/main/features/settings/import-data/flow'
+import type { SpaceImportRecoveryDeps } from '../../src/main/features/settings/import-data/space-import-recovery'
+import type { SpaceWriterDeps } from '../../src/main/features/settings/import-data/space-writer'
 
-const require = createRequire(import.meta.url)
-function load<T>(path: string, dependencies: Record<string, unknown>): T {
-  const output = ts.transpileModule(readFileSync(resolve(import.meta.dirname, '../..', path), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const module = { exports: {} }
-  runInNewContext(output, { module, exports: module.exports, Buffer, console,
-    require(id: string) {
-      if (Object.hasOwn(dependencies, id)) return dependencies[id]
-      if (id.startsWith('node:')) return require(id)
-      return {} // Unused source adapters must never be reached by these fixtures.
-    },
-  }, { filename: path })
-  return module.exports as T
-}
+// The real Space writer and its recovery, loaded after the Electron stand-in.
+// The profile, Space and tab-session stores are the on-disk fixture; source
+// browsers and the destination session are fakes.
+const spaceRecovery = await import('../../src/main/features/settings/import-data/space-import-recovery')
+const spaceWriter = await import('../../src/main/features/settings/import-data/space-writer')
+
 function setup(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'radius-space-runtime-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const f = openFixture(root)
-  const freshModules = (overrides: Record<string, unknown> = {}) => {
+  const freshModules = (overrides: Partial<Record<keyof SpaceWriterDeps, unknown>> = {}) => {
     const disk = openFixture(root)
     let profileCreations = 0, sourceReads = 0, cookieReads = 0
     const cookieDestinations: string[] = []
-    const deps = {
-      electron: { app: { getPath: () => root }, BrowserWindow: { getAllWindows: () => [] },
-        session: { fromPartition: (partition: string) => { cookieDestinations.push(partition); return {} } } },
-      '@main/features/profiles/registry/profile-registry': { getProfileRegistry: () => ({ listProfiles: () => [profile] }) },
-      '@main/features/profiles/registry/space-store': { getSpaceRegistry: () => disk.registry },
-      '@main/features/tabs/tab-session-store': { readTabSessionProfile: disk.readSession, writeTabSessionProfileSnapshot: disk.deps.writeSession,
-        getTabSessionWindowId: () => null },
-      './space-catalog-transaction': catalog, './space-import-journal': journal, './space-import-reconciliation': reconciliation,
+    const recoveryDeps = {
+      app: { getPath: () => root },
+      getProfileRegistry: () => ({ listProfiles: () => [profile] }),
+      getSpaceRegistry: () => disk.registry,
+      readTabSessionProfile: disk.readSession,
+    } as unknown as SpaceImportRecoveryDeps
+    const writerDeps = {
+      ...recoveryDeps,
+      BrowserWindow: { getAllWindows: () => [] },
+      session: { fromPartition: (partition: string) => { cookieDestinations.push(partition); return {} } },
+      writeTabSessionProfileSnapshot: disk.deps.writeSession,
+      getTabSessionWindowId: () => null,
+      recordedSpaceImportProfile: (candidate: ImportCandidate) => spaceRecovery.recordedSpaceImportProfile(candidate, recoveryDeps),
+      settingsSpaceImportJournal: () => spaceRecovery.settingsSpaceImportJournal(recoveryDeps),
+      syncSettingsSpaceCatalog: () => spaceRecovery.syncSettingsSpaceCatalog(recoveryDeps),
+      // A destination that already exists is topped up: its cookies are read
+      // again, and the writer leaves every one this profile already has.
+      ChromiumImportReader: class {
+        async read() { cookieReads++; return { batch: { kind: 'cookies', entries: [{ name: 'session' }] }, skipped: 0 } }
+      },
+      ChromiumDestinationWriter: class {
+        async write() { return { count: 0, skipped: 0, warnings: [], notes: ['1 sign-ins were already here and were left as they are.'] } }
+        async close() {}
+      },
+      runBrowserImport() { profileCreations++; throw new Error('Must not duplicate Profile') },
+      createProfile() { profileCreations++; throw new Error('Must not duplicate Profile') },
+      createSourceFaviconLookup: () => ({}),
+      faviconForImportedTab: () => undefined,
+      readChromiumLastTabsSnapshot() { sourceReads++; throw new Error('Must use supplied source snapshot') },
+      readDiaEncryptedTabTree() { sourceReads++; throw new Error('Must use supplied source snapshot') },
+      addTabsToLiveSpace() { throw new Error('No Space is open in a window') },
+      ...overrides,
+    } as unknown as SpaceWriterDeps
+    const recovery = {
+      recoverSettingsSpaceImports: () => spaceRecovery.recoverSettingsSpaceImports(recoveryDeps),
     }
-    const recovery = load<typeof import('../../src/main/features/settings/import-data/space-import-recovery')>(
-      'src/main/features/settings/import-data/space-import-recovery.ts', deps)
-    const writer = load<typeof import('../../src/main/features/settings/import-data/space-writer')>(
-      'src/main/features/settings/import-data/space-writer.ts', {
-        ...deps, './space-import-recovery': recovery,
-        '@shared/profiles/import-sources': sourceKinds,
-        '@shared/profiles/imported-tabs-session': conversion,
-        './plan': plan,
-        './import-identity': identity,
-        // A destination that already exists is topped up: its cookies are read
-        // again, and the writer leaves every one this profile already has.
-        './chromium-reader': { ChromiumImportReader: class {
-          async read() { cookieReads++; return { batch: { kind: 'cookies', entries: [{ name: 'session' }] }, skipped: 0 } }
-        } },
-        './writer': { ChromiumDestinationWriter: class {
-          async write() { return { count: 0, skipped: 0, warnings: [], notes: ['1 sign-ins were already here and were left as they are.'] } }
-          async close() {}
-        } },
-        '@main/features/profiles/import/browser-import-orchestrator': { runBrowserImport() { profileCreations++; throw new Error('Must not duplicate Profile') } },
-        '@main/features/profiles/import/lib/source-favicon-maps': { createSourceFaviconLookup: () => ({}), faviconForImportedTab: () => undefined },
-        '@main/features/profiles/import/chromium-session-import': { readChromiumLastTabsSnapshot() { sourceReads++; throw new Error('Must use supplied source snapshot') } },
-        ...overrides,
-      })
+    const writer = {
+      ensureImportedProfile: (job: ImportJob) => spaceWriter.ensureImportedProfile(job, writerDeps),
+      importSpaceProfileSession: (job: ImportJob, context: ImportContext) => spaceWriter.importSpaceProfileSession(job, context, writerDeps),
+      writeImportedSpaces: (job: ImportJob, context: ImportContext) => spaceWriter.writeImportedSpaces(job, context, writerDeps),
+    }
     const context = new ImportContext(async () => { sourceReads++; throw new Error('Must not unlock a real source') })
     const candidate = imported()[0].candidate
     const job: ImportJob = { id: 'fresh-job', kind: 'tabs', candidate: { ...candidate, data: {
@@ -111,15 +104,12 @@ test('a source whose recorded destination Profile was deleted can be brought in 
   const { f, freshModules } = setup(t)
   f.run()
   const deps = {
-    electron: { app: { getPath: () => root(f) } },
-    '@main/features/profiles/registry/profile-registry': { getProfileRegistry: () => ({ listProfiles: () => [{ ...profile, id: 'another-profile' }] }) },
-    '@main/features/profiles/registry/space-store': { getSpaceRegistry: () => f.registry },
-    '@main/features/tabs/tab-session-store': { readTabSessionProfile: f.readSession },
-    './space-catalog-transaction': catalog, './space-import-journal': journal, './space-import-reconciliation': reconciliation,
-  }
-  const recovery = load<typeof import('../../src/main/features/settings/import-data/space-import-recovery')>(
-    'src/main/features/settings/import-data/space-import-recovery.ts', deps)
-  assert.equal(recovery.recordedSpaceImportProfile(freshModules().job.candidate), undefined,
+    app: { getPath: () => root(f) },
+    getProfileRegistry: () => ({ listProfiles: () => [{ ...profile, id: 'another-profile' }] }),
+    getSpaceRegistry: () => f.registry,
+    readTabSessionProfile: f.readSession,
+  } as unknown as SpaceImportRecoveryDeps
+  assert.equal(spaceRecovery.recordedSpaceImportProfile(freshModules().job.candidate, deps), undefined,
     'previously: “The recorded import destination is missing or ambiguous”')
   assert.deepEqual(f.journal.entries(), [], 'the receipt for the deleted Profile is gone')
 })
@@ -198,14 +188,14 @@ test('a native write without durable acknowledgement reaches startup as unresolv
 test('unreadable source sign-ins are a terminal partial result', async t => {
   const { freshModules } = setup(t)
   const runtime = freshModules({
-    '@main/features/profiles/registry/profile-registry': { getProfileRegistry: () => ({ listProfiles: () => [
+    getProfileRegistry: () => ({ listProfiles: () => [
       { ...profile, importedFromBrowser: 'chrome', importedFrom: '/private/source/path' },
-    ] }) },
-    './chromium-reader': { ChromiumImportReader: class {
+    ] }),
+    ChromiumImportReader: class {
       async read() { return { batch: { kind: 'cookies', entries: [] }, skipped: 47 } }
-    } },
+    },
   })
-  const result = await runtime.writer.importSpaceProfileSession(runtime.job, runtime.context)
+  const result: ImportOutcome = await runtime.writer.importSpaceProfileSession(runtime.job, runtime.context)
   assert.equal(result.warnings.join('|'), '47 sign-in records could not be read.')
   assert.equal(result.retryable, false)
 })

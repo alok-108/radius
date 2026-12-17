@@ -1,20 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import test from 'node:test'
-import { promisify } from 'node:util'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
 
 import type { ChatApplicationIconRequest } from '../../src/shared/chat/application-icons'
 import { CHAT_RESOLVE_APPLICATION_ICON_CHANNEL } from '../../src/shared/chat/application-icons'
-import * as applicationIcons from '../../src/shared/chat/application-icons'
 import * as applicationIconCache from '../../src/shared/chat/application-icon-cache'
+import { invoke, resetElectron } from '../helpers/electron.ts'
+import type { ChatApplicationIconDeps } from '../../src/main/lib/chat/application-icons.ts'
 
-const require = createRequire(import.meta.url)
-const compiled = ts.transpileModule(readFileSync(
-  new URL('../../src/main/lib/chat/application-icons.ts', import.meta.url), 'utf8',
-), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+const { registerChatApplicationIconHandlers } = await import('../../src/main/lib/chat/application-icons.ts')
 
 // Exercise the actual IPC handler while substituting OS/Electron dependencies.
 // Native artwork is tested separately against real application bundles.
@@ -24,59 +17,41 @@ function harness(options: {
   exists?: boolean | ((path: string) => boolean)
   spotlight?: () => Promise<{ stdout: string; stderr: string }>
 } = {}) {
-  let handler: (event: unknown, request: ChatApplicationIconRequest) => Promise<string | null>
   let fileIconCalls = 0
   let nativeLoads = 0
   const paths: string[] = []
-  const output = {} as { registerChatApplicationIconHandlers(): void }
   const native = options.native === undefined ? async () => Buffer.from('app-png') : options.native
-  runInNewContext(compiled, {
-    exports: output,
-    Buffer,
-    process: { platform: options.platform ?? 'darwin' },
-    require: (id: string) => {
-      if (id === 'electron') return {
-        app: { getFileIcon: async () => {
-          fileIconCalls += 1
-          return { isEmpty: () => false, toDataURL: () => 'other-platform-icon' }
-        } },
-        ipcMain: { handle: (channel: string, callback: typeof handler) => {
-          assert.equal(channel, CHAT_RESOLVE_APPLICATION_ICON_CHANNEL)
-          handler = callback
-        } },
-      }
-      if (id === '../native/load-native-module') return {
-        loadNativeModule: (dir: string, file: string) => {
-          nativeLoads += 1
-          assert.equal(dir, 'macos-application-icon')
-          assert.equal(file, 'application_icon_bridge.node')
-          return native ? { getApplicationIcon: async (path: string) => {
-            paths.push(path)
-            return native(path)
-          } } : null
-        },
-      }
-      if (id === 'node:fs') return { existsSync: (path: string) => typeof options.exists === 'function'
-        ? options.exists(path)
-        : options.exists !== false && path === '/Applications/Slashy.app' }
-      if (id === 'node:child_process') return {
-        execFile: Object.assign(() => {}, {
-          [promisify.custom]: async (file: string, args: string[]) => {
-            assert.equal(file, '/usr/bin/mdfind')
-            if (options.spotlight) return options.spotlight()
-            assert.match(args[0], /com\.slashy\.email|Slashy/)
-            return { stdout: '/Applications/Slashy.app\n', stderr: '' }
-          },
-        }),
-      }
-      if (id === '@shared/chat/application-icons') return applicationIcons
-      if (id === '@shared/chat/application-icon-cache') return applicationIconCache
-      return require(id)
+  const deps = {
+    platform: options.platform ?? 'darwin',
+    existsSync: (path: string) => typeof options.exists === 'function'
+      ? options.exists(path)
+      : options.exists !== false && path === '/Applications/Slashy.app',
+    execFileAsync: async (file: string, args: string[]) => {
+      assert.equal(file, '/usr/bin/mdfind')
+      if (options.spotlight) return options.spotlight()
+      assert.match(args[0], /com\.slashy\.email|Slashy/)
+      return { stdout: '/Applications/Slashy.app\n', stderr: '' }
     },
-  })
-  output.registerChatApplicationIconHandlers()
+    loadNativeModule: (dir: string, file: string) => {
+      nativeLoads += 1
+      assert.equal(dir, 'macos-application-icon')
+      assert.equal(file, 'application_icon_bridge.node')
+      return native ? { getApplicationIcon: async (path: string) => {
+        paths.push(path)
+        return native(path)
+      } } : null
+    },
+    getFileIcon: async () => {
+      fileIconCalls += 1
+      return { isEmpty: () => false, toDataURL: () => 'other-platform-icon' }
+    },
+    iconCache: new applicationIconCache.ApplicationIconCache(),
+  }
+  resetElectron()
+  registerChatApplicationIconHandlers(deps as unknown as ChatApplicationIconDeps)
   return {
-    resolve: (request: ChatApplicationIconRequest) => handler(undefined, request),
+    resolve: (request: ChatApplicationIconRequest) =>
+      invoke(CHAT_RESOLVE_APPLICATION_ICON_CHANNEL, request) as Promise<string | null>,
     paths,
     fileIconCalls: () => fileIconCalls,
     nativeLoads: () => nativeLoads,
@@ -100,10 +75,9 @@ test('completed computer-use events resolve their bundle ID to the same applicat
 test('concurrent and repeated requests share the in-flight icon lookup', async () => {
   const h = harness()
   const request = { applicationName: ' Slashy ' }
-  const first = h.resolve(request)
-  assert.equal(h.resolve(request), first)
-  const icon = await first
-  assert.equal(await h.resolve({ applicationName: 'Slashy' }), icon)
+  const [first, second] = await Promise.all([h.resolve(request), h.resolve(request)])
+  assert.equal(second, first)
+  assert.equal(await h.resolve({ applicationName: 'Slashy' }), first)
   assert.equal(h.paths.length, 1)
 })
 

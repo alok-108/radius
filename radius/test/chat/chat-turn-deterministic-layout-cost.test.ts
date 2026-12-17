@@ -2,16 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import type { AgentRunEntry } from '@inspector/chat-core'
-import * as chatTurnLayoutModule from '../../../packages/chat-ui/src/shells/chatTurnDeterministicLayout.ts'
-
-const chatTurnLayout = (
-  chatTurnLayoutModule as typeof chatTurnLayoutModule & { default?: typeof chatTurnLayoutModule }
-).default ?? chatTurnLayoutModule
-const {
+import {
   getCachedChatTurnLayoutPlan,
   layoutChatMarkdownHeight,
-} = chatTurnLayout
-type ChatTextMeasurer = chatTurnLayoutModule.ChatTextMeasurer
+  type ChatTextMeasurer,
+} from '../../../packages/chat-ui/src/shells/chatTurnDeterministicLayout.ts'
 
 // The deterministic layout compiler runs inside the transcript's render path:
 // once per turn group whenever the virtual-row model is rebuilt, which happens

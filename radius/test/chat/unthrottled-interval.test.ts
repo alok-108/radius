@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { setUnthrottledInterval } from '../../src/renderer/features/chat/lib/unthrottled-interval'
-
-const rendererRoot = join(import.meta.dirname, '../../src/renderer/features/chat')
 
 type FakeWorkerInstance = {
   source: string
@@ -112,10 +108,4 @@ test('falls back to setInterval when Worker is unavailable', async () => {
   } finally {
     ;(globalThis as { Worker?: unknown }).Worker = previousWorker
   }
-})
-
-test('transport resume polls are worker-driven so hidden-window timer throttling cannot starve the lease', async () => {
-  const transport = await readFile(join(rendererRoot, 'transport/browser-shell-chat-transport.ts'), 'utf8')
-  assert.match(transport, /stopResumePoll = setUnthrottledInterval\(\(\) => \{\s*void resumeFromJournal\(\)/)
-  assert.doesNotMatch(transport, /resumePollTimer = setInterval/)
 })

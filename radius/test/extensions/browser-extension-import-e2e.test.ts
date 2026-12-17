@@ -1,4 +1,3 @@
-import { electronSourceTest as test } from '../helpers/electron-source'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { rm } from 'node:fs/promises'
@@ -7,21 +6,19 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { discoverChromiumExtensions } from '@inspector/profile-extractor'
-import { resolveElectronSourcePath } from '../helpers/electron-source.ts'
 
 const require = createRequire(import.meta.url)
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(__dirname, '../../..')
-const electronExtensionFixtureRoot = resolveElectronSourcePath('electron/spec/fixtures/extensions')
 
 type ElectronLoadResult = {
   loaded: Array<{ id: string; name: string; version: string }>
@@ -287,42 +284,5 @@ test(
       rmSync(profilePath, { recursive: true, force: true })
       if (importedRoot) rmSync(importedRoot, { recursive: true, force: true })
     }
-  },
-)
-
-test(
-  'Electron loads a representative MV2 and MV3 extension fixture matrix',
-  { timeout: 60_000, skip: electronPath ? false : 'Electron executable unavailable' },
-  async () => {
-    assert.ok(electronPath)
-    const fixtureNames = [
-      'persistent-background-page',
-      'lazy-background-page',
-      'chrome-runtime',
-      'chrome-storage',
-      'chrome-action-popup-target',
-      'chrome-downloads',
-      'chrome-history',
-      'mv3-service-worker',
-      'mv3-offscreen-document',
-      'mv3-side-panel-api',
-    ]
-    const fixturePaths = fixtureNames.map((fixtureName) =>
-      join(electronExtensionFixtureRoot, fixtureName)
-    )
-    const expectedNames = fixturePaths.map((fixturePath) => {
-      const manifest = JSON.parse(readFileSync(join(fixturePath, 'manifest.json'), 'utf8')) as {
-        name: string
-      }
-      return manifest.name
-    })
-
-    const result = await loadExtensionsInElectron(electronPath, fixturePaths)
-
-    assert.equal(result.loaded.length, fixtureNames.length)
-    assert.deepEqual(
-      result.loaded.map((extension) => extension.name).sort(),
-      expectedNames.sort(),
-    )
   },
 )

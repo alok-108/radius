@@ -41,8 +41,7 @@ function completedResponse(id: string, items: FixtureEvent[]): FixtureEvent[] {
 }
 
 async function fixture(t: TestContext, responseEvents: (requestIndex: number) => FixtureEvent[] | { httpError: FixtureEvent }) {
-  const chatCore = await import('@inspector/chat-core')
-  const { RadiusAgentEventReducer } = (Reflect.get(chatCore, 'default') ?? chatCore) as typeof chatCore
+  const { RadiusAgentEventReducer } = await import('@inspector/chat-core')
   const { createCanonicalRadiusAgentEvent } = await import('@inspector/chat-core/agent/canonical-radius-events')
   const root = await mkdtemp(join(tmpdir(), 'radius-codex-upgrade-'))
   const journal = openChatTurnJournal({ dbPath: join(root, 'journal.sqlite') })

@@ -1,9 +1,6 @@
 import { toChatPageCommand } from '../../src/renderer/features/tabs/hooks/chat-page-command.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 import {
   buildAllTabsMentionContent,
@@ -12,9 +9,6 @@ import {
   type BrowserShellMentionTab,
 } from '../../src/renderer/features/chat/input/browser-shell-mention-tabs.ts'
 import { extractMentionContextsFromJSON } from '../../src/renderer/features/chat/input/browser-shell-mention-context.ts'
-
-const RADIUS_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..')
-const sourcePath = (...segments: string[]) => join(RADIUS_ROOT, 'src', ...segments)
 
 const SAMPLE_TABS: BrowserShellMentionTab[] = [
   {
@@ -207,156 +201,9 @@ test('synthetic mention tabContexts preserve member favicons', () => {
   )
 })
 
-test('chat tab favicons reuse Radius internal dark-mode treatment', () => {
-  const faviconSource = readFileSync(sourcePath(
-    'renderer/features/chat/input/browser-shell-tab-favicon.tsx',
-  ), 'utf8')
-  const stylesSource = readFileSync(sourcePath(
-    'renderer/shared/styles/browser-shell.css',
-  ), 'utf8')
-
-  assert.match(
-    faviconSource,
-    /isRadiusInternalPageFavicon\(faviconSrc\)/,
-    'chat-rendered tab favicons should detect Radius internal favicon data URIs',
-  )
-  assert.match(
-    faviconSource,
-    /data-radius-internal-favicon=\{isRadiusFavicon \? 'true' : undefined\}/,
-    'chat-rendered Radius favicon images should opt into the shared dark-mode filter',
-  )
-  assert.match(
-    stylesSource,
-    /img\[data-radius-internal-favicon='true'\][\s\S]*?filter: brightness\(0\) invert\(1\);/,
-    'shared dark-mode Radius favicon CSS should also apply to directly-marked chat images',
-  )
-})
-
-test('pasted-link interactions stay isolated from tab mention rendering', () => {
-  const inputExtensionsSource = readFileSync(join(
-    RADIUS_ROOT,
-    '..',
-    'packages/chat-ui/src/composer/createChatInputExtensions.tsx',
-  ), 'utf8')
-  const linkMenuSource = readFileSync(join(
-    RADIUS_ROOT,
-    '..',
-    'packages/chat-ui/src/composer/ComposerLinkMenu.tsx',
-  ), 'utf8')
-  const suggestionMenuSource = readFileSync(sourcePath(
-    'renderer/features/chat/input/browser-shell-suggestion-menu.tsx',
-  ), 'utf8')
-  const stylesSource = readFileSync(sourcePath(
-    'renderer/shared/styles/browser-shell.css',
-  ), 'utf8')
-
-  assert.match(
-    inputExtensionsSource,
-    /HTMLAttributes:\s*\{\s*'data-chat-composer-link': '',?\s*\}/,
-    'only TipTap link marks should opt into the PR 646 interaction treatment',
-  )
-  assert.match(
-    linkMenuSource,
-    /closest\('a\[data-chat-composer-link\]\[href\]'\)/,
-    'the pasted-link action menu should ignore mention node views and unrelated anchors',
-  )
-  assert.match(
-    suggestionMenuSource,
-    /onPointerDown=\{\(event\) => \{\s*if \(row\.disabled\) return\s*[\s\S]*?event\.preventDefault\(\)/,
-    'pointer selection should keep the editor focused until the suggestion click commits',
-  )
-  assert.match(
-    stylesSource,
-    /\.ProseMirror a \{\s*color: #1683ff;/,
-    'unrelated inline anchors should retain their pre-PR light-theme color',
-  )
-  assert.match(
-    stylesSource,
-    /\.ProseMirror a\[data-chat-composer-link\][^{]*\{\s*color: #339cff;\s*\}/,
-    'the new pasted-link color should apply only to opted-in link marks',
-  )
-  assert.match(
-    stylesSource,
-    /\.ProseMirror a\[data-chat-composer-link-active\][^{]*\{\s*text-decoration-style: dotted;/,
-    'the dotted underline should apply only while a pasted link is active',
-  )
-})
-
-test('tab mention menu previews the selected browser tab in tab chrome', () => {
-  const suggestionMenuSource = readFileSync(sourcePath(
-    'renderer/features/chat/input/browser-shell-suggestion-menu.tsx',
-  ), 'utf8')
-  const tabSuggestionSource = readFileSync(sourcePath(
-    'renderer/features/chat/input/browser-shell-tab-mention-suggestion.tsx',
-  ), 'utf8')
-  const inputExtensionsSource = readFileSync(sourcePath(
-    'renderer/features/chat/input/browser-shell-chat-input-extensions.ts',
-  ), 'utf8')
-  const internalChatSource = readFileSync(sourcePath(
-    'renderer/internal-pages/chat/use-chat-attachments.tsx',
-  ), 'utf8')
-  const chatBridgeSource = readFileSync(sourcePath(
-    'renderer/features/tabs/hooks/chat-command-bridge.ts',
-  ), 'utf8')
-
-  assert.match(
-    suggestionMenuSource,
-    /onSelectedItemChange\?: \(item: TItem \| null\) => void/,
-    'shared suggestion menu should expose selected-item changes',
-  )
-  assert.match(
-    suggestionMenuSource,
-    /emitSelectedItemChange\(nextIndex\)/,
-    'shared suggestion menu should emit preview changes during keyboard navigation',
-  )
-  assert.match(
-    suggestionMenuSource,
-    /onMouseEnter=\{\(\) => \{\s*(?:if \(row\.disabled\) return\s*)?setSelectedIndex\(index\)\s*emitSelectedItemChange\(index\)/,
-    'shared suggestion menu should emit preview changes during pointer navigation',
-  )
-  assert.match(
-    tabSuggestionSource,
-    /function previewTabIdForMentionItem\(item: BrowserShellMentionItem \| null \| undefined\): number \| null \{\s*return item\?\.kind === 'tab' \? item\.tab\.tabId : null/,
-    'tab suggestion selection should preview only concrete browser-tab rows',
-  )
-  assert.match(
-    tabSuggestionSource,
-    /onMentionTabPreviewChange\(previewTabIdForMentionItem\(props\.items\[0\]\)\)/,
-    'tab suggestion renderer should preview the first result when the menu opens or updates',
-  )
-  assert.match(
-    tabSuggestionSource,
-    /onMentionTabPreviewChange\(null\)\s*component\?\.destroy\(\)/,
-    'tab suggestion renderer should clear previews when the menu is destroyed',
-  )
-  assert.match(
-    inputExtensionsSource,
-    /onMentionTabPreviewChange,\s*getMentionWorkspaceRoots,\s*\)/,
-    'chat input extensions should forward the tab preview callback into the mention suggestion',
-  )
-  assert.match(internalChatSource, /onMentionTabPreviewChange: handleMentionTabPreviewChange/)
-  assert.match(
-    internalChatSource,
-    /post\('chat:command', \{ type: 'preview-tab', tabId \}\)/,
-    'internal chat pages should send preview-tab commands directly to the host UI bridge',
-  )
-  assert.match(
-    chatBridgeSource,
-    /'preview-tab': \(command\) => \{[\s\S]*?getDeps\(\)\.setPopoverPreviewTabId\(command\.tabId\)/,
-    'internal chat preview-tab commands should update the host tab preview state',
-  )
+test('the host accepts a tab preview command for a tab or for none, and treats an invalid tab id as none', () => {
   for (const tabId of [0, 42, null]) {
     assert.deepEqual(toChatPageCommand({ type: 'preview-tab', tabId }), { type: 'preview-tab', tabId })
   }
   assert.deepEqual(toChatPageCommand({ type: 'preview-tab', tabId: NaN }), { type: 'preview-tab', tabId: null })
-  assert.match(
-    chatBridgeSource,
-    /function buildStartComposerContext\([\s\S]*?openBrowserTabs = browserTabs\.map\(browserTabContextFromHostTab\)/,
-    'no-chat internal start composers should build mentionable open-tab context',
-  )
-  assert.match(
-    chatBridgeSource,
-    /const startContext = buildStartComposerContext\(\s*activeTab,\s*getDeps\(\)\.browserTabs,\s*getDeps\(\)\.currentProfileId,?\s*\)\s*sendChatSnapshot\(null, true, DEFAULT_CHAT_CHROME_TITLE, undefined, startContext\)/,
-    'no-chat internal snapshots should include start-composer tab context',
-  )
 })

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { classifyChatError } from './chat-core-error-banner-test-entry.ts'
+import { classifyChatError } from '@inspector/chat-core'
 import { BrowserShellChatErrorBanner } from '../../src/renderer/features/chat/components/chat-error-banner.tsx'
 import { harness } from './image-limit-page-fixture.ts'
 

@@ -1,16 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
-import { sanitizeSentryLog } from '../../../packages/observability/src/index.ts'
+import '../helpers/electron.ts'
 import { QuitDiagnostics, quitDiagnosticAttributes } from '../../src/main/lib/observability/quit-diagnostics'
 import { createQuitLocalLog } from '../../src/main/lib/observability/quit-local-log'
 import { setCloseDiagnosticSink } from '../../src/main/windows/close-diagnostic-events'
-import { sampleQuitRenderers } from '../../src/main/lib/observability/quit-stack-sample'
 import { consumeQuitDiagnostic } from '../../src/main/lib/observability/quit-diagnostic-checkpoint'
 import { AppQuitLifecycle } from '../../src/main/windows/app-quit-lifecycle'
 
@@ -177,31 +173,20 @@ test('diagnostics preserve native quit veto, save retry and one final cleanup', 
   diagnostics.finish('exited')
 })
 
-test('production adapter flushes structured Sentry logs and replays only interrupted phase metadata', async t => {
+test('the production quit recorder keeps a content-free local trace and replays only interrupted phase metadata', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'quit-sentry-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const require = createRequire(import.meta.url)
-  const Sentry: typeof import('@sentry/electron/main') = createRequire(require.resolve('@sentry/electron/main'))('@sentry/node')
-  const envelopes: unknown[] = []
-  Sentry.init({ dsn: 'https://public@sentry.invalid/1', defaultIntegrations: false, enableLogs: true,
-    beforeSendLog: sanitizeSentryLog,
-    transport: () => ({ send: async envelope => { envelopes.push(envelope); return { statusCode: 200 } }, flush: async () => true }),
+  const previousTmpdir = process.env.TMPDIR
+  // The Electron stand-in reports the OS temp directory as userData.
+  process.env.TMPDIR = dir
+  t.after(() => {
+    setCloseDiagnosticSink(undefined)
+    if (previousTmpdir === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previousTmpdir
+    rmSync(dir, { recursive: true, force: true })
   })
-  t.after(() => { setCloseDiagnosticSink(undefined); return Sentry.close(1000) })
-  const exports: { quitDiagnostics: QuitDiagnostics; reportInterruptedQuit(): void } = {} as typeof exports
-  const source = readFileSync(new URL('../../src/main/lib/observability/quit-sentry.ts', import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  runInNewContext(code, { exports, require: (name: string) => {
-    if (name === './sentry-runtime') return { withSentryMain: (callback: (sdk: typeof Sentry) => unknown) => callback(Sentry) }
-    if (name === './quit-local-log') return { createQuitLocalLog }
-    if (name === '../../windows/close-diagnostic-events') return { setCloseDiagnosticSink }
-    if (name === './quit-stack-sample') return { sampleQuitRenderers }
-    if (name === './quit-diagnostics') return { QuitDiagnostics }
-    if (name === './quit-diagnostic-checkpoint') return { consumeQuitDiagnostic }
-    if (name === 'electron') return { app: { getPath: () => dir }, BrowserWindow: { getAllWindows: () => [] }, webContents: { getAllWebContents: () => [] } }
-    return require(name)
-  } })
-  const diagnostics = exports.quitDiagnostics
+  const { quitDiagnostics: diagnostics, reportInterruptedQuit } = await import('../../src/main/lib/observability/quit-sentry.ts')
+  const trace = () => readFileSync(join(dir, 'diagnostics', 'quit.jsonl'), 'utf8').trim().split('\n')
+    .map(line => JSON.parse(line) as Record<string, unknown>)
   diagnostics.begin('last-browser-surface')
   diagnostics.setPhase('voting')
   diagnostics.windowEvent('window-close:native-cancelled', { windowId: 7, url: 'PRIVATE', title: 'PRIVATE' })
@@ -209,20 +194,24 @@ test('production adapter flushes structured Sentry logs and replays only interru
   await diagnostics.step('browser-harness', async () => true)
   diagnostics.finish('forced-exit')
   await diagnostics.flush()
-  assert.match(JSON.stringify(envelopes), /radius.quit.forced-exit/)
-  assert.equal(JSON.parse(readFileSync(join(dir, 'quit-diagnostic.json'), 'utf8')).quitPhase, 'cleaning')
-  exports.reportInterruptedQuit()
+  const checkpoint = JSON.parse(readFileSync(join(dir, 'quit-diagnostic.json'), 'utf8'))
+  assert.equal(checkpoint.quitPhase, 'cleaning')
+  assert.deepEqual(Object.keys(checkpoint).sort(), ['createdAt', 'quitAttempt', 'quitPhase', 'quitRunId'])
+  reportInterruptedQuit()
   assert.equal(existsSync(join(dir, 'quit-diagnostic.json')), false)
   diagnostics.finish('exited')
   await diagnostics.flush()
-  const serialized = JSON.stringify(envelopes)
-  for (const value of ['radius.quit.window', 'radius.quit.step.finished', 'radius.quit.interrupted', 'previousQuitRunId', 'previousQuitPhase']) {
-    assert(serialized.includes(value), `Missing ${value} from delivered Sentry envelopes`)
+  const events = trace()
+  const names = events.map(event => event.event)
+  for (const name of ['radius.quit.window', 'radius.quit.step.finished', 'radius.quit.forced-exit', 'radius.quit.interrupted']) {
+    assert.ok(names.includes(name), `Missing ${name} from the local quit trace`)
   }
-  assert.doesNotMatch(serialized, /PRIVATE/)
-  const local = readFileSync(join(dir, 'diagnostics', 'quit.jsonl'), 'utf8')
-  assert.match(local, /radius.quit.forced-exit/)
-  assert.doesNotMatch(local, /PRIVATE/)
+  const interrupted = events.find(event => event.event === 'radius.quit.interrupted')
+  assert.equal(interrupted?.previousQuitRunId, checkpoint.quitRunId)
+  assert.equal(interrupted?.previousQuitPhase, 'cleaning')
+  assert.equal(JSON.stringify(events).includes('PRIVATE'), false)
+  reportInterruptedQuit()
+  assert.equal(trace().filter(event => event.event === 'radius.quit.interrupted').length, 1)
 })
 
 

@@ -87,6 +87,7 @@ test(chatHandoffOnly ? 'built Radius preserves input ownership across held chat 
 }, async t => {
   const root = process.env.RADIUS_HEADLESS_APP_ROOT
     ? resolve(process.env.RADIUS_HEADLESS_APP_ROOT) : resolve(import.meta.dirname, '../..')
+  const nativeShellAddon = join(root, 'native', 'macos-native-browser-shell', 'build', 'Release', 'native_browser_shell_bridge.node')
   const require = createRequire(import.meta.url)
   const { build } = createRequire(require.resolve('vite/package.json'))('esbuild')
   const dir = await mkdtemp(join(tmpdir(), 'radius-headless-product-'))
@@ -743,7 +744,7 @@ target = "new-tab"
       const e=process.mainModule.require('electron'),w=globalThis.__headlessRestart??globalThis.__headlessProduct.w;
       const p=e.BrowserWindow.getAllWindows().find(window=>window.isVisible());
       const probe=process.mainModule.require(${JSON.stringify(join(dir, 'input.node'))});
-      const addon=process.mainModule.require(${JSON.stringify(join(root, 'native/macos-native-browser-shell/build/Release/native_browser_shell_bridge.node'))});
+      const addon=process.mainModule.require(${JSON.stringify(nativeShellAddon)});
       const wait=async(check)=>{for(let i=0;i<250;i++){const value=await check();if(value)return value;await new Promise(r=>setTimeout(r,20));}throw Error('Native resize timeout');};
       const progress=globalThis.__headlessResizeProgress={label:${JSON.stringify(label)},phase:'create'};
       const original=w.getBrowserTabModelSnapshot(),anchor=original.activeTabId;
@@ -875,7 +876,7 @@ target = "new-tab"
       return
     }
     if (composerSpaceOnly) {
-      await inspector.evaluate(`globalThis.__headlessProduct.nativeShell = process.mainModule.require(${JSON.stringify(join(root, 'native/macos-native-browser-shell/build/Release/native_browser_shell_bridge.node'))}); true`)
+      await inspector.evaluate(`globalThis.__headlessProduct.nativeShell = process.mainModule.require(${JSON.stringify(nativeShellAddon)}); true`)
       report.composerSpace = await inspector.evaluate(`(${exerciseHeadlessComposerSpace.toString()})(${JSON.stringify({ origin })})`, 30000)
       assert.deepEqual(report.composerSpace.failures, [])
       report.passed = true
@@ -896,7 +897,7 @@ target = "new-tab"
         await until(() => inspector.evaluate('globalThis.__headlessProduct.w.webContents.executeJavaScript(\'Boolean(window.__browserShellBenchmark)\')'), 'resilience UI adapter')
         report.hostReleasedForResilience = true
       }
-      await inspector.evaluate(`globalThis.__headlessProduct.nativeShell = process.mainModule.require(${JSON.stringify(join(root, 'native/macos-native-browser-shell/build/Release/native_browser_shell_bridge.node'))}); true`)
+      await inspector.evaluate(`globalThis.__headlessProduct.nativeShell = process.mainModule.require(${JSON.stringify(nativeShellAddon)}); true`)
       await inspector.evaluate(`globalThis.__headlessQuitTrace = (${observeHeadlessQuit.toString()})(${JSON.stringify({ path: join(dir, 'quit-document-trace.json') })}); true`)
       report.resilience = await inspector.evaluate(`(${exerciseHeadlessResilience.toString()})(${JSON.stringify({ origin,
         nativeTransferOnly: desktopOnly || process.env.RADIUS_RESILIENCE_NATIVE_TRANSFER === '1',
@@ -2050,7 +2051,7 @@ target = "new-tab"
     assert((await inspector.scriptURLs()).some(url => /\/browser-harness-rpc-server-[^/]+\.js$/.test(url)),
       'First RPC demand must load the actual server and browser operations')
     const capture = await until(() => inspector.evaluate('globalThis.__headlessProduct.w.captureBrowserTabSession()'), 'settled native capture')
-    const adapter = await build({ entryPoints: [join(root, 'src/main/features/tabs/native-session-snapshot.ts')],
+    const adapter = await build({ entryPoints: [join(root, 'src', 'main', 'features', 'tabs', 'native-session-snapshot.ts')],
       bundle: true, write: false, platform: 'node', format: 'esm', target: 'es2022', tsconfig: join(root, 'tsconfig.node.json') })
     const { nativeSessionSnapshot } = await import('data:text/javascript;base64,' + Buffer.from(adapter.outputFiles[0].text).toString('base64'))
     const historyLabels = history => ({ ...history, entries: history.entries.map(({ url, title }) => ({ url, ...(title ? { title } : {}) })) })
@@ -3002,7 +3003,7 @@ target = "new-tab"
       const destination=value?.destination;
       return {popupStages:value?.popupStages,popupPending:value?.popupPending,model:window.getBrowserTabModelSnapshot(),
         performanceTrace:process.env.RADIUS_NATIVE_PERFORMANCE_TRACE==='1'
-          ?process.mainModule.require(${JSON.stringify(join(root, 'native/macos-native-browser-shell/build/Release/native_browser_shell_bridge.node'))})
+          ?process.mainModule.require(${JSON.stringify(nativeShellAddon)})
             .getNativeBrowserShellPerformanceTraceForTest('browser-window:'+window.id):null,
         warm:globalThis.__headlessWarm?{created:globalThis.__headlessWarm.created.map(surface=>({id:surface.webContentsHandleId,
           url:surface.url,destroyed:surface.webContents.isDestroyed()})),acks:[...globalThis.__headlessWarm.acks],

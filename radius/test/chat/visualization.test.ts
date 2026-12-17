@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, rmSync, symlinkSync, readFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import * as visualizationModule from '../../../packages/chat-core/src/visualization.ts'
-const { splitVisualizationMarkdown, normalizeVisualizationWidgetState, visualizationExternalUrl, VISUALIZATION_START, VISUALIZATION_END, VISUALIZATION_CSP } = (Reflect.get(visualizationModule, 'default') ?? visualizationModule) as typeof visualizationModule
+import { splitVisualizationMarkdown, normalizeVisualizationWidgetState, visualizationExternalUrl, VISUALIZATION_START, VISUALIZATION_END, VISUALIZATION_CSP } from '../../../packages/chat-core/src/visualization.ts'
 import { ChatVisualizationStore, readVisualizationFragment } from '../../src/main/lib/chat/chat-visualization-store.ts'
 import { openAgentChatDatabase } from '../../src/main/lib/chat/chat-sqlite.ts'
 import { SqliteChatTurnJournal } from '../../src/main/lib/chat/chat-turn-journal.ts'
-import * as documentModule from '../../../packages/chat-ui/src/visualization/visualization-document.ts'
-import * as themeModule from '../../../packages/chat-ui/src/visualization/visualization-theme.ts'
-const { visualizationBackground } = (Reflect.get(themeModule, 'default') ?? themeModule) as typeof themeModule
-const { buildVisualizationDocument } = (Reflect.get(documentModule, 'default') ?? documentModule) as typeof documentModule
+import { buildVisualizationDocument } from '../../../packages/chat-ui/src/visualization/visualization-document.ts'
+import { visualizationBackground } from '../../../packages/chat-ui/src/visualization/visualization-theme.ts'
 
 const marker = (path: string) => `${VISUALIZATION_START}${JSON.stringify({ path, mode: 'wide' })}${VISUALIZATION_END}`
 
@@ -49,25 +46,10 @@ test('host canvas color is transported as escaped data and remains an artifact-o
   assert.ok(doc.includes('"background":"rgb(0, 0, 0)"'))
   const escaped = buildVisualizationDocument(snapshot, assets, 'dark', 80, '</script><script>bad()</script>')
   assert.ok(!escaped.includes('</script><script>bad()'))
-  const bridge = readFileSync(new URL('../../../packages/chat-ui/src/visualization/assets/frame-bridge.js.txt', import.meta.url), 'utf8')
-  assert.ok(bridge.includes("CSS.supports('color', background)"))
-  assert.ok(bridge.includes("setProperty('--radius-host-background', background)"))
-  assert.ok(!bridge.includes("setProperty('--background',"))
 })
 
-test('plain visualization buttons receive overridable theme-aware accessible defaults', () => {
-  const css = readFileSync(new URL('../../../packages/chat-ui/src/visualization/assets/visualize.css', import.meta.url), 'utf8')
-  const start = css.indexOf('@layer radius-visualization-defaults {')
-  assert.ok(start >= 0)
-  const defaults = css.slice(start, css.indexOf('\n* {', start))
-  for (const token of ['--border', '--radius-md', '--secondary', '--secondary-foreground', '--font-sans', '--ring', '--radius-interaction-duration']) {
-    assert.ok(defaults.includes(`var(${token})`), token)
-  }
-  assert.ok(defaults.includes('button:not(:disabled):hover'))
-  assert.ok(defaults.includes('button:focus-visible'))
-  assert.ok(defaults.includes('button:disabled'))
-  assert.ok(!defaults.includes('!important'))
-  const assets = { css, kit: '<main><!--__INLINE_VISUALIZATION_FRAGMENT__--></main>', bridge: '', calendar: '', lucide: '', floatingCore: '', floatingDom: '' }
+test('the visualization document carries its theme, the interaction duration and reduced-motion overrides', () => {
+  const assets = { css: '', kit: '<main><!--__INLINE_VISUALIZATION_FRAGMENT__--></main>', bridge: '', calendar: '', lucide: '', floatingCore: '', floatingDom: '' }
   for (const theme of ['light', 'dark'] as const) {
     const document = buildVisualizationDocument({ artifactId: 'button', html: '<button>Add</button>', widgetState: null, designState: {} }, assets, theme)
     assert.ok(document.includes(`data-theme="${theme}"`))

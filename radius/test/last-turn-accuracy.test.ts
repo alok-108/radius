@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import type { AgentEventItem, CanonicalRadiusAgentEvent } from '@inspector/chat-core'
-import * as chatScrollableTranscriptModule from '../../packages/chat-ui/src/shells/ChatScrollableTranscript.jsx'
+import { collectChatFileChanges } from '../../packages/chat-ui/src/shells/ChatScrollableTranscript.jsx'
 import { openChatTurnJournal } from '../src/main/lib/chat/chat-turn-journal.ts'
 import { openAgentChatDatabase } from '../src/main/lib/chat/chat-sqlite.ts'
 import {
@@ -19,15 +19,6 @@ import {
   readTurnDiffFiles,
   type TurnDiffDataSource,
 } from '../src/main/lib/project-git/turn-diff.ts'
-
-type ChatScrollableTranscriptModule = typeof import('../../packages/chat-ui/src/shells/ChatScrollableTranscript.tsx')
-
-const chatScrollableTranscriptExports = Reflect.get(chatScrollableTranscriptModule, 'default')
-const { collectChatFileChanges } = (
-  chatScrollableTranscriptExports && typeof chatScrollableTranscriptExports === 'object'
-    ? chatScrollableTranscriptExports
-    : chatScrollableTranscriptModule
-) as ChatScrollableTranscriptModule
 
 type AccuracyStatus = 'added' | 'modified' | 'deleted'
 

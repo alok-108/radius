@@ -1,132 +1,105 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
-import { isChatPageUrl, parseChatPageUrl } from '../../src/shared/chat/chat-url.ts'
+import test, { type TestContext } from 'node:test'
+import type { BrowserShellChatConversationIndexEntry } from '../../src/shared/chat/history-contracts.ts'
+import { conversationLookups, historyLoads, holdMainReads, installBridge, settle } from './chat-command-bridge-harness.ts'
 
-// Exercise the production ready handler with controlled IPC completion. The
-// Electron-dependent module cannot be imported into a Node unit-test process.
-const source = readFileSync(new URL('../../src/renderer/features/tabs/hooks/chat-command-bridge.ts', import.meta.url), 'utf8')
-const ast = ts.createSourceFile('bridge.ts', source, ts.ScriptTarget.Latest, true)
-function declaration(name: string): string {
-  let found: ts.Node | undefined
-  const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name) found = node
-    if (ts.isFunctionDeclaration(node) && node.name?.text === name) found = node
-    ts.forEachChild(node, visit)
-  }
-  visit(ast)
-  assert.ok(found, `Missing production declaration ${name}`)
-  return ts.isVariableDeclaration(found) ? `const ${found.getText(ast)};` : found.getText(ast)
-}
-const executable = ts.transpileModule([
-  declaration('resolveReadyChatIdForActiveTab'), declaration('getRequest'), declaration('handleReady'),
-  'globalThis.ready = () => handleReady(null, true, "page");',
-].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+// A chat tab reopened on a saved conversation the host does not know yet: the
+// bridge asks main's durable index for it before it publishes anything.
 
-function fixture() {
-  let selected: { conversation: { id: string; label: string; lastMessageAt?: number } } | null = null
-  let complete: (found: boolean) => void = () => {}
-  let rejectLookup: (error: Error) => void = () => {}
-  let lookups = 0
-  let bindings = 0
-  const snapshots: boolean[] = []
-  const warnings: unknown[] = []
-  const noop = () => {}
-  const tab = { tabId: 7, url: 'radius://chat/?id=saved-chat' }
-  const deps = { currentProfileId: 'default', getBrowserTabExtras: () => ({ activeConversationId: 'saved-chat' }) }
-  const sandbox = {
-    historyBindingGeneration: 0, disposed: false, pageReadyForDocument: false,
-    pendingConversationLookups: new Map<string, Promise<void>>(), completedConversationLookups: new Set<string>(),
-    deliveredSnapshot: {}, wc: { id: 77 },
-    getTab: () => tab, getDeps: () => deps, getSurfaceBinding: () => undefined,
-    parseChatPageUrl, isChatPageUrl, getBrowserTabChromeTitle: () => 'Saved chat',
-    clearHostReadySnapshotFallback: noop, dispatchNewtabReady: noop,
-    postAppearanceStateToInternalPage: noop, logChatSendDebug: noop,
-    warnChatSendDebug: (...args: unknown[]) => warnings.push(args),
-    selectConversationForSurface: () => selected,
-    resolveSelectedChatContext: () => ({}), getPendingSeedForBrowserTab: noop,
-    bindLiveSession: () => { bindings++ },
-    sendChatSnapshot: (_id: string, exists: boolean) => snapshots.push(exists),
-    rendererChatConversationService: {
-      shouldRestoreRuntime: () => true,
-      recoverConversationForTab: (_request: unknown, isCurrent: () => boolean) => {
-        lookups++
-        return new Promise(resolve => {
-          rejectLookup = error => resolve(Promise.reject(error))
-          complete = found => {
-            if (found && isCurrent()) selected = { conversation: { id: 'saved-chat', label: 'Saved chat' } }
-            resolve(selected)
-          }
-        })
-      },
-    },
-    ready: noop,
+let nextChat = 0
+
+function savedChatTab(t: TestContext, options: { known?: boolean } = {}) {
+  const chatId = `saved-chat-${nextChat += 1}`
+  holdMainReads({ conversationLookups: true })
+  const bridge = installBridge({
+    url: `radius://chat/?id=${chatId}`,
+    conversations: options.known ? [{ id: chatId, label: 'Saved chat' }] : [],
+  })
+  let disposed = false
+  const dispose = () => {
+    if (!disposed) bridge.dispose()
+    disposed = true
   }
-  vm.createContext(sandbox)
-  vm.runInContext(executable, sandbox)
-  return { sandbox, tab, deps, snapshots, warnings,
-    lookups: () => lookups, bindings: () => bindings,
-    selectLegacyChat: () => { selected = { conversation: { id: 'saved-chat', label: 'Saved chat', lastMessageAt: 100 } } },
-    finish: async (found: boolean) => {
-      complete(found)
-      await Promise.all(sandbox.pendingConversationLookups.values())
+  t.after(() => {
+    holdMainReads({ conversationLookups: false })
+    dispose()
+  })
+  const lookups = () => conversationLookups.filter(lookup => lookup.conversationId === chatId)
+  const found: BrowserShellChatConversationIndexEntry = {
+    conversationId: chatId, sessionId: chatId, scopeId: 'no-project:profile:saved', persistenceRootPath: '/saved-chats',
+    label: 'Saved chat', createdAt: 1, updatedAt: 1, lastUsedAt: 1, workspaceKind: 'scratch', profileId: 'profile',
+  }
+  return {
+    bridge, chatId, dispose, lookups,
+    ready: () => bridge.command({ type: 'ready', chatId: null }),
+    /** Whether each published snapshot said the chat exists. */
+    published: () => bridge.snapshots().map(snapshot => snapshot.route.exists),
+    /** Transcript reads: the bridge reads the saved transcript when it binds the conversation. */
+    bindings: () => historyLoads.filter(load => load.sessionId === chatId).length,
+    finish: async (isFound: boolean) => {
+      lookups().at(-1)!.resolve(isFound ? found : null)
+      await settle()
     },
     fail: async () => {
-      rejectLookup(new Error('temporary IPC failure'))
-      await Promise.all(sandbox.pendingConversationLookups.values())
+      lookups().at(-1)!.reject(new Error('temporary IPC failure'))
+      await settle()
     },
   }
 }
 
-test('ready retries share a durable lookup and publish the recovered conversation without a missing-chat flash', async () => {
-  const f = fixture()
-  f.sandbox.ready()
-  f.sandbox.ready()
-  assert.equal(f.lookups(), 1)
-  assert.deepEqual(f.snapshots, [], 'do not publish exists:false while durable identity is pending')
+test('ready retries share a durable lookup and publish the recovered conversation without a missing-chat flash', async (t) => {
+  const f = savedChatTab(t)
+  f.ready()
+  f.ready()
+  assert.equal(f.lookups().length, 1)
+  assert.deepEqual(f.published(), [], 'do not publish exists:false while durable identity is pending')
   await f.finish(true)
-  assert.deepEqual(f.snapshots, [true])
+  assert.deepEqual(f.published(), [true])
+  assert.equal(f.bridge.snapshots()[0].route.label, 'Saved chat')
   assert.equal(f.bindings(), 1)
 })
 
-test('a definitive durable miss publishes missing once and an IPC failure remains retryable', async () => {
-  const f = fixture()
-  f.sandbox.ready()
+test('a definitive durable miss publishes missing once and an IPC failure remains retryable', async (t) => {
+  const f = savedChatTab(t)
+  f.ready()
   await f.fail()
-  assert.equal(f.warnings.length, 1)
-  assert.deepEqual(f.snapshots, [])
-  f.sandbox.ready()
-  assert.equal(f.lookups(), 2)
+  assert.deepEqual(f.published(), [])
+  f.ready()
+  assert.equal(f.lookups().length, 2)
   await f.finish(false)
-  assert.deepEqual(f.snapshots, [false])
-  f.sandbox.ready()
-  assert.equal(f.lookups(), 2, 'a confirmed miss is cached for this document')
+  assert.deepEqual(f.published(), [false])
+  f.ready()
+  await settle()
+  assert.equal(f.lookups().length, 2, 'a confirmed miss is cached for this document')
 })
 
-test('late durable lookups cannot publish or bind after navigation, reload, profile change or disposal', async () => {
-  for (const change of ['route', 'chat', 'reload', 'profile', 'dispose'] as const) {
-    const f = fixture()
-    f.sandbox.ready()
-    if (change === 'route') f.tab.url = 'https://example.com'
-    if (change === 'chat') f.tab.url = 'radius://chat/?id=another-chat'
-    if (change === 'reload') f.sandbox.historyBindingGeneration++
-    if (change === 'profile') f.deps.currentProfileId = 'other-profile'
-    if (change === 'dispose') f.sandbox.disposed = true
+const changes = {
+  route: 'the tab navigated away', chat: 'the tab opened another chat', reload: 'the page reloaded',
+  profile: 'the profile changed', dispose: 'the bridge was removed',
+}
+for (const [change, description] of Object.entries(changes)) {
+  test(`a late durable lookup cannot publish or bind after ${description}`, async (t) => {
+    const f = savedChatTab(t)
+    if (change === 'reload') f.bridge.documentReady()
+    f.ready()
+    assert.equal(f.lookups().length, 1)
+    if (change === 'route') f.bridge.setTab({ url: 'https://example.com' })
+    if (change === 'chat') f.bridge.setTab({ url: 'radius://chat/?id=another-chat' })
+    if (change === 'reload') f.bridge.documentChanged()
+    if (change === 'profile') f.bridge.replaceDeps({ currentProfileId: 'other-profile' })
+    if (change === 'dispose') f.dispose()
     await f.finish(true)
-    assert.deepEqual(f.snapshots, [], change)
-    assert.equal(f.bindings(), 0, change)
-  }
-})
+    assert.deepEqual(f.published(), [])
+    assert.equal(f.bindings(), 0)
+  })
+}
 
-test('a saved chat with missing runtime tries recovery and still opens when the lookup fails', async () => {
-  const f = fixture()
-  f.selectLegacyChat()
-  f.sandbox.ready()
-  assert.equal(f.lookups(), 1)
-  assert.deepEqual(f.snapshots, [])
+test('a saved chat with missing runtime tries recovery and still opens when the lookup fails', async (t) => {
+  const f = savedChatTab(t, { known: true })
+  f.ready()
+  assert.equal(f.lookups().length, 1)
+  assert.deepEqual(f.published(), [])
   await f.fail()
-  assert.deepEqual(f.snapshots, [true])
+  assert.deepEqual(f.published(), [true])
   assert.equal(f.bindings(), 1)
 })

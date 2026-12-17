@@ -5,9 +5,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { spawnWorktreeProcess, terminateSetupProcessTree } from '../../src/main/features/worktrees/worktree-setup-process-tree.ts'
 import { terminateWindowsWorktreeProcess, windowsWorktreeCommandLine } from '../../src/main/features/worktrees/windows-worktree-process.ts'
+
+const ownerScript = fileURLToPath(new URL('./fixtures/windows-job-owner.mjs', import.meta.url))
 
 test('an exited Windows shell without job ownership is not proof of cleanup', async () => {
   const child = new ChildProcess()
@@ -120,8 +123,7 @@ test('Windows jobs stop when their owning app process crashes', { skip: process.
   const directory = mkdtempSync(path.join(tmpdir(), 'radius windows owner crash '))
   const treeFile = path.join(directory, 'tree.json')
   const supervisorFile = path.join(directory, 'supervisor.pid')
-  const ownerScript = path.join(directory, 'owner.mjs')
-  const helperUrl = new URL('../../src/main/features/worktrees/worktree-setup-process-tree.ts', import.meta.url).href
+  const ownerConfig = path.join(directory, 'owner.json')
   const rootCode = [
     "const { spawn } = require('node:child_process');",
     "const { writeFileSync } = require('node:fs');",
@@ -129,15 +131,9 @@ test('Windows jobs stop when their owning app process crashes', { skip: process.
     `writeFileSync(${JSON.stringify(treeFile)}, JSON.stringify([process.pid, child.pid]));`,
     'setInterval(() => {}, 1000);',
   ].join('\n')
-  writeFileSync(ownerScript, [
-    `import { spawnWorktreeProcess } from ${JSON.stringify(helperUrl)};`,
-    "import { writeFileSync } from 'node:fs';",
-    // Not the fixture directory: Windows cannot remove a process's working directory.
-    `const child = spawnWorktreeProcess(process.execPath, ['-e', ${JSON.stringify(rootCode)}], { cwd: ${JSON.stringify(tmpdir())}, env: process.env });`,
-    `writeFileSync(${JSON.stringify(supervisorFile)}, String(child.pid));`,
-    'child.stdout.resume(); child.stderr.pipe(process.stderr);',
-  ].join('\n'))
-  const owner = spawn(process.execPath, [...process.execArgv, ownerScript], { stdio: ['ignore', 'ignore', 'pipe'] })
+  // Not the fixture directory: Windows cannot remove a process's working directory.
+  writeFileSync(ownerConfig, JSON.stringify({ rootCode, cwd: tmpdir(), supervisorFile }))
+  const owner = spawn(process.execPath, [...process.execArgv, ownerScript, ownerConfig], { stdio: ['ignore', 'ignore', 'pipe'] })
   let stderr = ''
   owner.stderr?.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk })
   const closed = once(owner, 'close')

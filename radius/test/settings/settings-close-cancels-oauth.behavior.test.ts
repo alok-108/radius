@@ -1,189 +1,169 @@
 import assert from 'node:assert/strict'
-import { basename } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 
-import { loadSourceDeclarations } from '../helpers/source-declarations'
+import type { NativeSettingsAction } from '../../src/shared/settings/contracts'
+import { deferred, settingsRouterHarness, tick } from './fixtures/settings-router-harness.ts'
 
-// Runs the real settings-router close path (presenter onClose, closeSettingsWindow,
-// bridge loss, shutdown) and its OAuth/watcher bookkeeping. Electron, the
-// native bridge, the agent-auth service and other-Mac sign-ins are fakes.
+// Starts sign-ins in the real settings router the way the native window does,
+// then closes Settings every way it can close (the window, closeSettingsWindow,
+// bridge loss, shutdown). The agent-auth service, WorkOS, harness actions and
+// other-Mac sign-ins are fakes that never finish on their own.
 
-type Flow = { controller: AbortController; harnessId: string; setupLaneId?: string; version: number }
+type HarnessSignIn = { provider: string; setupLaneId?: string; signal: AbortSignal; finish: (result?: unknown) => void }
 
-function harness(options: { platform?: string; bridgeAvailable?: boolean; releasedProviders?: string[] } = {}) {
-  const effects: string[] = []
+async function harness(t: TestContext, options: { releasedProviders?: string[] } = {}) {
   const laneStates: string[] = []
   const providerStates: string[] = []
   const cancelOwners: string[] = []
-  const presenters: Array<{ deps: Record<string, () => void>; closed: number }> = []
-  const timers = new Map<number, () => void>()
-  let nextTimer = 0
-  const watchers: Array<{ paths: string[]; options: Record<string, unknown>; handlers: Map<string, (path: string) => void>; closed: boolean }> = []
-
-  class FakePresenter {
-    closed = 0
-    constructor(public deps: Record<string, () => void>) { presenters.push(this) }
-    close() { this.closed += 1; effects.push('presenter.close') }
-  }
-
-  const router = loadSourceDeclarations('src/main/features/settings/settings-router.ts', [
-    'macPresenter', 'latestMacOptions', 'macRefreshTimer', 'macRefreshPreserveFocus', 'macRefreshHarnessAuthMode',
-    'piConfigRefreshTimer', 'piConfigWatcher',
-    'PI_CONFIG_REFRESH_DEBOUNCE_MS', 'SETTINGS_AGENT_AUTH_OWNER', 'settingsWorkOSAuthController',
-    'settingsAgentAuthFlowVersions', 'settingsHarnessOAuthFlowVersions', 'settingsHarnessOAuthFlows',
-    'nextSettingsAgentAuthFlowVersion', 'isCurrentSettingsAgentAuthFlow', 'harnessOAuthFlowKey',
-    'nextHarnessOAuthFlowVersion', 'isCurrentHarnessOAuthFlow', 'cancelHarnessOAuthFlowsForHarness',
-    'cancelSettingsOAuthSignInFlows', 'getMacPresenter', 'isPiConfigFile', 'schedulePiConfigRefresh',
-    'startPiConfigRefreshWatcher', 'stopPiConfigRefreshWatcher', 'closeSettingsWindow', 'shutdownSettingsRouter',
-  ], {
-    process: { platform: options.platform ?? 'darwin', env: {} },
-    basename,
-    setTimeout: (fn: () => void) => { timers.set(++nextTimer, fn); return nextTimer },
-    clearTimeout: (id: number) => { timers.delete(id) },
-    MacNativeSettingsPresenter: FakePresenter,
-    createMacNativeSettingsBridge: () => ({ isAvailable: () => options.bridgeAvailable ?? true }),
-    onBrowserShellUpdateStateChanged: () => () => effects.push('updates.unsubscribe'),
-    leaveSavedDataLibrary: () => effects.push('saved-data.leave'),
-    notifyNoElectronSettingsWindow: () => effects.push('notify-no-window'),
-    handleMacNativeAction: async () => {},
-    handleMacNativeActionFailure: async () => {},
-    importEntryReply: () => undefined,
-    setNativeHarnessSetupLaneConnectState: (harness: string, lane: string, state: string) => laneStates.push(`${harness}/${lane}:${state}`),
-    setNativeChatAgentConnectState: (provider: string, state: string) => providerStates.push(`${provider}:${state}`),
+  const harnessSignIns: HarnessSignIn[] = []
+  const workos: AbortSignal[] = []
+  const agentSignIns: Array<{ provider: string; finish: (result: unknown) => void }> = []
+  const preferences = { agentHarnessActiveSetupLanes: {} }
+  const h = settingsRouterHarness(t, {
+    setNativeHarnessSetupLaneConnectState: (harnessId: string, lane: string, state: string) => { laneStates.push(`${harnessId}/${lane}:${state}`) },
+    setNativeChatAgentConnectState: (provider: string, state: string) => { providerStates.push(`${provider}:${state}`) },
     cancelAgentAuthForOwner: (owner: string) => { cancelOwners.push(owner); return options.releasedProviders ?? [] },
-    claudeOtherMacsSignIn: () => ({ cancel: () => effects.push('claude-other-macs.cancel') }),
-    codexOtherMacsSignIn: () => ({ cancel: () => effects.push('codex-other-macs.cancel') }),
-    getPiAuthPath: () => '/home/.pi/agent/auth.json',
-    getPiModelsPath: () => '/home/.pi/agent/models.json',
-    chokidar: {
-      watch: (paths: string[], watchOptions: Record<string, unknown>) => {
-        const watcher = {
-          paths, options: watchOptions, handlers: new Map<string, (path: string) => void>(), closed: false,
-          on(event: string, handler: (path: string) => void) { watcher.handlers.set(event, handler); return watcher },
-          async close() { watcher.closed = true },
-        }
-        watchers.push(watcher)
-        return watcher
-      },
+    signInToWorkOSAuth: (_request: unknown, { signal }: { signal: AbortSignal }) => { workos.push(signal); return new Promise(() => {}) },
+    connectAgentAuth: (provider: string) => new Promise(finish => { agentSignIns.push({ provider, finish }) }),
+    getProfileRegistry: () => ({ getDefaultProfileId: () => 'default' }),
+    executeRuntimeManagedAgentSettingsAction: (provider: string, request: { setupLaneId?: string; signal: AbortSignal }) => {
+      const pending = deferred()
+      harnessSignIns.push({ provider, setupLaneId: request.setupLaneId, signal: request.signal, finish: pending.resolve })
+      return pending.promise
     },
-    scheduleMacPresenterRefresh: () => effects.push('refresh'),
-    broadcastSettingsPreferences: () => effects.push('broadcast-preferences'),
+    cacheHarnessModelCatalog: () => {},
+    emitAgentAuthChanged: () => {},
+    getNativeSettingsPreferences: () => preferences,
+    updateNativeSettingsPreferences: (updates: Partial<typeof preferences>) => { Object.assign(preferences, updates) },
+    scheduleHarnessModelCatalogRefresh: () => {},
   })
-
-  const addHarnessFlow = (harnessId: string, setupLaneId?: string): Flow => {
-    const key = router.harnessOAuthFlowKey(harnessId, setupLaneId)
-    const flow = { controller: new AbortController(), harnessId, setupLaneId, version: router.nextHarnessOAuthFlowVersion(key) }
-    router.settingsHarnessOAuthFlows.set(key, flow)
-    return flow
+  await h.open()
+  const signInToHarness = async (harnessId: string, setupLaneId?: string) => {
+    await h.act({
+      type: 'execute-harness-settings-action', provider: harnessId, harnessId, setupLaneId, actionId: `${harnessId}.login`,
+    } as NativeSettingsAction)
+    return harnessSignIns.at(-1)!
   }
-  const runTimers = () => { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()) }
-  return { router, effects, laneStates, providerStates, cancelOwners, presenters, timers, watchers, addHarnessFlow, runTimers }
+  return { ...h, laneStates, providerStates, cancelOwners, workos, agentSignIns, signInToHarness }
 }
 
-test('closing the native Settings window cancels every settings-owned sign-in flow', () => {
-  const h = harness({ releasedProviders: ['openai-codex', 'anthropic'] })
-  const presenter = h.router.getMacPresenter()
-  const workos = new AbortController()
-  h.router.settingsWorkOSAuthController = workos
-  const codexCli = h.addHarnessFlow('codex', 'codex-cli')
-  const claude = h.addHarnessFlow('claude-code')
-  const codexVersion = h.router.nextSettingsAgentAuthFlowVersion('openai-codex')
-  h.router.macRefreshTimer = setTimeout(() => {}, 0)
-  h.router.macRefreshPreserveFocus = true
+test('closing the native Settings window cancels every settings-owned sign-in flow', async t => {
+  const h = await harness(t, { releasedProviders: ['openai-codex', 'anthropic'] })
+  await h.act({ type: 'connect-workos-auth' } as NativeSettingsAction)
+  const codexCli = await h.signInToHarness('codex', 'codex-cli')
+  const claude = await h.signInToHarness('claude-code')
+  await h.act({ type: 'connect-agent', agent: 'openai-codex' } as NativeSettingsAction)
+  h.laneStates.length = 0; h.providerStates.length = 0
+  const windowsBefore = h.shows.length
 
-  // The native window reports it closed.
-  h.presenters[0].deps.onClose()
+  // The native window reports it closed, with a repaint still pending.
+  h.nativeClose()
 
-  assert.equal(workos.signal.aborted, true, 'WorkOS sign-in is aborted')
-  assert.equal(h.router.settingsWorkOSAuthController, null)
-  assert.equal(codexCli.controller.signal.aborted, true)
-  assert.equal(claude.controller.signal.aborted, true)
-  assert.equal(h.router.settingsHarnessOAuthFlows.size, 0)
-  // A late completion of a cancelled flow is no longer current, so it cannot repaint Settings.
-  assert.equal(h.router.isCurrentHarnessOAuthFlow(h.router.harnessOAuthFlowKey('codex', 'codex-cli'), codexCli.version), false)
-  assert.equal(h.router.isCurrentSettingsAgentAuthFlow('openai-codex', codexVersion), false)
+  assert.equal(h.workos[0].aborted, true, 'WorkOS sign-in is aborted')
+  assert.equal(codexCli.signal.aborted, true)
+  assert.equal(claude.signal.aborted, true)
   assert.deepEqual(h.laneStates, ['codex/codex-cli:idle'], 'only flows with a setup lane reset a lane button')
   assert.deepEqual(h.cancelOwners, ['settings'], 'only the Settings-owned subscribers of shared provider OAuth are released')
   assert.deepEqual(h.providerStates, ['openai-codex:idle', 'anthropic:idle'])
   assert.ok(h.effects.includes('claude-other-macs.cancel'))
   assert.ok(h.effects.includes('codex-other-macs.cancel'))
-  assert.equal(h.router.macRefreshTimer, null, 'a pending repaint is dropped')
-  assert.equal(h.router.macRefreshPreserveFocus, false)
-  assert.equal(h.router.macPresenter, null, 'the next open builds a fresh presenter')
-  assert.notEqual(h.router.getMacPresenter(), presenter)
+
+  // A late completion of a cancelled flow is no longer current, so it cannot repaint Settings.
+  h.laneStates.length = 0; h.providerStates.length = 0; h.builds.length = 0
+  codexCli.finish({ modelCatalog: {} })
+  h.agentSignIns[0].finish({ ok: true })
+  await h.fire()
+  assert.deepEqual(h.laneStates, [])
+  assert.deepEqual(h.providerStates, [])
+  assert.deepEqual(h.builds, [], 'a pending repaint is dropped')
+
+  await h.open()
+  assert.equal(h.shows.length, windowsBefore + 1, 'the next open builds a fresh window')
 })
 
-test('closeSettingsWindow cancels sign-ins before closing the window, and is a no-op off macOS', () => {
-  const h = harness()
-  h.router.getMacPresenter()
-  const flow = h.addHarnessFlow('codex', 'codex-cli')
+test('closeSettingsWindow cancels sign-ins before closing the window, and is a no-op off macOS', async t => {
+  const h = await harness(t)
+  const flow = await h.signInToHarness('codex', 'codex-cli')
   h.router.closeSettingsWindow()
-  assert.equal(flow.controller.signal.aborted, true)
-  assert.deepEqual(h.effects.filter(effect => effect === 'claude-other-macs.cancel' || effect === 'presenter.close'),
-    ['claude-other-macs.cancel', 'presenter.close'])
+  assert.equal(flow.signal.aborted, true)
+  assert.deepEqual(h.effects.filter(effect => effect === 'claude-other-macs.cancel' || effect === 'window.close'),
+    ['claude-other-macs.cancel', 'window.close'])
 
-  for (const options of [{ platform: 'linux' }, { bridgeAvailable: false }]) {
-    const idle = harness(options)
-    const untouched = idle.addHarnessFlow('codex', 'codex-cli')
+  for (const unavailable of ['linux', 'no-bridge'] as const) {
+    const idle = await harness(t)
+    const untouched = await idle.signInToHarness('codex', 'codex-cli')
+    if (unavailable === 'linux') idle.setPlatform('linux')
+    else idle.state.bridgeAvailable = false
     idle.router.closeSettingsWindow()
-    assert.equal(untouched.controller.signal.aborted, false, JSON.stringify(options))
-    assert.deepEqual(idle.effects, [])
+    assert.equal(untouched.signal.aborted, false, unavailable)
+    assert.deepEqual(idle.effects, [], unavailable)
+    idle.setPlatform('darwin')
   }
 })
 
-test('losing the native bridge or shutting down also cancels settings sign-ins', async () => {
-  const lost = harness()
-  lost.router.getMacPresenter()
-  const flow = lost.addHarnessFlow('codex', 'codex-cli')
-  lost.presenters[0].deps.onBridgeUnavailable()
-  assert.equal(flow.controller.signal.aborted, true)
-  assert.ok(lost.effects.includes('notify-no-window'))
-  assert.equal(lost.router.macPresenter, null)
+test('losing the native bridge or shutting down also cancels settings sign-ins', async t => {
+  const lost = await harness(t)
+  const flow = await lost.signInToHarness('codex', 'codex-cli')
+  const windowsBefore = lost.shows.length
+  // AppKit no longer has the window: focusing it fails.
+  lost.state.focusWindowResult = false
+  lost.router.focusSettingsWindow()
+  assert.equal(flow.signal.aborted, true)
+  assert.ok(lost.effects.includes('saved-data.leave'))
+  lost.state.focusWindowResult = true
+  await lost.open()
+  assert.equal(lost.shows.length, windowsBefore + 1, 'the next open builds a fresh window')
 
-  const quitting = harness()
-  quitting.router.getMacPresenter()
-  const workos = new AbortController()
-  quitting.router.settingsWorkOSAuthController = workos
+  const quitting = await harness(t)
+  await quitting.act({ type: 'connect-workos-auth' } as NativeSettingsAction)
   await quitting.router.shutdownSettingsRouter()
-  assert.equal(workos.signal.aborted, true)
-  assert.equal(quitting.presenters[0].closed, 1)
+  assert.equal(quitting.workos[0].aborted, true)
+  assert.equal(quitting.state.closeCalls, 1)
 })
 
-test('switching a harness setup lane cancels only that harness’s other lane sign-ins', () => {
-  const h = harness()
-  const cli = h.addHarnessFlow('codex', 'codex-cli')
-  const apiKey = h.addHarnessFlow('codex', 'codex-api-key')
-  const other = h.addHarnessFlow('claude-code', 'claude-cli')
-  h.router.cancelHarnessOAuthFlowsForHarness('codex', 'codex-api-key')
-  assert.equal(cli.controller.signal.aborted, true)
-  assert.equal(apiKey.controller.signal.aborted, false, 'the newly active lane keeps its sign-in')
-  assert.equal(other.controller.signal.aborted, false, 'other harnesses are untouched')
+test('switching a harness setup lane cancels only that harness’s other lane sign-ins', async t => {
+  const h = await harness(t)
+  const cli = await h.signInToHarness('codex', 'codex-cli')
+  const apiKey = await h.signInToHarness('codex', 'codex-api-key')
+  const other = await h.signInToHarness('claude-code', 'claude-cli')
+  h.laneStates.length = 0
+  await h.act({ type: 'set-harness-active-setup-lane', harnessId: 'codex', setupLaneId: 'codex-api-key' } as NativeSettingsAction)
+  assert.equal(cli.signal.aborted, true)
+  assert.equal(apiKey.signal.aborted, false, 'the newly active lane keeps its sign-in')
+  assert.equal(other.signal.aborted, false, 'other harnesses are untouched')
   assert.deepEqual(h.laneStates, ['codex/codex-cli:idle'])
-  assert.deepEqual([...h.router.settingsHarnessOAuthFlows.keys()].sort(),
-    [h.router.harnessOAuthFlowKey('claude-code', 'claude-cli'), h.router.harnessOAuthFlowKey('codex', 'codex-api-key')].sort())
+
+  // The two sign-ins that were left alone are still the current ones: closing Settings is what ends them.
+  h.nativeClose()
+  assert.equal(apiKey.signal.aborted, true)
+  assert.equal(other.signal.aborted, true)
 })
 
-test('Pi auth and model file edits repaint open Settings once, and closing Settings stops watching', async () => {
-  const h = harness()
-  h.router.startPiConfigRefreshWatcher()
-  h.router.startPiConfigRefreshWatcher()
+test('Pi auth and model file edits repaint open Settings once, and closing Settings stops watching', async t => {
+  const h = await harness(t)
+  h.router.openSettingsWindow()
+  await tick()
   assert.equal(h.watchers.length, 1, 'one watcher per Settings session')
   const watcher = h.watchers[0]
   assert.deepEqual([...watcher.paths], ['/home/.pi/agent/auth.json', '/home/.pi/agent/models.json'])
   assert.equal(watcher.options.persistent, false, 'the watcher never keeps the app alive')
+  h.builds.length = 0; h.effects.length = 0
 
   watcher.handlers.get('change')!('/home/.pi/agent/auth.json')
   watcher.handlers.get('add')!('/home/.pi/agent/models.json')
   watcher.handlers.get('change')!('/home/.pi/agent/notes.txt')
-  assert.deepEqual(h.effects, [], 'refresh is debounced')
-  h.runTimers()
-  assert.deepEqual(h.effects, ['refresh', 'broadcast-preferences'], 'a burst of edits repaints once; unrelated files are ignored')
+  await h.fire(149)
+  assert.deepEqual([h.builds, h.effects], [[], []], 'refresh is debounced')
+  await h.fire(1)
+  await h.fire()
+  assert.deepEqual(h.effects, ['broadcast-preferences'])
+  assert.equal(h.builds.filter(build => build.mode === 'refresh').length, 1, 'a burst of edits repaints once; unrelated files are ignored')
 
   watcher.handlers.get('unlink')!('/home/.pi/agent/auth.json')
-  h.router.getMacPresenter()
-  h.presenters[0].deps.onClose()
-  await new Promise(resolve => setImmediate(resolve))
+  h.nativeClose()
+  await tick()
   assert.equal(watcher.closed, true)
-  assert.equal(h.router.piConfigWatcher, null)
-  assert.equal(h.timers.size, 0, 'a pending repaint is cancelled with the watcher')
+  h.builds.length = 0; h.effects.length = 0
+  await h.fire(150)
+  assert.deepEqual([h.builds, h.effects], [[], []], 'a pending repaint is cancelled with the watcher')
 })

@@ -1,30 +1,30 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { loadSourceDeclarations } from '../helpers/source-declarations'
+import '../helpers/electron.ts'
+import type { MacNativeSettingsBridge } from '../../src/main/features/settings/native-settings-bridge.ts'
+import type { MacNativeSettingsPresenterCollaborators } from '../../src/main/features/settings/settings-presenter.ts'
+
+const { MacNativeSettingsPresenter } = await import('../../src/main/features/settings/settings-presenter.ts')
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 function fixture() {
   const snapshots: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = []
   const shows: unknown[] = [], updates: unknown[] = []
   let unavailable = 0
-  const { MacNativeSettingsPresenter } = loadSourceDeclarations('src/main/features/settings/settings-presenter.ts', [
-    'describeSettingsError',
-    'MacNativeSettingsPresenter',
-  ], {
-    buildNativeSettingsSnapshot: () => new Promise((resolve, reject) => snapshots.push({ resolve, reject })),
-    withNativeSettingsUpdateState: (snapshot: unknown) => snapshot,
-    getBrowserShellUpdateState: () => ({}),
-  })
   const presenter = new MacNativeSettingsPresenter({
     bridge: {
       showWindow: (snapshot: unknown) => { shows.push(snapshot); return true },
       updateWindow: (snapshot: unknown) => { updates.push(snapshot); return true },
       closeWindow: () => true,
-    },
+    } as unknown as MacNativeSettingsBridge,
     onBridgeUnavailable: () => { unavailable++ },
-  })
+  }, {
+    buildNativeSettingsSnapshot: () => new Promise((resolve, reject) => snapshots.push({ resolve, reject })),
+    getBrowserShellUpdateState: () => ({}),
+  } as unknown as MacNativeSettingsPresenterCollaborators)
   return { presenter, snapshots, shows, updates, unavailable: () => unavailable }
 }
+const snapshot = (id: string) => ({ id, panes: {} })
 
 for (const rejection of [false, true]) {
   test(`closing during first snapshot suppresses late ${rejection ? 'failure' : 'window'} and queued refresh`, async () => {
@@ -33,7 +33,7 @@ for (const rejection of [false, true]) {
     f.presenter.refresh({ section: 'sync' })
     f.presenter.close()
     if (rejection) f.snapshots[0].reject(new Error('obsolete snapshot'))
-    else f.snapshots[0].resolve({ id: 'obsolete' })
+    else f.snapshots[0].resolve(snapshot('obsolete'))
     await tick()
     assert.deepEqual(f.shows, [])
     assert.deepEqual(f.updates, [])
@@ -46,11 +46,11 @@ test('newest first-use request wins even if the older snapshot finishes last', a
   const f = fixture()
   f.presenter.show({ section: 'profiles' })
   f.presenter.show({ section: 'sync' })
-  f.snapshots[1].resolve({ id: 'newest' })
+  f.snapshots[1].resolve(snapshot('newest'))
   await tick()
-  f.snapshots[0].resolve({ id: 'obsolete' })
+  f.snapshots[0].resolve(snapshot('obsolete'))
   await tick()
-  assert.deepEqual(f.shows, [{ id: 'newest' }])
+  assert.deepEqual(f.shows, [snapshot('newest')])
   assert.equal(f.unavailable(), 0)
   f.presenter.close()
 })
@@ -60,15 +60,15 @@ test('a refresh during first-use waits for the window instead of invalidating it
   f.presenter.show({ section: 'profiles' })
   const refreshed = f.presenter.refreshNow({ section: 'sync' }, { harnessAuthMode: 'cached' })
   assert.equal(f.snapshots.length, 1)
-  f.snapshots[0].resolve({ id: 'initial' })
+  f.snapshots[0].resolve(snapshot('initial'))
   await tick()
-  assert.deepEqual(f.shows, [{ id: 'initial' }])
+  assert.deepEqual(f.shows, [snapshot('initial')])
   assert.equal(f.snapshots.length, 3) // initial show, background auth, requested refresh
-  f.snapshots[2].resolve({ id: 'latest' })
+  f.snapshots[2].resolve(snapshot('latest'))
   await refreshed
-  f.snapshots[1].resolve({ id: 'obsolete-auth' })
+  f.snapshots[1].resolve(snapshot('obsolete-auth'))
   await tick()
-  assert.deepEqual(f.updates, [{ id: 'latest' }])
+  assert.deepEqual(f.updates, [snapshot('latest')])
   assert.equal(f.unavailable(), 0)
   f.presenter.close()
 })
@@ -87,15 +87,15 @@ test('multiple refreshes queued during opening still use latest-wins publication
   f.presenter.show({ section: 'general' })
   const old = f.presenter.refreshNow({ section: 'profiles' })
   const latest = f.presenter.refreshNow({ section: 'sync' })
-  f.snapshots[0].resolve({ id: 'initial' })
+  f.snapshots[0].resolve(snapshot('initial'))
   await tick()
   assert.equal(f.snapshots.length, 4)
-  f.snapshots[3].resolve({ id: 'latest-refresh' })
+  f.snapshots[3].resolve(snapshot('latest-refresh'))
   await latest
-  f.snapshots[2].resolve({ id: 'obsolete-refresh' })
+  f.snapshots[2].resolve(snapshot('obsolete-refresh'))
   await old
-  f.snapshots[1].resolve({ id: 'obsolete-auth' })
+  f.snapshots[1].resolve(snapshot('obsolete-auth'))
   await tick()
-  assert.deepEqual(f.updates, [{ id: 'latest-refresh' }])
+  assert.deepEqual(f.updates, [snapshot('latest-refresh')])
   f.presenter.close()
 })

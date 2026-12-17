@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { createFileIconSvg, fileIconDataUri, projectFolderIconDataUri, resolveFileIcon, themedFileIconDataUri } from '@inspector/brand-icons/file-icons'
-import { extensions, filenames, paths, prefixes } from '../../../packages/brand-icons/src/file-icons/file-icon-catalog.generated.mts'
+import { extensions, paths } from '../../../packages/brand-icons/src/file-icons/file-icon-catalog.generated.mts'
 import { getBrowserTabFaviconsForUrl, getFilePageFaviconDataUri } from '../../src/renderer/features/tabs/lib/chat-page-favicon.ts'
 import { deriveFileViewerTabDisplayMetadata } from '../../src/renderer/features/tabs/lib/chat-tab-display-title.ts'
 import { tabFromNativeSnapshotState } from '../../src/renderer/features/tabs/runtime/renderer-browser-tab-projector.ts'
 
-test('every generated mapping and outline has exact native picker parity', () => {
-  const native = readFileSync(new URL('../../native/macos-native-browser-shell/src/swift/Sources/RadiusNativeTabs/RadiusNativeFileIconCatalog.generated.swift', import.meta.url), 'utf8')
-  for (const map of [extensions, filenames, prefixes, paths]) for (const [key, value] of Object.entries(map)) {
-    assert(native.includes(`${JSON.stringify(key)}: ${JSON.stringify(value)},`), key)
-  }
+test('the web and native picker catalogs and folder artwork are exactly what the generator emits', () => {
+  const generator = fileURLToPath(new URL('../../scripts/file-icons/generate-native-file-icons.mjs', import.meta.url))
+  execFileSync(process.execPath, [generator, '--check'], { stdio: 'pipe' })
+})
+
+test('file names resolve to the glyph or badge the catalog maps them to', () => {
   for (const [name, glyph] of Object.entries({ 'PLAN.PY': 'python', 'src/App.tsx': 'react',
     'file.ts': 'typescript', 'main.swift': 'swift', 'README.md': 'markdown', 'run.sh': 'shell',
     'Cargo.toml': 'rust', 'package.json': 'npm', 'config.toml': 'config', 'Dockerfile.dev': 'docker',
@@ -47,10 +50,6 @@ test('file-tab artwork is themed, survives in-page navigation, and replaces lega
   assert.equal(themedFileIconDataUri('data:image/svg+xml,%', 'light'), null)
   assert.equal(themedFileIconDataUri('https://example.test/logo.svg', 'light'), null)
   assert.deepEqual(getBrowserTabFaviconsForUrl('https://example.test', ['original-site-icon'], null), ['original-site-icon'])
-  const panel = readFileSync(new URL('../../src/renderer/features/file-viewer/components/file-viewer-panel.tsx', import.meta.url), 'utf8')
-  assert(!panel.includes('document.fonts'))
-  assert(!panel.includes('createSetiFileFaviconPngDataUri'))
-  assert.match(panel, /\[filePath, targetLine, isDarkMode\]/)
 })
 
 test('favicon plates survive missing SVG gradient fills and give small glyphs balanced padding', () => {

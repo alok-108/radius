@@ -5,16 +5,17 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { runInNewContext } from 'node:vm'
 import { deflateRawSync } from 'node:zlib'
-import ts from 'typescript'
+import '../helpers/electron.ts'
 import { SAFARI_FILE_LIMITS, safariCrc32, safariZipFiles } from '../../src/main/features/profiles/import/safari-import-files'
 import { parseSafariExportFiles, readSafariExport } from '../../src/main/features/profiles/import/safari-import-export'
 import { parseBookmarksHtml, parsePasswordsCsv } from '../../src/main/features/profiles/import/safari-import-parsers'
 import { discoverSafariDirectProfiles, parseSafariPlist, readSafariDirectProfile } from '../../src/main/features/profiles/import/safari-reader'
 import { countSafariBookmarkLinks, isSafariNativeStoreWriter, writeSafariSessionStores, type SafariNativeStoreWriter } from '../../src/main/features/profiles/import/safari-import-writer'
 import type { SafariBookmarkNode, SafariImportData } from '../../src/main/features/profiles/import/safari-import-model'
-import type * as ArchiveModule from '../../src/main/features/profiles/import/safari-archive-import'
+import type { SafariArchiveImportDeps } from '../../src/main/features/profiles/import/safari-archive-import.ts'
+
+const { importSafariArchiveToProfile, importSafariDirectToProfile } = await import('../../src/main/features/profiles/import/safari-archive-import.ts')
 
 function temporary(t: TestContext): string {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'radius-safari-fixture-'))
@@ -419,32 +420,32 @@ test('Safari session boundary rejects malformed capabilities and history keeps i
 })
 
 function archiveHarness(data: SafariImportData) {
-  const source = readFileSync(new URL('../../src/main/features/profiles/import/safari-archive-import.ts', import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const written: unknown[] = []
   const passwords: unknown[] = []
-  const deps: Record<string, unknown> = {
-    electron: { session: { fromPartition: () => ({ importHistory: async (entries: unknown[]) => { written.push(...entries); return { counts: { history: entries.length } } }, flushProfileStores: async () => {} }) } },
-    './browser-secret-import': { importPasswordEntriesToProfile: async (_profile: unknown, entries: unknown[]) => { passwords.push(...entries); return { importedCount: entries.length, skippedCount: 0, warnings: [] } } },
-    '@main/lib/observability/browser-import-sentry-adapter': { captureBrowserImportFailure: () => {}, captureBrowserImportStage: () => {} },
-    './safari-import-export': { readSafariExport: () => data },
-    './safari-reader': { readSafariDirectProfile: () => data },
-    './safari-import-writer': { isSafariNativeStoreWriter, writeSafariSessionStores },
+  const deps = {
+    captureBrowserImportFailure: () => {},
+    captureBrowserImportStage: () => {},
+    importPasswordEntriesToProfile: async (_profile: unknown, entries: unknown[]) => { passwords.push(...entries); return { importedCount: entries.length, skippedCount: 0, warnings: [] } },
+    readSafariDirectProfile: () => data,
+    readSafariExport: () => data,
+    session: { fromPartition: () => ({ importHistory: async (entries: unknown[]) => { written.push(...entries); return { counts: { history: entries.length } } }, flushProfileStores: async () => {} }) },
+  } as unknown as SafariArchiveImportDeps
+  return {
+    importArchive: (options: Parameters<typeof importSafariArchiveToProfile>[0]) => importSafariArchiveToProfile(options, deps),
+    importDirect: (options: Parameters<typeof importSafariDirectToProfile>[0]) => importSafariDirectToProfile(options, deps),
+    written, passwords,
   }
-  const exports = {} as typeof ArchiveModule
-  runInNewContext(code, { exports, require: (id: string) => { assert.ok(id in deps, id); return deps[id] } })
-  return { exports, written, passwords }
 }
 
 test('Safari archive apply refuses ambiguous source profiles; selected history and passwords use actual writers', async () => {
   const data = parseSafariExportFiles(files([['History - Work.json', history()], ['History - Work.json', history()], ['Passwords.csv', 'URL,Username,Password\nhttps://same.test,user,synthetic']]), { sourceId: 'fixture', stores: { history: true, passwords: true } })
   const h = archiveHarness(data)
-  const profile = { partition: 'fixture-only' } as Parameters<typeof h.exports.importSafariArchiveToProfile>[0]['profile']
-  const ambiguous = await h.exports.importSafariArchiveToProfile({ archivePath: '/synthetic', profile, stores: { history: true } })
+  const profile = { partition: 'fixture-only' } as Parameters<typeof importSafariArchiveToProfile>[0]['profile']
+  const ambiguous = await h.importArchive({ archivePath: '/synthetic', profile, stores: { history: true } })
   assert.equal(ambiguous.counts.history, 0)
   assert.equal(h.written.length, 0)
   assert.ok(ambiguous.warnings.some(w => /multiple source profiles/.test(w)))
-  const selected = await h.exports.importSafariArchiveToProfile({ archivePath: '/synthetic', profile, sourceProfileId: data.profiles[1].sourceId, stores: { history: true, passwords: true } })
+  const selected = await h.importArchive({ archivePath: '/synthetic', profile, sourceProfileId: data.profiles[1].sourceId, stores: { history: true, passwords: true } })
   assert.equal(selected.counts.history, 2)
   assert.equal(selected.counts.passwords, 1)
   assert.equal(h.passwords.length, 1)
@@ -453,7 +454,7 @@ test('Safari archive apply refuses ambiguous source profiles; selected history a
 test('Safari direct apply never writes passwords/cookies; native history API is used', async () => {
   const data: SafariImportData = { sourceId: 'fixture', bookmarks: [], passwords: [{ origin: 'https://same.test', username: 'user', password: 'synthetic' }], profiles: [{ sourceId: 'fixture', sourcePath: '/synthetic', bookmarks: [], tabs: [], extensions: [], history: [{ url: 'https://same.test' }] }], warnings: [] }
   const h = archiveHarness(data)
-  const result = await h.exports.importSafariDirectToProfile({ sourceProfilePath: '/synthetic', profile: { partition: 'fixture-only' } as Parameters<typeof h.exports.importSafariDirectToProfile>[0]['profile'], stores: { history: true, passwords: true, cookies: true } })
+  const result = await h.importDirect({ sourceProfilePath: '/synthetic', profile: { partition: 'fixture-only' } as Parameters<typeof importSafariDirectToProfile>[0]['profile'], stores: { history: true, passwords: true, cookies: true } })
   assert.equal(result.counts.history, 1)
   assert.equal(h.passwords.length, 0)
 })

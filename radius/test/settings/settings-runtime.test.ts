@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSettingsRuntime } from '../../src/main/features/settings/settings-runtime-core'
-import { loadSourceDeclarations } from '../helpers/source-declarations'
+import { settingsRouterHarness } from './fixtures/settings-router-harness.ts'
 
 type Router = Awaited<ReturnType<Parameters<typeof createSettingsRuntime>[0]>>
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
@@ -119,13 +119,23 @@ test('action failure is not replayed and does not poison unrelated commands', as
   await f.runtime.shutdownSettingsRouter()
 })
 
-test('refreshing an unopened or closed Settings router never creates a presenter or watcher', () => {
-  const router = loadSourceDeclarations('src/main/features/settings/settings-router.ts', [
-    'macPresenter', 'latestMacOptions', 'refreshSettingsWindow',
-  ], { process: { platform: 'darwin' } })
-  assert.equal(router.refreshSettingsWindow({ section: 'profiles' }), undefined)
-  assert.equal(router.macPresenter, null)
-  assert.equal(router.latestMacOptions, undefined)
+test('refreshing an unopened or closed Settings router never creates a presenter or watcher', async t => {
+  const h = settingsRouterHarness(t)
+  assert.equal(h.router.refreshSettingsWindow({ section: 'profiles' }), undefined)
+  await tick()
+  assert.deepEqual([h.shows, h.builds, h.watchers], [[], [], []])
+
+  await h.open({ section: 'general' })
+  h.nativeClose()
+  await tick()
+  assert.equal(h.router.refreshSettingsWindow({ section: 'profiles' }), undefined)
+  await tick()
+  assert.deepEqual(h.builds, [])
+  assert.deepEqual(h.watchers.map(watcher => watcher.closed), [true], 'no watcher is started for a closed window')
+  // The ignored refresh did not leave a route behind for the next open.
+  h.router.openSettingsWindow()
+  await tick()
+  assert.equal(h.shows.at(-1)!.options.section, undefined)
 })
 
 test('a loaded router whose configuration fails still receives shutdown', async () => {

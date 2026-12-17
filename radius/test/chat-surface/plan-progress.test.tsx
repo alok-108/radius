@@ -9,8 +9,8 @@ import type {
 } from '@inspector/chat-core'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import * as canonicalRadiusEventsModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
-import * as radiusEventReducerModule from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
+import { createCanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
+import { RadiusAgentEventReducer } from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
 
 import {
   derivePlanProgressState,
@@ -20,16 +20,6 @@ import {
   PlanProgressActivity,
   PlanProgressPill,
 } from '../../src/renderer/features/chat/plan-progress/plan-progress-pill.tsx'
-
-function resolveModuleNamespace<T extends object>(module: T): T {
-  const moduleExports = Reflect.get(module, 'module.exports')
-  if (moduleExports && typeof moduleExports === 'object') return moduleExports as T
-  const defaultExport = Reflect.get(module, 'default')
-  return defaultExport && typeof defaultExport === 'object' ? defaultExport as T : module
-}
-
-const { createCanonicalRadiusAgentEvent } = resolveModuleNamespace(canonicalRadiusEventsModule)
-const { RadiusAgentEventReducer } = resolveModuleNamespace(radiusEventReducerModule)
 
 function planTool(overrides: Partial<ToolItem> = {}): ToolItem {
   return {

@@ -88,7 +88,7 @@ test(`two Electron services enroll, converge and recover through signed HTTP + d
       const data = join(directory, name, 'data'), home = join(directory, name, 'home')
       const instance = launch(executable, [peerFile, '--use-mock-keychain'], { ...baseEnv, SYNC_TEST_DATA: data, RADIUS_HOME: home,
         SYNC_TEST_USER: 'user_sync_e2e', SYNC_TEST_TOKEN: backend.token, RADIUS_SYNC_EXPECT_ELECTRON_VERSION: version,
-        SYNC_TEST_SETTINGS_ADDON: join(root, 'radius/native/macos-settings/build/Release/macos_settings_bridge.node'),
+        SYNC_TEST_SETTINGS_ADDON: join(root, 'radius', 'native', 'macos-settings', 'build', 'Release', 'macos_settings_bridge.node'),
         ELECTRON_EARLY_REGISTER_SCHEMES: JSON.stringify([{ scheme: 'radius', privileges: { standard: true, secure: true } }]),
       })
       peers.push(instance)

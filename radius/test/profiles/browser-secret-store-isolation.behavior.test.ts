@@ -1,21 +1,16 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
 import test from 'node:test'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
 
-import type { importBrowserSecretsToProfile } from '../../src/main/features/profiles/import/browser-secret-import.ts'
+import '../helpers/electron.ts'
+import type { BrowserSecretImportDeps } from '../../src/main/features/profiles/import/browser-secret-import.ts'
 
 // Runs the real importBrowserSecretsToProfile with a fake source reader and
-// destination writer (same loading approach as browser-secret-import.test.ts).
-
-const code = ts.transpileModule(
-  readFileSync(new URL('../../src/main/features/profiles/import/browser-secret-import.ts', import.meta.url), 'utf8'),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } },
-).outputText
+// destination writer.
+const { importBrowserSecretsToProfile } = await import('../../src/main/features/profiles/import/browser-secret-import.ts')
 
 type Surface = 'cookies' | 'passwords' | 'cards'
+
+const notPartOfAChromiumImport = (name: string) => () => { throw new Error(`${name} is not part of a Chromium secret import`) }
 
 function harness(failing: Surface[]) {
   const reads: Surface[] = []
@@ -33,35 +28,25 @@ function harness(failing: Surface[]) {
     async write(batch: unknown) { written.push(batch); return { count: 2, skipped: 0, warnings: [] } }
     async close() { lifecycle.push('writer-closed') }
   }
-  const dependencies: Record<string, unknown> = {
-    '@shared/profiles/import-sources': { isChromiumImportSource: (source: string) => source !== 'safari' && source !== 'firefox' },
-    '@main/features/settings/import-data/context': { ImportContext },
-    '@main/features/settings/import-data/chromium-reader': { ChromiumImportReader },
-    '@main/features/settings/import-data/writer': { ChromiumDestinationWriter },
-    'node:fs': { existsSync: () => true },
-    'node:path': path,
-    electron: { app: {}, session: { fromPartition: () => ({}) } },
-    '@inspector/profile-extractor': {},
-    './chromium-secret-codec': {},
-    './chromium-safe-storage': {},
-    './browser-sqlite': {},
-  }
-  const exports = {} as { importBrowserSecretsToProfile: typeof importBrowserSecretsToProfile }
-  runInNewContext(code, {
-    exports, Buffer, URL, Error, Date, setTimeout, clearTimeout,
-    require: (name: string) => {
-      assert.ok(name in dependencies, `Unexpected dependency: ${name}`)
-      return dependencies[name]
-    },
-  })
+  const deps = {
+    ChromiumDestinationWriter,
+    ChromiumImportReader,
+    ImportContext,
+    app: { on: notPartOfAChromiumImport('app'), removeListener: notPartOfAChromiumImport('app') },
+    extractBrowserProfiles: notPartOfAChromiumImport('extractBrowserProfiles'),
+    extractChromiumCookiesFromProfile: notPartOfAChromiumImport('extractChromiumCookiesFromProfile'),
+    getChromiumSafeStoragePassword: notPartOfAChromiumImport('getChromiumSafeStoragePassword'),
+    querySqliteSnapshot: notPartOfAChromiumImport('querySqliteSnapshot'),
+    session: { fromPartition: () => ({}) },
+  } as unknown as BrowserSecretImportDeps
   const run = (stores: { cookies?: boolean; passwords?: boolean; creditCards?: boolean }, allowKeychainPrompt?: boolean) =>
-    exports.importBrowserSecretsToProfile({
+    importBrowserSecretsToProfile({
       sourceBrowser: 'chrome',
       sourceProfilePath: '/synthetic/Default',
       profile: { partition: 'synthetic' } as Parameters<typeof importBrowserSecretsToProfile>[0]['profile'],
       stores,
       ...(allowKeychainPrompt === undefined ? {} : { allowKeychainPrompt }),
-    })
+    }, deps)
   return { run, reads, written, lifecycle }
 }
 

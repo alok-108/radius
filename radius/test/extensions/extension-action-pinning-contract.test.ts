@@ -1,126 +1,115 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { electronSourceTest as test } from '../helpers/electron-source'
-import { resolveElectronSourcePath } from '../helpers/electron-source.ts'
+import test from 'node:test'
+import { invoke, resetElectron } from '../helpers/electron.ts'
+import {
+  EXTENSION_ACTIONS_CHANGED_EVENT,
+  EXTENSION_ACTIONS_SET_PINNED_CHANNEL,
+} from '../../src/shared/browser-extensions/action-contracts.ts'
+import type { ExtensionActionHandlersDeps } from '../../src/main/features/browser-extensions/extension-actions.ts'
+import type { BrowserExtensionImportDeps } from '../../src/main/features/profiles/import/browser-extension-import.ts'
 
-const radiusRoot = resolve(import.meta.dirname, '..', '..')
-const repoRoot = resolve(radiusRoot, '..')
+// Dynamic, so the stand-in is in place before the modules load.
+const { normalizeAction } = await import('../../src/main/features/browser-extensions/lib/action-normalization.ts')
+const { registerExtensionActionHandlers } = await import('../../src/main/features/browser-extensions/extension-actions.ts')
+const { importBrowserExtensionsToProfile } = await import('../../src/main/features/profiles/import/browser-extension-import.ts')
 
-function radiusSource(path: string): string {
-  return readFileSync(resolve(radiusRoot, path), 'utf8')
+const partition = 'persist:work'
+
+// Registers the real extension action handlers over a fake profile session.
+function actionHandlers(extensions: Record<string, unknown>) {
+  const listeners = new Map<string, (...args: unknown[]) => void>()
+  const announced: Array<{ channel: string; payload: unknown }> = []
+  const window = {
+    isDestroyed: () => false,
+    webContents: { send: (channel: string, payload: unknown) => { announced.push({ channel, payload }) } },
+  }
+  const partitions: string[] = []
+  const deps = {
+    sessionFromPartition: (requested: string) => {
+      partitions.push(requested)
+      return { extensions: { ...extensions, on: (name: string, listener: (...args: unknown[]) => void) => { listeners.set(name, listener) } } }
+    },
+  } as unknown as ExtensionActionHandlersDeps
+  resetElectron()
+  registerExtensionActionHandlers({
+    resolvePartitionForWindow: () => partition,
+    listProfilePartitions: () => [{ profileId: 'work', partition }],
+    getWindowsForProfile: profileId => (profileId === 'work' ? [window] : []) as never,
+  }, deps)
+  return { announced, listeners, partitions }
 }
 
-function repoSource(path: string): string {
-  return readFileSync(path.startsWith('electron-dev/src/')
-    ? resolveElectronSourcePath(path.slice('electron-dev/src/'.length))
-    : resolve(repoRoot, path), 'utf8')
-}
-
-test('Radius extension action contracts expose Chromium pinning state', () => {
-  const contractsSource = radiusSource('src/shared/browser-extensions/action-contracts.ts')
-
-  assert.match(contractsSource, /EXTENSION_ACTIONS_SET_PINNED_CHANNEL/)
-  assert.match(contractsSource, /EXTENSION_ACTIONS_SHOW_MENU_CHANNEL/)
-  assert.match(contractsSource, /pinned: boolean/)
-  assert.match(contractsSource, /toolbarOrder: number/)
-  assert.match(contractsSource, /BrowserShellExtensionActionSetPinnedRequest/)
-  assert.match(contractsSource, /BrowserShellExtensionActionSetPinnedResponse/)
-  assert.match(contractsSource, /BrowserShellExtensionActionMenuShowRequest/)
-  assert.match(contractsSource, /BrowserShellExtensionActionMenuShowResponse/)
-  assert.match(contractsSource, /kind\?: 'actions' \| 'pinning'/)
-  assert.match(contractsSource, /'preferences-updated'/)
+test('extension actions report Chromium pinning state and toolbar order', async () => {
+  const pinned = await normalizeAction({ extensionId: 'abc', pinned: true, toolbarOrder: 2.7 }, new Map())
+  assert.equal(pinned?.pinned, true)
+  assert.equal(pinned?.toolbarOrder, 2)
+  for (const value of [undefined, false, 'true', 1]) {
+    const action = await normalizeAction({ extensionId: 'abc', pinned: value, toolbarOrder: 'first' }, new Map())
+    assert.equal(action?.pinned, false, String(value))
+    assert.equal(action?.toolbarOrder, 0)
+  }
 })
 
-test('Radius main process preserves and writes extension action pinning prefs', () => {
-  const normalizationSource = radiusSource('src/main/features/browser-extensions/lib/action-normalization.ts')
-  const actionsSource = radiusSource('src/main/features/browser-extensions/extension-actions.ts')
+test('pinning an extension action writes the pin to the profile session', async () => {
+  const writes: unknown[][] = []
+  let accept = true
+  const h = actionHandlers({ setActionPinned: (...args: unknown[]) => { writes.push(args); return accept } })
+  assert.deepEqual(await invoke(EXTENSION_ACTIONS_SET_PINNED_CHANNEL, { extensionId: ' abc ', pinned: true }), { success: true })
+  assert.deepEqual(await invoke(EXTENSION_ACTIONS_SET_PINNED_CHANNEL, { extensionId: 'abc', pinned: 'yes' }), { success: true })
+  assert.deepEqual(writes, [['abc', true], ['abc', false]])
+  assert.equal(h.partitions.at(-1), partition)
 
-  assert.match(normalizationSource, /setActionPinned\?: \(extensionId: string, pinned: boolean\) => boolean/)
-  assert.match(normalizationSource, /pinned: raw\.pinned === true/)
-  assert.match(normalizationSource, /toolbarOrder: integerFromUnknown\(raw\.toolbarOrder\) \?\? 0/)
-
-  assert.match(actionsSource, /EXTENSION_ACTIONS_SET_PINNED_CHANNEL/)
-  assert.match(actionsSource, /extensions\.setActionPinned\(extensionId, request\?\.pinned === true\)/)
-  assert.match(actionsSource, /EXTENSION_ACTIONS_SHOW_MENU_CHANNEL/)
-  assert.match(actionsSource, /showExtensionActionsMenu\(sourceWindow, request\)/)
-  assert.match(actionsSource, /eventName: 'extension-action-preferences-updated'/)
-  assert.match(actionsSource, /reason: 'preferences-updated'/)
+  accept = false
+  assert.deepEqual(await invoke(EXTENSION_ACTIONS_SET_PINNED_CHANNEL, { extensionId: 'abc', pinned: true }),
+    { success: false, error: 'Extension action pinning was rejected.' })
+  assert.deepEqual(await invoke(EXTENSION_ACTIONS_SET_PINNED_CHANNEL, { extensionId: '  ', pinned: true }),
+    { success: false, error: 'Extension id is required.' })
+  assert.equal(writes.length, 3)
 })
 
-test('browser imports mirror source pinning and pin extensions with unknown state', () => {
-  const extensionImportSource = radiusSource('src/main/features/profiles/import/browser-extension-import.ts')
-
-  assert.match(extensionImportSource, /setActionPinned\?: \(extensionId: string, pinned: boolean\) => boolean/)
-  assert.match(extensionImportSource, /function pinImportedExtensionAction/)
-  assert.match(extensionImportSource, /extensions\.setActionPinned\?\.\(extension\.id, pinned\)/)
-  assert.match(
-    extensionImportSource,
-    /pinImportedExtensionAction\(ses\.extensions, extension, installation\.pinnedInSource \?\? true\)/,
-  )
+test('pinning fails with a reason when the session cannot pin or throws', async () => {
+  actionHandlers({})
+  assert.deepEqual(await invoke(EXTENSION_ACTIONS_SET_PINNED_CHANNEL, { extensionId: 'abc', pinned: true }),
+    { success: false, error: 'Extension action pinning is not available for this profile.' })
+  actionHandlers({ setActionPinned: () => { throw new Error('prefs are read-only') } })
+  assert.deepEqual(await invoke(EXTENSION_ACTIONS_SET_PINNED_CHANNEL, { extensionId: 'abc', pinned: true }),
+    { success: false, error: 'prefs are read-only' })
 })
 
-test('Radius preload and renderer expose pin and unpin controls', () => {
-  const preloadSource = radiusSource('src/preload/lib/browser-shell.ts')
-  const globalSource = radiusSource('src/renderer/global.d.ts')
-  const toolbarSource = radiusSource('src/renderer/features/browser-extensions/components/extension-action-toolbar.tsx')
-  const topBarSource = radiusSource('src/renderer/features/shell/components/browser-top-bar.tsx')
-  const menuSource = radiusSource('src/main/features/browser-extensions/lib/action-context-menu.ts')
-  const nativeBridgeSource = radiusSource('src/main/features/settings/native-settings-bridge.ts')
-  const nativeMenuSource = radiusSource('native/macos-settings/src/menus/extension_actions_menu_napi.inc.mm')
-  const nativeModuleSource = radiusSource('native/macos-settings/src/bridge/napi/module_init.inc.mm')
-
-  assert.match(preloadSource, /setPinned: \(request: BrowserShellExtensionActionSetPinnedRequest\)/)
-  assert.match(preloadSource, /showMenu: \(request: BrowserShellExtensionActionMenuShowRequest\)/)
-  assert.match(globalSource, /setPinned: \(/)
-  assert.match(globalSource, /showMenu: \(/)
-  assert.match(toolbarSource, /const pinnedActions = React\.useMemo/)
-  assert.doesNotMatch(toolbarSource, /browser-extension-action-menu-button/)
-  assert.doesNotMatch(toolbarSource, /<Puzzle/)
-  assert.match(topBarSource, /showExtensionPinningMenu/)
-  assert.match(topBarSource, /kind: 'pinning'/)
-  assert.match(topBarSource, /window\.browserShell\.extensionActions\.showMenu\(/)
-  assert.match(toolbarSource, /window\.browserShell\.extensionActions\.setPinned\(/)
-  assert.match(toolbarSource, /actions: visibleActions\.map/)
-  assert.doesNotMatch(toolbarSource, /data-testid="browser-extension-action-menu"/)
-  assert.match(menuSource, /export function showExtensionActionsMenu/)
-  assert.match(menuSource, /createMacNativeSettingsBridge\(\)/)
-  assert.match(menuSource, /label: 'Extensions'/)
-  assert.match(menuSource, /type: 'checkbox'/)
-  assert.match(nativeBridgeSource, /showExtensionActionsMenu/)
-  assert.match(nativeModuleSource, /"showExtensionActionsMenu"/)
-  assert.match(nativeMenuSource, /NSMenu\* menu = \[\[NSMenu alloc\] init\]/)
-  assert.match(nativeMenuSource, /popUpMenuPositioningItem:nil/)
-  assert.match(nativeMenuSource, /pinningOnly/)
-  assert.match(nativeMenuSource, /@"Extensions" : @"Pin to Toolbar"/)
-  assert.match(menuSource, /label: pinned \? 'Unpin from Toolbar' : 'Pin to Toolbar'/)
+test('a pinning change in the profile session is announced to the windows of that profile', () => {
+  const h = actionHandlers({})
+  h.listeners.get('extension-action-preferences-updated')!({}, 'abc')
+  h.listeners.get('extension-action-preferences-updated')!({}, undefined)
+  assert.deepEqual(h.announced, [
+    { channel: EXTENSION_ACTIONS_CHANGED_EVENT, payload: { reason: 'preferences-updated', profileId: 'work', extensionId: 'abc' } },
+    { channel: EXTENSION_ACTIONS_CHANGED_EVENT, payload: { reason: 'preferences-updated', profileId: 'work' } },
+  ])
 })
 
-test('Electron fork action API reads and broadcasts the same pinning pref', () => {
-  const actionApiSource = repoSource(
-    'electron-dev/src/electron/shell/browser/extensions/api/extension_action/extension_action_api.cc',
-  )
-  const sessionExtensionsSource = repoSource(
-    'electron-dev/src/electron/shell/browser/api/electron_api_extensions.cc',
-  )
-  const developerPrivateSource = repoSource(
-    'electron-dev/src/electron/shell/browser/extensions/api/developer_private/developer_private_api.cc',
-  )
-  const actionSchemaSource = repoSource(
-    'electron-dev/src/electron/shell/common/extensions/api/action.json',
-  )
-
-  assert.match(actionApiSource, /CreateActionUserSettings/)
-  assert.match(actionApiSource, /prefs->GetPinnedExtensions\(\)/)
-  assert.match(actionApiSource, /"action\.onUserSettingsChanged"/)
-  assert.match(actionSchemaSource, /"name": "onUserSettingsChanged"/)
-  assert.match(sessionExtensionsSource, /action_pref_change_registrar_\.Add\(\s*extensions::pref_names::kPinnedExtensions/s)
-  assert.match(sessionExtensionsSource, /void Extensions::OnPinnedExtensionsPrefChanged\(\)/)
-  assert.match(sessionExtensionsSource, /Emit\("extension-action-preferences-updated"/)
-  assert.match(sessionExtensionsSource, /DispatchExtensionActionUserSettingsChanged\(browser_context\(\), extension_id,\s*is_pinned\)/s)
-  assert.match(sessionExtensionsSource, /SetActionPinned/)
-  assert.match(developerPrivateSource, /info\.Set\("pinnedToToolbar"/)
-  assert.match(developerPrivateSource, /update\.FindBool\("pinnedToToolbar"\)/)
-  assert.match(developerPrivateSource, /SetExtensionActionPinned\(browser_context\(\), \*extension_id,\s*\*pinned_to_toolbar\)/s)
-  assert.match(developerPrivateSource, /prefs->SetPinnedExtensions\(pinned_extensions\)/)
+test('browser imports mirror source pinning and pin extensions with unknown state', async (t) => {
+  const pins: unknown[][] = []
+  const warnings = t.mock.method(console, 'warn', () => {})
+  const installation = (id: string, pinnedInSource: boolean | null) => ({ id, name: id, path: `/source/${id}`, versionDirectory: '1.0_0', pinnedInSource })
+  const deps = {
+    discoverChromiumExtensions: () => [
+      installation('pinned', true), installation('unpinned', false), installation('unknown', null), installation('unpinnable', true),
+    ],
+    downloadStoreExtension: async (item: { id: string }) => `/store/${item.id}`,
+    loadExtensionIntoSession: async (_profileId: string, _session: unknown, options: { path: string }) => ({ id: options.path.split('/').at(-1) }),
+    sessionFromPartition: () => ({ extensions: {
+      getExtension: () => null,
+      setActionPinned: (id: string, pinned: boolean) => {
+        if (id === 'unpinnable') throw new Error('prefs are read-only')
+        pins.push([id, pinned])
+        return true
+      },
+    } }),
+  } as unknown as BrowserExtensionImportDeps
+  const result = await importBrowserExtensionsToProfile({
+    sourceBrowser: 'chrome', sourceProfilePath: '/source', profile: { id: 'work', partition } as never,
+  }, deps)
+  assert.deepEqual(pins, [['pinned', true], ['unpinned', false], ['unknown', true]])
+  assert.equal(result.importedCount, 4, 'a pin that fails does not fail the import')
+  assert.deepEqual(result.warnings, [])
+  assert.equal(warnings.mock.callCount(), 1)
 })

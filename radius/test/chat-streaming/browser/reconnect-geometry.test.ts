@@ -20,7 +20,7 @@ const repoRoot = resolve(radiusRoot, '..')
 
 // Uses an isolated Electron window and source CSS, with no running Radius app,
 // account, prebuilt internal pages, or mocked browser geometry required.
-// Run: pnpm -C radius test:reconnect-geometry
+// Run: pnpm -C radius test test/chat-streaming/browser/reconnect-geometry.test.ts
 // Linux needs a display (for example, xvfb-run -a). RADIUS_ELECTRON_EXEC_PATH
 // can select an exact local Electron build; otherwise use the installed package.
 test('reconnect rows match their deterministic geometry', { timeout: 120_000 }, async (t) => {

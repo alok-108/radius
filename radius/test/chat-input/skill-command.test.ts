@@ -1,23 +1,27 @@
-import { readChatPageSource } from '../helpers/chat-page-source.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { Schema } from '@tiptap/pm/model'
+import { EditorState, Plugin, PluginKey } from '@tiptap/pm/state'
+import type { Editor } from '@tiptap/react'
 
 import { buildSkillMentionContent } from '../../src/renderer/features/chat/input/browser-shell-skill-command.ts'
 import { extractMentionContextsFromJSON } from '../../src/renderer/features/chat/input/browser-shell-mention-context.ts'
+import {
+  browserShellSkillSuggestionPluginKey,
+  createSkillSlashCommandSuggestion,
+  isBrowserShellSkillSuggestionSendBlocked,
+} from '../../src/renderer/features/chat/input/browser-shell-skill-suggestion.tsx'
+import {
+  getSuggestionPluginState,
+  isCurrentSuggestionState,
+} from '../../src/renderer/features/chat/input/browser-shell-suggestion-utils.ts'
 
-function readRadiusSource(relativePath: string): string {
-  return readFileSync(new URL(`../../${relativePath}`, import.meta.url), 'utf8')
-}
+type SuggestionState = { active: boolean; query?: string | null; range?: { from: number; to: number } }
 
-function cssRule(source: string, selector: string): string {
-  const start = source.indexOf(selector)
-  assert.notEqual(start, -1)
-  const open = source.indexOf('{', start)
-  const close = source.indexOf('}', open)
-  assert.notEqual(open, -1)
-  assert.notEqual(close, -1)
-  return source.slice(open + 1, close)
+function editorWithSuggestion(key: PluginKey, suggestion: SuggestionState): Editor {
+  const schema = new Schema({ nodes: { doc: { content: 'text*' }, text: {} } })
+  const plugin = new Plugin({ key, state: { init: () => suggestion, apply: (_transaction, value) => value } })
+  return { state: EditorState.create({ schema, plugins: [plugin] }) } as unknown as Editor
 }
 
 test('browser-shell skill slash command inserts a real mention node payload', () => {
@@ -90,189 +94,50 @@ test('browser-shell mention extraction keeps legacy slashCommand compatibility',
   assert.equal(contexts[0]?.commandId, 'legacy-skill')
 })
 
-test('browser-shell file and skill mentions stay blue while tab mentions stay muted', () => {
-  const mentionNodeSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-mention-node.tsx',
-  )
-  const stylesSource = readRadiusSource('src/renderer/shared/styles/browser-shell.css')
+test('Enter waits while skills load, sends literal text when nothing selectable matched, and selects a matching skill', async () => {
+  const editor = editorWithSuggestion(browserShellSkillSuggestionPluginKey, { active: true, query: 'vis' })
+  let loaded: Array<{ id: string; disabled?: boolean }> = []
+  const suggestion = createSkillSlashCommandSuggestion(async () => loaded)
 
-  assert.match(
-    mentionNodeSource,
-    /browser-shell-skill-mention text-\[var\(--chat-browser-link\)\]/,
-  )
-  assert.match(
-    mentionNodeSource,
-    /browser-shell-file-mention text-\[var\(--chat-browser-link\)\]/,
-  )
-  assert.match(
-    mentionNodeSource,
-    /browser-shell-tab-mention text-\[var\(--chat-toolbar-icon\)\]/,
-  )
-  assert.match(
-    mentionNodeSource,
-    /groupedMentionClassName = .*text-\[var\(--chat-browser-link\)\]/,
-  )
+  assert.equal(isBrowserShellSkillSuggestionSendBlocked(editor), true, 'the load is still in flight')
 
-  const skillMentionRule = cssRule(
-    stylesSource,
-    '.ProseMirror .mention.browser-shell-skill-mention {',
-  )
+  await suggestion.items({ editor, query: 'vis' })
+  assert.equal(isBrowserShellSkillSuggestionSendBlocked(editor), false, 'no skill matched')
 
-  assert.match(skillMentionRule, /color: var\(--chat-browser-link\);/)
-  assert.doesNotMatch(skillMentionRule, /#007aff|#4da2ff/)
-  const tabMentionRule = cssRule(
-    stylesSource,
-    '.ProseMirror .mention.browser-shell-tab-mention {',
-  )
-  assert.match(tabMentionRule, /color: var\(--chat-toolbar-icon\);/)
-  assert.deepEqual(
-    [...stylesSource.matchAll(/--chat-browser-link:\s*([^;]+);/g)].map((match) => match[1]),
-    ['#339CFF', '#339CFF', '#339CFF'],
-  )
+  loaded = [{ id: 'visual-debug' }]
+  await suggestion.items({ editor, query: 'visu' })
+  assert.equal(isBrowserShellSkillSuggestionSendBlocked(editor), false, 'a late load for another query changes nothing')
+
+  await suggestion.items({ editor, query: 'vis' })
+  assert.equal(isBrowserShellSkillSuggestionSendBlocked(editor), true, 'a skill can be selected')
+
+  loaded = [{ id: 'harness-command:compact', disabled: true }]
+  await suggestion.items({ editor, query: 'vis' })
+  assert.equal(isBrowserShellSkillSuggestionSendBlocked(editor), false, 'disabled rows cannot be selected')
 })
 
-test('browser-shell file and skill mentions share one baseline-aligned token layout', () => {
-  const mentionNodeSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-mention-node.tsx',
-  )
-  const stylesSource = readRadiusSource('src/renderer/shared/styles/browser-shell.css')
-  const inlineMentionRule = cssRule(
-    stylesSource,
-    '.ProseMirror .mention.browser-shell-inline-mention {',
-  )
-  const inlineMentionButtonRule = cssRule(
-    stylesSource,
-    '.ProseMirror .mention.browser-shell-inline-mention > button {',
-  )
-  const inlineMentionTextRule = cssRule(
-    stylesSource,
-    '.ProseMirror .mention.browser-shell-inline-mention .browser-shell-mention-text {',
-  )
-  const tabMentionButtonRule = cssRule(
-    stylesSource,
-    '.ProseMirror .mention.browser-shell-tab-mention > button {',
-  )
+test('Enter is never blocked without an active skill suggestion or a readable editor', () => {
+  const inactive = editorWithSuggestion(browserShellSkillSuggestionPluginKey, { active: false, query: 'vis' })
+  const otherPlugin = editorWithSuggestion(new PluginKey('other'), { active: true, query: 'vis' })
 
-  assert.match(mentionNodeSource, /skillClassName = `\$\{inlineMentionClassName\} browser-shell-skill-mention/)
-  assert.match(mentionNodeSource, /className="browser-shell-mention-label min-w-0"/)
-  assert.match(inlineMentionRule, /display: inline-flex !important;/)
-  assert.match(inlineMentionRule, /align-items: baseline;/)
-  assert.match(inlineMentionRule, /vertical-align: baseline;/)
-  assert.match(inlineMentionRule, /transform: none;/)
-  assert.match(inlineMentionRule, /font-weight: inherit !important;/)
-  assert.doesNotMatch(mentionNodeSource, /browser-shell-inline-mention[^'\n]*font-medium/)
-  assert.match(mentionNodeSource, /const \[isShimmering, setIsShimmering\] = React\.useState\(shimmer\)/)
-  assert.match(mentionNodeSource, /onAnimationEnd=\{isShimmering \? \(\) => setIsShimmering\(false\)/)
-  assert.match(inlineMentionButtonRule, /align-self: center;/)
-  assert.match(inlineMentionButtonRule, /flex: 0 0 0\.875rem;/)
-  assert.match(inlineMentionButtonRule, /transform: none;/)
-  assert.match(tabMentionButtonRule, /flex: 0 0 1rem;/)
-  assert.match(tabMentionButtonRule, /width: 1rem !important;/)
-  assert.match(tabMentionButtonRule, /height: 1rem !important;/)
-  assert.match(inlineMentionTextRule, /transform: none;/)
-  assert.doesNotMatch(stylesSource, /browser-shell-skill-mention button\s*\{/)
+  assert.equal(isBrowserShellSkillSuggestionSendBlocked(inactive), false)
+  assert.equal(isBrowserShellSkillSuggestionSendBlocked(otherPlugin), false)
+  assert.equal(isBrowserShellSkillSuggestionSendBlocked({ state: {} }), false)
+  assert.equal(isBrowserShellSkillSuggestionSendBlocked(null), false)
 })
 
-test('browser-shell file mentions reuse the shared path icon in the menu and mention chip', () => {
-  const fileIconSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-file-icon.tsx',
-  )
-  const mentionNodeSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-mention-node.tsx',
-  )
-  const mentionSuggestionSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-tab-mention-suggestion.tsx',
-  )
+test('a suggestion render callback is current only while the plugin is active for the same range and query', () => {
+  const key = new PluginKey('suggestion')
+  const range = { from: 3, to: 7 }
+  const current = getSuggestionPluginState({ editor: editorWithSuggestion(key, { active: true, query: 'vis', range }) }, key)
 
-  assert.match(fileIconSource, /<ChatPathIcon path=\{path\} className=\{className\}/)
-  assert.match(mentionNodeSource, /<BrowserShellFileIcon path=\{attrs\.path \?\? attrs\.id \?\? label\} \/>/)
-  assert.match(mentionSuggestionSource, /<BrowserShellFileIcon path=\{file\.path\} \/>/)
-})
+  assert.equal(isCurrentSuggestionState({ range, query: 'vis' }, current), true)
+  assert.equal(isCurrentSuggestionState({ range, query: 'vi' }, current), false)
+  assert.equal(isCurrentSuggestionState({ range: { from: 3, to: 6 }, query: 'vis' }, current), false)
+  assert.equal(isCurrentSuggestionState({ range, query: 'vis' }, { ...current, active: false }), false)
+  assert.equal(isCurrentSuggestionState({ range, query: 'vis' }, null), false)
+  assert.equal(isCurrentSuggestionState({ range, query: null }, { active: true, range }), true)
 
-test('browser-shell skill menu preserves the last hovered selection after mouse leave', () => {
-  const suggestionMenuSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-suggestion-menu.tsx',
-  )
-
-  assert.match(suggestionMenuSource, /onMouseEnter=\{\(\) => \{/)
-  assert.match(suggestionMenuSource, /setSelectedIndex\(index\)/)
-  assert.match(suggestionMenuSource, /emitSelectedItemChange\(index\)/)
-  assert.doesNotMatch(suggestionMenuSource, /onMouseLeave=\{\(\) => setSelectedIndex\(0\)\}/)
-})
-
-test('browser-shell suggestion menu routes Tab through the TipTap suggestion lifecycle', () => {
-  const suggestionMenuSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-suggestion-menu.tsx',
-  )
-
-  assert.match(suggestionMenuSource, /const handleMenuKeyDown = React\.useCallback/)
-  assert.match(suggestionMenuSource, /event\.key === 'Enter' \|\| event\.key === 'Tab'/)
-  assert.doesNotMatch(suggestionMenuSource, /document\.addEventListener\('keydown'/)
-  assert.doesNotMatch(suggestionMenuSource, /document\.removeEventListener\('keydown'/)
-  assert.match(suggestionMenuSource, /onKeyDown: \(\{ event \}: \{ event: KeyboardEvent \}\) => handleMenuKeyDown\(event\)/)
-})
-
-test('browser-shell suggestion portals ignore stale TipTap render callbacks', () => {
-  const suggestionUtilsSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-suggestion-utils.ts',
-  )
-  const skillSuggestionSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-skill-suggestion.tsx',
-  )
-  const tabMentionSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-tab-mention-suggestion.tsx',
-  )
-
-  assert.match(suggestionUtilsSource, /export function getSuggestionPluginState/)
-  assert.match(suggestionUtilsSource, /export function isCurrentSuggestionState/)
-  assert.match(skillSuggestionSource, /getSuggestionPluginState\(props, browserShellSkillSuggestionPluginKey\)/)
-  assert.match(tabMentionSource, /getSuggestionPluginState\(props, browserTabMentionPluginKey\)/)
-
-  const skillGuardIndex = skillSuggestionSource.indexOf('if (!isCurrentSuggestionState(props, suggestionState))')
-  const skillAppendIndex = skillSuggestionSource.indexOf('document.body.appendChild(component.element)')
-  const tabGuardIndex = tabMentionSource.indexOf('if (!isCurrentSuggestionState(props, suggestionState))')
-  const tabAppendIndex = tabMentionSource.indexOf('document.body.appendChild(component.element)')
-
-  assert.ok(skillGuardIndex >= 0 && skillAppendIndex > skillGuardIndex)
-  assert.ok(tabGuardIndex >= 0 && tabAppendIndex > tabGuardIndex)
-})
-
-test('browser-shell empty skill suggestions can submit as literal text', () => {
-  const skillSuggestionSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-skill-suggestion.tsx',
-  )
-  const internalChatSource = readChatPageSource(
-    'use-chat-composer.tsx', 'chat-editor-content.ts', 'use-chat-attachments.tsx',
-  )
-  const newtabSource = readRadiusSource('src/renderer/internal-pages/newtab/NewTab.tsx')
-
-  assert.match(skillSuggestionSource, /export function isBrowserShellSkillSuggestionSendBlocked/)
-  assert.match(skillSuggestionSource, /return itemsSnapshot\.itemCount > 0/)
-  // Disabled harness-command rows must not count toward the Enter block.
-  assert.match(skillSuggestionSource, /recordSkillSuggestionItems\(editor, query, countSelectableSuggestionItems\(items\)\)/)
-  assert.match(skillSuggestionSource, /recordSkillSuggestionItems\(props\.editor, props\.query, countSelectableSuggestionItems\(props\.items\)\)/)
-  assert.match(internalChatSource, /return isBrowserShellSkillSuggestionSendBlocked\(editor\)/)
-  assert.match(newtabSource, /isBrowserShellSkillSuggestionSendBlocked\(inputRef\.current\)/)
-})
-
-test('browser-shell composer lifecycle explicitly exits body-level suggestions', () => {
-  const exitHelperSource = readRadiusSource(
-    'src/renderer/features/chat/input/browser-shell-editor-suggestions.ts',
-  )
-  const internalChatSource = readChatPageSource(
-    'use-chat-composer.tsx', 'chat-editor-content.ts', 'use-chat-attachments.tsx',
-  )
-  const newtabSource = readRadiusSource('src/renderer/internal-pages/newtab/NewTab.tsx')
-
-  assert.match(exitHelperSource, /exitSuggestion\(view, browserShellSkillSuggestionPluginKey\)/)
-  assert.match(exitHelperSource, /exitSuggestion\(view, browserTabMentionPluginKey\)/)
-
-  const internalChatClearIndex = internalChatSource.indexOf('exitBrowserShellComposerSuggestions(richEditor)')
-  const internalChatSetContentIndex = internalChatSource.indexOf("setContent?.('', { emitUpdate: false })")
-
-  assert.ok(internalChatClearIndex >= 0 && internalChatSetContentIndex > internalChatClearIndex)
-  assert.match(internalChatSource, /onBlur: handleComposerBlur/)
-  assert.match(newtabSource, /exitBrowserShellComposerSuggestions\(editor\)/)
-  assert.match(newtabSource, /onBlur=\{handleEditorBlur\}/)
-  assert.doesNotMatch(newtabSource, /document\.addEventListener\('visibilitychange', exitSuggestionsIfHidden\)/)
+  const tornDown = { get state(): never { throw new Error('editor destroyed') } } as unknown as Editor
+  assert.equal(getSuggestionPluginState({ editor: tornDown }, key), null)
 })

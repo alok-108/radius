@@ -90,7 +90,7 @@ test('service stages failed recovery separately and resumes saved enrollment wit
       const id = `profile:${current.status().state!.profiles.work}`
       const shared = () => readSyncMap(decryptSyncMap(recovery.key, recovery.account, id, stored!.documents[id].ciphertext))
       assert.equal(shared().search_provider, undefined)
-      assert(!JSON.stringify(shared()).includes('private.example'))
+      assert.equal(JSON.stringify(shared()).indexOf('private.example'), -1)
       fixture.profile.searchProvider = { id: 'google' }
       await current.syncNow()
       fixture.profile.searchProvider = custom

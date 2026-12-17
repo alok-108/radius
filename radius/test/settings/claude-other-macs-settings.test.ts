@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
 import { buildClaudeOtherMacsRows, CLAUDE_OTHER_MACS_ROW_IDS } from '../../src/main/features/settings/claude-other-macs-snapshot'
 import { arrangeNativeSettingsPanes } from '../../src/shared/settings/presentation'
 import type { NativeSettingsPaneSnapshot, SettingsSectionId } from '../../src/shared/settings/types'
+import { settingsRouterHarness } from './fixtures/settings-router-harness.ts'
 
 const formatDate = (time: number) => `day ${time}`
 const rowsFor = (options: Partial<Parameters<typeof buildClaudeOtherMacsRows>[0]> & { on?: boolean; lend?: boolean } = {}) => buildClaudeOtherMacsRows({
@@ -102,9 +102,16 @@ test('the rows sit under their own header at the end of the AI page', () => {
   assert.ok(panes.chat.rows!.includes(otherMacs[2]))
 })
 
-test('closing Settings cancels a sign-in left open in the browser, like the other sign-ins there', () => {
-  const router = readFileSync(new URL('../../src/main/features/settings/settings-router.ts', import.meta.url), 'utf8')
-  assert.match(router, /function cancelSettingsOAuthSignInFlows\(\)[\s\S]*?claudeOtherMacsSignIn\(\)\.cancel\(\)\n  codexOtherMacsSignIn\(\)\.cancel\(\)\n\}/)
+test('closing Settings cancels a sign-in left open in the browser, like the other sign-ins there', async t => {
+  const cancelled: string[] = []
+  const h = settingsRouterHarness(t, {
+    claudeOtherMacsSignIn: () => ({ cancel: () => { cancelled.push('claude') } }),
+    codexOtherMacsSignIn: () => ({ cancel: () => { cancelled.push('codex') } }),
+  })
+  await h.open()
+  assert.deepEqual(cancelled, [])
+  h.nativeClose()
+  assert.deepEqual(cancelled, ['claude', 'codex'])
 })
 
 test('Cloud Macs rows render under their own header and move onto the AI page', () => {
@@ -143,7 +150,22 @@ test('Cloud Macs rows render under their own header and move onto the AI page', 
   assert.deepEqual(panes.advanced.rows!.map(r => r.id), ['radius-config'])
 })
 
-test('Settings redraws when the browser part of a sign-in ends, so a stale Cancel is not left on screen', () => {
-  const router = readFileSync(new URL('../../src/main/features/settings/settings-router.ts', import.meta.url), 'utf8')
-  assert.match(router, /const redraw = \(\) => scheduleMacPresenterRefresh\(\{ harnessAuthMode: 'cached' \}\)\n\s+void signIn\.signIn\(\{ onSaving: redraw \}\)/)
+test('Settings redraws when the browser part of a sign-in ends, so a stale Cancel is not left on screen', async t => {
+  let browserPartEnded = () => {}
+  const h = settingsRouterHarness(t, {
+    claudeOtherMacsSignIn: () => ({
+      cancel: () => {},
+      // The sign-in is still saving: it has not finished.
+      signIn: ({ onSaving }: { onSaving: () => void }) => { browserPartEnded = onSaving; return new Promise(() => {}) },
+    }),
+  })
+  await h.open()
+  await h.act({ type: 'claude-other-macs-sign-in', operation: 'sign-in' })
+  await h.fire()
+  h.builds.length = 0; h.updates.length = 0
+
+  browserPartEnded()
+  await h.fire()
+  assert.equal(h.builds[0].mode, 'cached', 'the redraw does not wait for a harness sign-in check')
+  assert.equal(h.updates.length >= 1, true)
 })

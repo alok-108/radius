@@ -32,8 +32,8 @@ Automated entry points:
 
 ```sh
 node --test test/upgrade/runtime-fixture.test.mjs
-pnpm test:browser-surfaces
-pnpm test:release-packaging
+pnpm test browser-surfaces
+pnpm test packaging
 env -u ELECTRON_RUN_AS_NODE "$RADIUS_ELECTRON_EXEC_PATH" test/native/electron-abi-smoke.cjs
 ```
 
@@ -51,12 +51,4 @@ production prompt UI. With Computer, check guest confirm Cancel and Accept,
 text-prompt value propagation, Page B then Back, and another prompt after the
 guest title reports `restored`. Quit only this fixture when finished.
 
-Source gates from `radius/`:
-
-```sh
-INSPECTOR_ELECTRON_SRC_ROOT=/absolute/path/to/electron-lane/src pnpm exec tsx --tsconfig tsconfig.test.json --test test/tabs/profile-browser-collection-contract.test.ts test/tabs/source-contract.test.ts
-node --test test/tabs/profile-contract-coverage.test.cjs
-```
-
-The profile-contract coverage test counts assertions, not execution paths.
 Keep native failures and human gates separate.

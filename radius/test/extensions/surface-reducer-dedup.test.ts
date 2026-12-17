@@ -5,17 +5,8 @@ import type { CanonicalRadiusAgentEvent } from '@inspector/chat-core'
 // Import the runtime values from their source modules: tsx's ESM loader does
 // not surface `export *`-re-exported values through the chat-core barrel
 // (types resolve fine), so the barrel import works only for the type above.
-import * as radiusEventReducerModule from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
-import * as canonicalRadiusEventsModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
-
-const radiusEventReducer = (
-  radiusEventReducerModule as typeof radiusEventReducerModule & { default?: typeof radiusEventReducerModule }
-).default ?? radiusEventReducerModule
-const canonicalRadiusEvents = (
-  canonicalRadiusEventsModule as typeof canonicalRadiusEventsModule & { default?: typeof canonicalRadiusEventsModule }
-).default ?? canonicalRadiusEventsModule
-const { RadiusAgentEventReducer } = radiusEventReducer
-const { createCanonicalRadiusAgentEvent } = canonicalRadiusEvents
+import { RadiusAgentEventReducer } from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
+import { createCanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 
 // The surface-owned streaming runtime relies on RadiusAgentEventReducer being
 // idempotent (dedup by eventId) and order-independent: a surface receives the

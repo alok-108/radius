@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
 import * as seeds from '../../src/shared/chat/chat-creation-seed'
+import '../helpers/electron.ts'
+import type { ChatCreationPresentationDeps } from '../../src/main/features/native-shell/chat-creation-presentation.ts'
+import type { ChatCreationMonitoringDeps } from '../../src/renderer/internal-pages/chat/creation-monitoring.ts'
 
-const source = readFileSync(new URL('../../src/main/features/native-shell/chat-creation-presentation.ts', import.meta.url), 'utf8')
-const executable = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+const { prepareChatCreationDocument } = await import('../../src/main/features/native-shell/chat-creation-presentation.ts')
+const { recordChatCreationSeedCheck } = await import('../../src/renderer/internal-pages/chat/creation-monitoring.ts')
+
 const seed: seeds.ChatCreationSeed = { version: 1, generation: 'birth-1', project: null, branch: null, defaultBrowserPrompt: 'dismissed' }
 function setup() {
   const timers = new Set<() => void>(), warnings: unknown[] = [], metrics: unknown[] = []
@@ -18,20 +19,16 @@ function setup() {
     id: 7, isDestroyed: () => destroyed,
     executeJavaScript: (code: string) => { calls++; assert.ok(code.includes('birth-1')); return new Promise<boolean>(resolve => { finish = resolve }) },
   })
-  const exports = {} as typeof import('../../src/main/features/native-shell/chat-creation-presentation')
-  vm.runInNewContext(executable, {
-    exports, console, process: { env: {} },
+  const deps = {
     setTimeout: (callback: () => void) => { timers.add(callback); return callback },
     clearTimeout: (callback: () => void) => timers.delete(callback),
-    require: (name: string) => name === '@shared/chat/chat-creation-seed' ? seeds : {
-      withSentryMain: (callback: (sentry: unknown) => void) => callback({
-        captureMessage: (...args: unknown[]) => warnings.push(args), metrics: { distribution: (...args: unknown[]) => metrics.push(args) },
-      }),
-    },
-  })
+    withSentryMain: (callback: (sentry: unknown) => void) => callback({
+      captureMessage: (...args: unknown[]) => warnings.push(args), metrics: { distribution: (...args: unknown[]) => metrics.push(args) },
+    }),
+  } as unknown as ChatCreationPresentationDeps
   return { warnings, metrics, timers, contents, calls: () => calls,
     ready: () => finish(true), destroy: () => { destroyed = true; contents.emit('destroyed') },
-    prepare: (birth: seeds.ChatCreationSeed | null = seed) => exports.prepareChatCreationDocument(contents as unknown as Electron.WebContents, birth) }
+    prepare: (birth: seeds.ChatCreationSeed | null = seed) => prepareChatCreationDocument(contents as unknown as Electron.WebContents, birth, deps) }
 }
 
 test('deduplicates birth preparation and keeps waiting after boot strips its URL', async () => {
@@ -68,34 +65,28 @@ test('same-document seed stripping does not cancel the birth hold', async () => 
   h.ready(); await promise
 })
 
-test('runtime seed monitoring reports one bounded mismatch and ignores later user choices', () => {
-  const monitoringSource = readFileSync(new URL('../../src/renderer/internal-pages/chat/creation-monitoring.ts', import.meta.url), 'utf8')
-  const monitoringCode = ts.transpileModule(monitoringSource, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  for (const firstResult of [false, true, null]) {
+test('a seed check reports each birth field once, and warns only when the runtime changed', () => {
+  const cases = [
+    { field: 'runtime', first: false, result: 'changed' },
+    { field: 'scope', first: true, result: 'matched' },
+    { field: 'branch', first: false, result: 'changed' },
+    { field: 'default-browser', first: null, result: 'unseeded' },
+  ] as const
+  for (const { field, first, result } of cases) {
     const warnings: unknown[] = [], metrics: unknown[] = []
-    const exports = {} as typeof import('../../src/renderer/internal-pages/chat/creation-monitoring')
-    vm.runInNewContext(monitoringCode, {
-      exports,
-      require: () => ({ withSentryRenderer: (callback: (sentry: unknown) => void) => callback({
-        captureMessage: (...args: unknown[]) => warnings.push(args),
-        metrics: { count: (...args: unknown[]) => metrics.push(args) },
-      }) }),
-    })
-    exports.recordChatCreationSeedCheck('runtime', firstResult)
-    exports.recordChatCreationSeedCheck('runtime', false)
-    exports.recordChatCreationSeedCheck('runtime', true)
-    assert.equal(metrics.length, 1)
-    assert.equal(warnings.length, firstResult === false ? 1 : 0)
-    assert.deepEqual(JSON.parse(JSON.stringify(metrics)), [['chat.creation.seed_check', 1, {
-      attributes: { field: 'runtime', result: firstResult === null ? 'unseeded' : firstResult ? 'matched' : 'changed' },
-    }]])
-    if (warnings.length) assert.deepEqual(JSON.parse(JSON.stringify(warnings)), [[
+    const deps = { withSentryRenderer: (callback: (sentry: unknown) => void) => callback({
+      captureMessage: (...args: unknown[]) => warnings.push(args),
+      metrics: { count: (...args: unknown[]) => metrics.push(args) },
+    }) } as unknown as ChatCreationMonitoringDeps
+    recordChatCreationSeedCheck(field, first, deps)
+    recordChatCreationSeedCheck(field, false, deps)
+    recordChatCreationSeedCheck(field, true, deps)
+    assert.deepEqual(metrics, [['chat.creation.seed_check', 1, { attributes: { field, result } }]])
+    assert.deepEqual(warnings, field === 'runtime' ? [[
       'Chat creation runtime differs from its birth seed', {
         level: 'warning', tags: { component: 'chat-creation', field: 'runtime' },
         fingerprint: ['chat-creation', 'runtime-seed-mismatch'],
       },
-    ]], 'telemetry carries no model, effort, speed, workspace, or conversation values')
+    ]] : [], 'telemetry carries no model, effort, speed, workspace, or conversation values')
   }
 })

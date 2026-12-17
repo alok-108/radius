@@ -1,102 +1,64 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
-import { mergeRestoredChatHistory } from '../../src/renderer/features/chat/transport/merge-restored-chat-history.ts'
+import type { ChatMessage } from '@inspector/contracts'
+import { historyLoads, holdMainReads, installBridge, settle } from './chat-command-bridge-harness.ts'
 
-const source = readFileSync(new URL('../../src/renderer/features/tabs/hooks/chat-command-bridge.ts', import.meta.url), 'utf8')
-const ast = ts.createSourceFile('bridge.ts', source, ts.ScriptTarget.Latest, true)
-function declaration(name: string): string {
-  let found: ts.VariableDeclaration | undefined
-  const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name) found = node
-    ts.forEachChild(node, visit)
+test('bootstrap retries share history, completed ready replays reuse it, and reload reads again', async (t) => {
+  holdMainReads({ historyLoads: true })
+  const bridge = installBridge({ url: 'radius://chat/?id=history-chat', conversations: [{ id: 'history-chat', label: 'test' }] })
+  t.after(() => {
+    holdMainReads({ historyLoads: false })
+    bridge.dispose()
+  })
+  const reads = () => historyLoads.filter(load => load.sessionId === 'history-chat')
+  const saved: ChatMessage[] = [{ id: 'one', role: 'assistant', parts: [] }]
+  const answer = async (messages: ChatMessage[]) => {
+    reads().at(-1)!.resolve(messages)
+    await settle()
   }
-  visit(ast)
-  assert.ok(found, `Missing production declaration ${name}`)
-  return `const ${found.getText(ast)};`
-}
-const executable = ts.transpileModule([
-  declaration('refreshSessionHistory'), declaration('handleBecameReady'),
-  declaration('clearHostReadySnapshotFallback'), declaration('resetDocumentReadyState'),
-  declaration('handleChatDocumentChanged'), declaration('handleChatDocumentReady'),
-  declaration('cleanupChatStateObserver'),
-  'globalThis.refresh = refreshSessionHistory;',
-  'globalThis.documentChanged = handleChatDocumentChanged;',
-  'globalThis.documentReady = handleChatDocumentReady;',
-].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  const ready = async () => {
+    bridge.command({ type: 'ready', chatId: 'history-chat' })
+    await settle()
+  }
+  const publishedMessages = () => bridge.snapshots().map(snapshot => snapshot.session?.messages?.map(message => message.id))
 
-test('bootstrap retries share history, completed ready replays reuse it, and reload reads again', async () => {
-  let reads = 0
-  let resolveLoad: (value: { messages: unknown[] }) => void = () => {}
-  let observer: (state: { ready: boolean }) => void = () => {}
-  let messages: unknown[] = []
-  let snapshots = 0
-  const noop = () => {}
-  const context = { identity: { scopeId: 'scope', sessionId: 'chat', persistenceRootPath: '/test' } }
-  const selected = { conversation: { id: 'chat', label: 'test' } }
-  const sandbox = {
-    completedConversationLookups: new Set(),
-    deliveredSnapshot: { supportsMessageReferences: true, messageRevision: 'previous' },
-    pendingHistoryLoads: new Map(), loadedHistorySessions: new Set(), initializingHistorySessions: new Set(['key']),
-    historyBindingGeneration: 0, boundSessionKey: 'key', disposed: false,
-    readyHandledForCurrentLoad: false, lastObservedReady: false,
-    hasReadyChatDocument: false, pageReadyForDocument: true, hostReadySnapshotFallbackTimer: null,
-    clearTimeout,
-    getTab: () => ({ url: 'radius://chat/?id=chat' }), sessionKeyForContext: () => 'key',
-    BrowserShellStreamingSessionService: { getMessages: () => messages, setMessages: (_scope: string, _session: string, value: unknown[]) => { messages = value } },
-    browserShellRadiusTurnStore: { getSnapshot: () => ({ isStreaming: false }) },
-    browserShellChatPersistence: { load: () => { reads++; return new Promise(resolve => { resolveLoad = resolve }) } },
-    mergeRestoredChatHistory, getDeps: () => ({ markConversationMessageActivity: noop }),
-    warnChatSendDebug: noop, latestSessionForSnapshot: () => ({ identity: selected, context }),
-    sendChatSnapshot: () => { snapshots++ }, wc: { observeState: (listener: typeof observer) => { observer = listener; return noop } },
-    runChatReadyForUrl: noop,
-    refresh: undefined as unknown as (selected: unknown, context: unknown) => Promise<void>,
-    documentChanged: noop, documentReady: noop,
-  }
-  vm.createContext(sandbox)
-  vm.runInContext(executable, sandbox)
-  const load = () => sandbox.refresh(selected, context)
-  const first = load()
-  assert.equal(load(), first, 'bootstrap and React ready share the pending load')
-  assert.equal(reads, 1)
-  resolveLoad({ messages: [{ id: 'one', role: 'assistant', parts: [] }] })
-  await first
-  await load()
-  await load()
-  assert.equal(reads, 1, 'ready retries after completion only replay the live snapshot')
-  assert.equal(messages.length, 1)
-  assert.equal(snapshots, 1)
+  await ready()
+  await ready()
+  assert.equal(reads().length, 1, 'the bootstrap retry and the page ready share the pending read')
+  assert.deepEqual(publishedMessages(), [], 'nothing is published before the transcript is read')
+  await answer(saved)
+  await ready()
+  await ready()
+  assert.equal(reads().length, 1, 'ready retries after completion only replay the live snapshot')
+  assert.deepEqual(publishedMessages(), [['one']])
 
   // The handle can stay ready while the native document identity changes.
-  sandbox.documentChanged()
-  await load()
-  assert.equal(reads, 1, 'initial document commit preserves prefetched history')
-  sandbox.documentReady()
-  sandbox.documentChanged()
-  assert.equal(sandbox.deliveredSnapshot.messageRevision, undefined)
-  assert.equal(sandbox.deliveredSnapshot.supportsMessageReferences, false)
-  const documentReload = load()
-  assert.equal(reads, 2, 'committed document replacement invalidates even without ready=false')
-  resolveLoad({ messages: [{ id: 'one', role: 'assistant', parts: [] }] })
-  await documentReload
-  sandbox.documentReady()
+  bridge.documentChanged()
+  await ready()
+  assert.equal(reads().length, 1, 'initial document commit preserves prefetched history')
+  bridge.documentReady()
+  await settle()
+  bridge.documentChanged()
+  await ready()
+  assert.equal(reads().length, 2, 'committed document replacement invalidates even without ready=false')
+  await answer(saved)
+  assert.deepEqual(publishedMessages().at(-1), ['one'], 'the new document gets the whole transcript again')
+  bridge.documentReady()
+  await settle()
 
-  observer({ ready: true })
-  observer({ ready: false })
-  const reload = load()
-  assert.equal(reads, 3, 'a ready transition also refreshes durable history')
-  // A navigation away while the load is pending must fence the stale result.
-  sandbox.historyBindingGeneration++
-  resolveLoad({ messages: [] })
-  await reload
-  assert.equal(messages.length, 1)
-  assert.equal(snapshots, 2)
-  assert.equal(sandbox.loadedHistorySessions.size, 0)
-  const current = load()
-  assert.equal(reads, 4)
-  resolveLoad({ messages: [] })
-  await current
-  assert.equal(snapshots, 3)
+  bridge.nativeReady(true)
+  bridge.nativeReady(false)
+  await ready()
+  assert.equal(reads().length, 3, 'a ready transition also refreshes durable history')
+  // A reload while the read is pending must fence the stale result.
+  const beforeStale = bridge.snapshots().length
+  bridge.nativeReady(true)
+  bridge.nativeReady(false)
+  await answer([])
+  assert.equal(bridge.snapshots().length, beforeStale, 'the stale read publishes nothing')
+  await ready()
+  assert.equal(reads().length, 4, 'the stale read does not count as this document being loaded')
+  await answer(saved)
+  assert.deepEqual(publishedMessages().at(-1), ['one'])
+  assert.equal(bridge.snapshots().length, beforeStale + 1)
 })

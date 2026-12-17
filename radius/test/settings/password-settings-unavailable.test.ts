@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
 import { arrangeSettingsImports } from '../../src/main/features/settings/import-data/presentation'
 import { buildSavedDataPane } from '../../src/main/features/settings/saved-data-settings'
 import { isSettingsActionAvailable, removeUnavailableSettingsPanes } from '../../src/shared/settings/availability'
@@ -73,28 +70,18 @@ test('snapshots discard unavailable panes and safely resolve old navigation', ()
   assert.deepEqual(Object.keys(autofill), ['general', 'autofill', 'saved-data'])
 })
 
-test('the production router and snapshot builder enforce the shared gate', () => {
-  const router = readFileSync(new URL('../../src/main/features/settings/settings-router.ts', import.meta.url), 'utf8')
-  const builder = readFileSync(new URL('../../src/main/features/settings/settings-snapshot-builder.ts', import.meta.url), 'utf8')
-  assert.match(router, /handleMacNativeActionImpl\([^]*?if \(!isSettingsActionAvailable\(action\)\) return/)
-  assert.doesNotMatch(router, /openNativeLibrarySessionEntry/)
-  assert.match(builder, /selectedPaneId = removeUnavailableSettingsPanes\(panes, selectedPaneId\)/)
-})
-
-test('the production snapshot tail composes imports before removing Passwords', () => {
-  const source = readFileSync(new URL('../../src/main/features/settings/settings-snapshot-builder.ts', import.meta.url), 'utf8')
-  const tail = source.slice(source.indexOf('  const savedDataProfiles ='), source.indexOf('  const toolbarPaneId ='))
-  assert.ok(tail.includes('arrangeSettingsImports'))
-  const pane = (id: SettingsSectionId): NativeSettingsPaneSnapshot => ({id, label:id, title:id, toolbarLabel:id, toolbarIcon:'key', kind:'rows', rows:[]})
-  const panes = Object.fromEntries(['general','spaces','profiles','autofill','extensions'].map(id=>[id,pane(id as SettingsSectionId)]))
-  const flow = {entryRows:()=>[],historyRows:()=>[],snapshot:()=>pane('imports')}
-  const context = {panes, selectedPaneId:'passwords',getProfileRegistry:()=>({listProfiles:()=>[]}),buildSavedDataPane,
-    getSavedDataLibrarySnapshot:()=>({...pane('saved-data'),parentPaneId:'passwords'}), arrangeSettingsImports,
-    getSettingsImportFlow:()=>flow, buildSettingsImportPane:()=>pane('imports'),removeUnavailableSettingsPanes}
-  runInNewContext(ts.transpileModule(tail,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context)
-  assert.equal(context.selectedPaneId,'general')
-  assert.equal(panes.passwords,undefined)
-  assert.equal(panes['saved-data'],undefined)
+test('Passwords built for the import rows never survives into the snapshot, while Autofill and Imports do', () => {
+  const pane = (id: SettingsSectionId): NativeSettingsPaneSnapshot => ({ id, label: id, title: id, toolbarLabel: id, toolbarIcon: 'key', kind: 'rows', rows: [] })
+  const panes = Object.fromEntries(
+    (['general', 'spaces', 'profiles', 'extensions'] as const).map(id => [id, pane(id)]),
+  ) as Record<SettingsSectionId, NativeSettingsPaneSnapshot>
+  // The order the snapshot builder composes in: saved-data panes, import rows, then the gate.
+  for (const section of ['passwords', 'autofill'] as const) panes[section] = buildSavedDataPane(section, [])
+  panes['saved-data'] = { ...pane('saved-data'), parentPaneId: 'passwords' }
+  arrangeSettingsImports(panes, { entryRows: () => [], historyRows: () => [], snapshot: () => pane('imports') } as never)
+  assert.equal(removeUnavailableSettingsPanes(panes, 'passwords'), 'general')
+  assert.equal(panes.passwords, undefined)
+  assert.equal(panes['saved-data'], undefined)
   assert.ok(panes.autofill)
   assert.ok(panes.imports)
 })

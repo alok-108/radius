@@ -1,13 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import * as processorModule from '../../../packages/chat-core/src/IncrementalAgentProcessor.ts'
+import { IncrementalAgentProcessor } from '../../../packages/chat-core/src/IncrementalAgentProcessor.ts'
 import type { AgentEvent } from '../../../packages/chat-core/src/agent/types.ts'
 import type { ToolItem } from '../../../packages/chat-core/src/agent/output-types.ts'
-
-const { IncrementalAgentProcessor } = (
-  processorModule as typeof processorModule & { default?: typeof processorModule }
-).default ?? processorModule
 
 /**
  * Kind-declared rows from a hypothetical extension harness: names the host

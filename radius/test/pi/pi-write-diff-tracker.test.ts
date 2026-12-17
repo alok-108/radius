@@ -4,17 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import * as canonicalRadiusEventsModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
+import { agentEventToCanonicalRadiusEvents } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 import type { AgentToolCallEvent } from '../../../packages/chat-core/src/agent/types.ts'
 
-const canonicalRadiusEvents = canonicalRadiusEventsModule as Partial<typeof canonicalRadiusEventsModule> & {
-  default?: Partial<typeof canonicalRadiusEventsModule>
-}
-const maybeAgentEventToCanonicalRadiusEvents = (canonicalRadiusEvents.agentEventToCanonicalRadiusEvents
-  ? canonicalRadiusEvents
-  : canonicalRadiusEvents.default ?? canonicalRadiusEvents).agentEventToCanonicalRadiusEvents
-assert.ok(maybeAgentEventToCanonicalRadiusEvents)
-const agentEventToCanonicalRadiusEvents = maybeAgentEventToCanonicalRadiusEvents
 
 import {
   capturePiWriteStart,

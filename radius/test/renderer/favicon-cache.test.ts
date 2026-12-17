@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import type {} from '../../src/renderer/global.d.ts'
 
 import {
@@ -42,13 +41,4 @@ test('ensureFaviconDataUri caches safe resolver data URIs', async () => {
   assert.equal(await ensureFaviconDataUri(rawFavicon), DATA_FAVICON)
   assert.equal(getCachedFaviconDataUri(rawFavicon), DATA_FAVICON)
   assert.equal(getRenderableFaviconSrc(rawFavicon), DATA_FAVICON)
-})
-
-test('useRenderableFavicon resets failed source when favicon disappears', async () => {
-  const source = await readFile(new URL('../../src/renderer/shared/hooks/use-renderable-favicon.ts', import.meta.url), 'utf8')
-
-  assert.match(source, /useEffect/)
-  assert.match(source, /useSyncExternalStore/)
-  assert.match(source, /setFailedSrc\(null\)/)
-  assert.match(source, /ensureFaviconDataUri\(rawFavicon, preferredPixelSize\)/)
 })

@@ -1,10 +1,9 @@
-import { readChatPageSource } from '../helpers/chat-page-source.ts'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 import {
   ChatTextSelectionToolbar,
@@ -16,6 +15,7 @@ import {
   mergeQuoteAttachmentsIntoFeature,
   resetChatSurfaceQuoteAttachmentsForTests,
 } from '../../src/renderer/features/chat/host/chat-surface-quote-attachments.ts'
+import { QuoteReferenceCard, middleTruncateText } from '../../../packages/chat-ui/src/components/QuoteReferenceCard.tsx'
 
 test.afterEach(() => {
   resetChatSurfaceQuoteAttachmentsForTests()
@@ -190,73 +190,20 @@ test('selected text renders as removable chat context cards', () => {
   )
 })
 
-test('selected text uses the compact shared attachment card', () => {
-  const source = readFileSync(
-    new URL('../../../packages/chat-ui/src/components/QuoteReferenceCard.tsx', import.meta.url),
-    'utf8',
-  )
+test('selected text shows as a compact card that keeps the full quote on hover and offers removal', () => {
+  const render = (props: { text: string; onRemove?: () => void }) => new JSDOM(
+    renderToStaticMarkup(React.createElement(QuoteReferenceCard, props)),
+  ).window.document
+  const text = 'The quick   brown fox jumps over the lazy dog'
+  const card = render({ text, onRemove: () => {} })
+  const title = card.querySelector('[data-attachment-card-title]')
+  assert.equal(title?.textContent, 'The quick…dog')
+  assert.equal(title?.getAttribute('title'), text)
+  assert.equal(card.querySelector('[data-attachment-card-subtitle]')?.textContent, 'Selected Text')
+  assert.ok(card.querySelector('button[aria-label="Remove selected text"]'))
+  assert.equal(render({ text }).querySelector('button'), null)
 
-  assert.match(source, /import \{ LetterText as TextInitial \} from 'lucide-react'/)
-  assert.match(source, /import \{ AttachmentCard \} from '\.\/AttachmentCard'/)
-  assert.match(source, /<TextInitial className="h-4 w-4" strokeWidth=\{1\.6\} \/>/)
-  assert.match(source, /subtitle="Selected Text"/)
-  assert.match(source, /removeLabel="Remove selected text"/)
-  assert.match(source, /MAX_DISPLAY_TEXT_LENGTH = 20/)
-  assert.match(source, /const words = normalized\.split\(' '\)/)
-  assert.match(source, /words\.slice\(0, Math\.min\(2, words\.length - 1\)\)/)
-  assert.match(source, /return `\$\{start\}…\$\{words\.at\(-1\)\}`/)
-  assert.match(source, /title=\{displayText\}/)
-  assert.doesNotMatch(source, /subtitle="Quote"/)
-})
-
-test('the shared chat shell owns the selection toolbar for host and internal chat surfaces', () => {
-  const chatInputSource = readFileSync(
-    new URL('../../../packages/chat-ui/src/composer/ChatInput.tsx', import.meta.url),
-    'utf8',
-  )
-  const surfaceSource = readFileSync(
-    new URL('../../src/renderer/features/chat/components/chat-surface.tsx', import.meta.url),
-    'utf8',
-  )
-  const internalChatSource = readChatPageSource(
-    'use-chat-transcript.tsx', 'use-chat-attachments.tsx', 'use-chat-composer-state.ts',
-    'use-chat-session.ts', 'use-chat-composer.tsx', 'use-chat-submission.ts',
-    'use-chat-queue.ts', 'chat-message-content.ts', 'main.tsx',
-  )
-  const preloadSource = readFileSync(
-    new URL('../../src/preload/contentview-keybindings.ts', import.meta.url),
-    'utf8',
-  )
-
-  assert.match(
-    surfaceSource,
-    /export function ChatSurfaceCore[\s\S]*<ChatTextSelectionToolbar[\s\S]*messagesContent=\{\([\s\S]*<ChatLinkNavigationBoundary>[\s\S]*\{messagesContent\}/,
-  )
-  assert.match(
-    chatInputSource,
-    /attachmentItem\.kind === 'quote'[\s\S]*<QuoteReferenceCard/,
-  )
-  assert.match(internalChatSource, /<ChatScrollableTranscript/)
-  assert.match(internalChatSource, /loadChatPageState\(nextChatId, surfaceId\)/)
-  assert.match(internalChatSource, /setQuoteAttachments\(stored\?\.composer\.quoteAttachments/)
-  assert.match(internalChatSource, /handleAddSelectionToChat[\s\S]*addQuoteAttachment\(text\)/)
-  assert.match(
-    surfaceSource,
-    /onAskInSideChat=\{controller\.textSelectionActions\.onAskInSideChat\}/,
-  )
-  assert.match(
-    internalChatSource,
-    /handleAskSelectionInSideChat[\s\S]*saveSideChatSelectionDraft\(text\)[\s\S]*sendChatSurfaceOpenSideChat\(post, sideChatId\)/,
-  )
-  assert.match(internalChatSource, /onAskInSideChat: handleAskSelectionInSideChat/)
-  // A side chat is born as an inherited split, which skips the stored-state
-  // restore; the composer must still pick up the quote saved for it.
-  assert.match(
-    internalChatSource,
-    /useState<ChatSurfaceQuoteAttachment\[\]>\(\s*\(\) => loadChatPageState\(chatId, surfaceId\)\?\.composer\.quoteAttachments \?\? \[\],/,
-  )
-  assert.match(internalChatSource, /mergeQuoteAttachmentsIntoFeature/)
-  assert.match(internalChatSource, /buildChatQuoteContext/)
-  assert.doesNotMatch(internalChatSource, /appendChatTextSelectionToDraft/)
-  assert.doesNotMatch(preloadSource, /text.selection|TextSelection/)
+  assert.equal(middleTruncateText('  short   quote '), 'short quote')
+  assert.equal(middleTruncateText('x'.repeat(30)), `${'x'.repeat(8)}…${'x'.repeat(8)}`)
+  assert.equal(middleTruncateText('one twothreefourfivesixseven'), 'one…twothreefourfivesixseven')
 })

@@ -1,33 +1,21 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { runInNewContext } from 'node:vm'
 import test from 'node:test'
-import ts from 'typescript'
-import { AgentTabsOwnershipStore } from '../../src/shared/tabs/agent-tabs-ownership-store'
-import { onWindowClosed } from '../../src/main/browser-runtime/window-lifetime'
+import '../helpers/electron.ts'
+import type { NativeAgentTabsRegistryDeps } from '../../src/main/features/browser-harness/agent-tabs/native-agent-tabs-registry.ts'
+
+// Runs the real registry. It installs its Electron observers once per process,
+// so every test shares one application and one set of live web contents.
+const api = await import('../../src/main/features/browser-harness/agent-tabs/native-agent-tabs-registry.ts')
+
+const app = new EventEmitter()
+const contents = new Map<number, EventEmitter & { id: number }>()
+const electron = {
+  app, webContents: { getAllWebContents: () => [...contents.values()], fromId: (id: number) => contents.get(id) },
+} as unknown as NativeAgentTabsRegistryDeps
 
 function fixture() {
-  const app = new EventEmitter()
-  const nativeAgentTabOwnership = new AgentTabsOwnershipStore()
-  const contents = new Map<number, EventEmitter & { id: number }>()
-  const file = resolve(import.meta.dirname, '../../src/main/features/browser-harness/agent-tabs/native-agent-tabs-registry.ts')
-  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const module = { exports: {} as typeof import('../../src/main/features/browser-harness/agent-tabs/native-agent-tabs-registry') }
-  runInNewContext(compiled, { module, exports: module.exports, console,
-    require: (id: string) => {
-      if (id === 'electron') return { app, webContents: {
-        getAllWebContents: () => [...contents.values()], fromId: (id: number) => contents.get(id),
-      } }
-      if (id === './native-agent-tab-ownership.ts') return { nativeAgentTabOwnership }
-      if (id === '@main/browser-runtime/window-lifetime') return { onWindowClosed }
-      throw Error(`Unexpected dependency: ${id}`)
-    },
-  }, { filename: file })
-  const api = module.exports
+  contents.clear()
   const window = (ids: number[]) => {
     const value = Object.assign(new EventEmitter(), { ids, reads: 0, dead: false,
       isDestroyed() { return this.dead },
@@ -36,7 +24,7 @@ function fixture() {
       hasBrowserTab(id: number) { return this.ids.includes(id) },
       getBrowserTab(id: number) { return this.ids.includes(id) ? { id } : null },
     })
-    const off = api.registerNativeAgentTabsWindow(value as never, { inheritPopup() {} } as never)
+    const off = api.registerNativeAgentTabsWindow(value as never, { inheritPopup() {} } as never, electron)
     return { value, off, change: () => value.emit('browser-tab-model-changed'),
       projection: () => api.agentTabsProjection(value as never) }
   }

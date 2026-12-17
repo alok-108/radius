@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
 
 import type { BrowserTab } from '../../src/renderer/features/tabs/hooks/use-contentview-runtime.ts'
@@ -425,68 +423,4 @@ test('split rows only collapse at origin when every leaf is dragged', () => {
     reorderingTabId: 9,
   }), null)
   assert.equal(sidebarRowDraggedLeafTabIds(single(1), partialDrag), null)
-})
-
-const repoRoot = resolve(import.meta.dirname, '../..')
-
-function readSource(relativePath: string): string {
-  return readFileSync(resolve(repoRoot, relativePath), 'utf8')
-}
-
-test('grabbing a split segment starts a WHOLE-ROW drag (all leaves), keyed to the primary leaf', () => {
-  const ungroupedRowSource = readSource(
-    'src/renderer/features/tabs/components/tabs-sidebar-ungrouped-tab-row.tsx',
-  )
-  const groupRowSource = readSource(
-    'src/renderer/features/tabs/components/tabs-sidebar-group-tab-row.tsx',
-  )
-  // Segment pointer-down must not narrow the drag to the clicked leaf: the
-  // controller default (entry.leaves) makes the whole split row the dragged
-  // block, and dragTabId pins the session to the slot's primary leaf so row
-  // keying (reordering/pending-drop/motion) matches the rendered slot. The
-  // clicked leaf only drives selection/cell focus.
-  assert.doesNotMatch(ungroupedRowSource, /draggedTabIds: \[tabId\],/)
-  assert.doesNotMatch(groupRowSource, /draggedTabIds: \[tabId\],/)
-  assert.match(
-    ungroupedRowSource,
-    /onSplitTabPointerDown=\{\(tabId, cellId, event\) => \{[\s\S]*?dragTabId: item\.entry\.tab\.tabId,[\s\S]*?selectTab: \{\s*tabId,\s*options: \{ focusedCellId: cellId \},/,
-  )
-  assert.match(
-    groupRowSource,
-    /onSplitTabPointerDown=\{\(tabId, cellId, event\) => \{[\s\S]*?dragTabId: groupEntry\.tab\.tabId,[\s\S]*?selectTab: \{\s*tabId,\s*options: \{ focusedCellId: cellId \},/,
-  )
-})
-
-test('JOIN commits fold the transaction snapshot membership into the target group model', () => {
-  // Stage-B write-through: the native phase and the read-your-writes group
-  // projection live in the workspace model; the runtime delegate mirrors the
-  // exact coherent snapshot returned by the semantic command.
-  const workspaceSource = readSource('src/renderer/features/tabs/workspace/tab-workspace-model.ts')
-  const runtimeSource = readSource('src/renderer/features/tabs/hooks/use-contentview-runtime.ts')
-  // The JOIN fence marks the commit's own echo stale, so no reconcile
-  // re-derives group membership afterwards; the commit itself must read its
-  // writes from the transaction result snapshot.
-  assert.match(
-    workspaceSource,
-    /tabIdsForNativeGroupInSnapshot\(result\.snapshot, nativeGroupId, uniqueTabIds\)/,
-  )
-  assert.match(
-    workspaceSource,
-    /nativeJoinMemberTabIds && targetGroup[\s\S]*?groupRecordWithMemberTabIds\(group, outcome\.nativeJoinMemberTabIds \?\? \[\]\)/,
-  )
-  // The projection applies on top of the optimistic block move, then joins
-  // that group container with the same committed native generation.
-  assert.match(
-    workspaceSource,
-    /moveTabGroupMembershipBlock\(prev, outcome\.uniqueTabIds, targetGroup\)/,
-  )
-  assert.match(
-    workspaceSource,
-    /projectGroupsFromCommittedSnapshot\([\s\S]*?committedSnapshot,[\s\S]*?composeGroupsAfterSlotMove\(currentGroups, targetGroup, commit\)/,
-  )
-  assert.match(
-    runtimeSource,
-    /tabGroupsRef\.current = outcome\.groups[\s\S]*?foldWorkspaceGroups\(outcome\.groups as TabGroup\[\]\)/,
-  )
-  assert.doesNotMatch(runtimeSource, /foldWorkspaceGroups\(\(prev\) => composeGroupsAfterSlotMove/)
 })

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import console from 'node:console'
 import { createRequire, isBuiltin } from 'node:module'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -104,6 +104,6 @@ for (const mode of ['renderer', 'main']) test(`production AppKit boot is usable 
   console.log('Headless AppKit evidence: ' + dir)
   assert.doesNotMatch(output, /HEADLESS_APPKIT_UNHANDLED/, output.slice(-6000))
   assert(completed && termination.code === 0 && termination.signal === null, output.slice(-6000))
-  const report = JSON.parse(await readFile(join(dir, 'result.json'), 'utf8'))
+  const report = require(join(dir, 'result.json'))
   assert.equal(report.passed, true, JSON.stringify(report))
 })

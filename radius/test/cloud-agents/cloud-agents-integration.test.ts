@@ -520,7 +520,8 @@ describe('Radius Phase 2 & Phase 3 integration', () => {
     }
   })
 
-  it('sends launch_radius RPC and rejects pending WebRTC offers on timeout or disconnect', async () => {
+  it('sends launch_radius RPC and rejects pending WebRTC offers on timeout or disconnect', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const handlers: { onMsg?: (data: string) => void; onClose?: () => void } = {}
     const sentMethods: string[] = []
     const transport = createCloudRelayHostTransport({
@@ -554,7 +555,9 @@ describe('Radius Phase 2 & Phase 3 integration', () => {
     assert.deepEqual(sentMethods, ['launch_radius'])
 
     const rtc1 = await transport.openWebRtcSignaling!()
-    await assert.rejects(rtc1.sendOffer('v=0\r\n', 40), /Timed out waiting for Cloud VM WebRTC answer/)
+    const timedOut = assert.rejects(rtc1.sendOffer('v=0\r\n', 40), /Timed out waiting for Cloud VM WebRTC answer/)
+    t.mock.timers.tick(40)
+    await timedOut
     rtc1.close()
 
     const rtc2 = await transport.openWebRtcSignaling!()

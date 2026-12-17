@@ -25,7 +25,7 @@ async function builtLoader(t) {
   })
   const chunks = (Array.isArray(result) ? result[0] : result).output
   assert(!chunks.some(chunk => chunk.fileName.endsWith('.wasm')), 'the production loader must not need a separate Wasm fetch')
-  assert(chunks.some(chunk => chunk.type === 'chunk' && chunk.isDynamicEntry && chunk.code.includes('data:application/wasm;base64,')),
+  assert(chunks.some(chunk => chunk.type === 'chunk' && chunk.isDynamicEntry && /data:application\/wasm;base64,/.test(chunk.code)),
     'keep the engine bytes in a lazy asset module, not every closed chat dock')
   return { engine: await import(pathToFileURL(join(output, 'engine.mjs')).href), output }
 }

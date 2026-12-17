@@ -37,8 +37,8 @@ test('native fork text gate with the real Rampart utility worker', { timeout: 24
   await symlink(join(root, 'node_modules'), join(dir, 'node_modules'), 'dir')
   await mkdir(join(dir, 'resources'))
   await symlink(join(root, 'resources/rampart'), join(dir, 'resources/rampart'), 'dir')
-  await build({ entryPoints: [join(root, 'src/main/features/rampart/model-worker.ts')], bundle: true,
-    platform: 'node', format: 'cjs', packages: 'external', outfile: join(dir, 'rampart-model-worker.js') })
+  await build({ stdin: { resolveDir: root, contents: `export * from './src/main/features/rampart/model-worker.ts'` },
+    bundle: true, platform: 'node', format: 'cjs', packages: 'external', outfile: join(dir, 'rampart-model-worker.js') })
   await build({ stdin: { resolveDir: root, contents: `export { NativeTextPaintGateService } from './src/main/features/rampart/native-text-gate'; export { RampartModelService } from './src/main/features/rampart/model-service'; export { toggleRampartPreview } from './src/main/features/rampart/preview-service';` },
     bundle: true, platform: 'node', format: 'cjs', external: ['electron'], outfile: join(dir, 'controller.cjs') })
   await copyFile(join(import.meta.dirname, process.env.RAMPART_NATIVE_INK === '1' ? 'fixtures/native-ink-electron.cjs' : 'fixtures/native-gate-electron.cjs'), join(dir, 'fixture.cjs'))

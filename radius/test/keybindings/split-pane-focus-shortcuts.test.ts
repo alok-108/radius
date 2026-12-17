@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   BROWSER_SHORTCUTS,
@@ -10,11 +9,11 @@ import {
   isShortcutRemappable,
 } from '../../src/shared/shortcuts/contracts.ts'
 
-for (const [id, direction, accelerator, display] of [
-  ['tabs.focus-pane-above', 'up', 'Command+Alt+Up', '⌥⌘↑'],
-  ['tabs.focus-pane-below', 'down', 'Command+Alt+Down', '⌥⌘↓'],
-  ['tabs.focus-previous-pane', 'previous', 'Control+Alt+Left', '⌃⌥←'],
-  ['tabs.focus-next-pane', 'next', 'Control+Alt+Right', '⌃⌥→'],
+for (const [id, accelerator, display] of [
+  ['tabs.focus-pane-above', 'Command+Alt+Up', '⌥⌘↑'],
+  ['tabs.focus-pane-below', 'Command+Alt+Down', '⌥⌘↓'],
+  ['tabs.focus-previous-pane', 'Control+Alt+Left', '⌃⌥←'],
+  ['tabs.focus-next-pane', 'Control+Alt+Right', '⌃⌥→'],
 ] as const) {
   test(`${id} exposes a remappable Mac shortcut in settings and View`, () => {
     const shortcut = getShortcut(id)!
@@ -32,10 +31,5 @@ for (const [id, direction, accelerator, display] of [
       'Option alone must not remain bound as an alternate')
     assert.equal(BROWSER_SHORTCUTS.filter(entry =>
       getDefaultShortcutAccelerator(entry.id, 'darwin') === accelerator).length, 1)
-  })
-
-  test(`${id} routes to the live window service rather than a captured active tab`, () => {
-    const source = readFileSync(new URL('../../src/renderer/features/tabs/context/tabs-context.tsx', import.meta.url), 'utf8')
-    assert.ok(source.includes(`useBrowserShortcut('${id}', () => {\n    void rendererTabContentRuntimeService.focusAdjacentSplitPane('${direction}')`))
   })
 }

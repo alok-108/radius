@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { isIP } from 'node:net'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import * as channels from '../../src/shared/tabs/group-metadata-contracts'
-import { loadSourceDeclarations } from '../helpers/source-declarations'
+import { invokeFrom, resetElectron, sendFrom } from '../helpers/electron.ts'
+import type { TabGroupMetadataDeps } from '../../src/main/lib/tabs/tab-group-metadata.ts'
+
+// A development build trusts the host document served from this URL.
+const HOST_DOCUMENT_URL = 'http://localhost:5180/index.html'
+process.env.ELECTRON_RENDERER_URL = HOST_DOCUMENT_URL
+
+// Runs the real tab-group metadata handlers against the Electron stand-in,
+// with the profile, auth, network and clock they reach for passed in.
+const { generateNativeTabGroupMetadata, inputTitle, registerTabGroupMetadataHandlers, safeBackendUrl } =
+  await import('../../src/main/lib/tabs/tab-group-metadata.ts')
 
 const empty = { title: null, emoji: null }
 const request = { requestId: 'request-1', tabIds: [1, 2], nativeGroupId: 9 }
@@ -18,7 +25,7 @@ function deferred<T>() {
 
 function harness(options: { token?: () => Promise<string | null>; fetch?: (url: string, init: RequestInit) => Promise<unknown> } = {}) {
   const profileSession = {}
-  const frame = { url: 'file:///app/renderer/index.html' }
+  const frame = { url: HOST_DOCUMENT_URL }
   const sender = Object.assign(new EventEmitter(), { id: 40, mainFrame: frame, isDestroyed: () => false })
   const event = { sender, senderFrame: frame }
   const profile = { id: 'normal', partition: 'persist:normal', offTheRecord: false }
@@ -35,54 +42,42 @@ function harness(options: { token?: () => Promise<string | null>; fetch?: (url: 
     getBrowserTabGroups: () => [group], getBrowserTab: (id: number) => tabs.get(id) })
   const state = { privateWindow: false, privateProfile: false, missingProfile: false, authCalls: 0, allowed: true }
   const calls: Array<{ url: string; init: RequestInit }> = []
-  type Handler = (event: unknown, request: unknown) => Promise<channels.GenerateTabGroupMetadataResponse>
-  const handlers = new Map<string, Handler>()
-  const listeners = new Map<string, (event: unknown, request: unknown) => void>()
   const timers = new Map<number, () => void>()
   let nextTimer = 0
-  const { registerTabGroupMetadataHandlers, generateNativeTabGroupMetadata, safeBackendUrl, inputTitle } = loadSourceDeclarations(
-    'src/main/lib/tabs/tab-group-metadata.ts',
-    ['DEADLINE_MS', 'MAX_IN_FLIGHT', 'MAX_TABS', 'emptyMetadata', 'validRequest', 'trustedWindow', 'groupTitleHostIsTrusted',
-      'publicHostname', 'inputTitle', 'collectTabs', 'collectWindowTabs', 'safeBackendUrl', 'readBoundedJson', 'fetchField',
-      'nativePending', 'generateNativeTabGroupMetadata', 'registerTabGroupMetadataHandlers'],
-    {
-      ...channels, isIP, join, pathToFileURL, __dirname: '/app/main', app: { isPackaged: true },
-      BrowserWindow: { fromWebContents: (value: unknown) => value === sender ? owner : null },
-      getProfileWindowManager: () => ({ getWindowProfileId: () => state.missingProfile ? null : profile.id }),
-      getProfileRegistry: () => ({ getProfile: () => profile }),
-      getPrivateBrowsingProfileForWindow: () => state.privateWindow ? {} : null,
-      isPrivateBrowsingProfileId: () => state.privateProfile,
-      session: { fromPartition: () => profileSession },
-      backendBaseUrl: () => 'https://backend.example.com/configured-prefix',
-      getWorkOSAuthAccessToken: () => { state.authCalls++; return options.token?.() ?? Promise.resolve('workos-access-token') },
-      net: { fetch: async (url: string, init: RequestInit) => {
-        calls.push({ url, init })
-        const response = options.fetch ? await options.fetch(url, init)
-          : { ok: true, json: async () => url.endsWith('-title') ? { title: 'Research' } : { emoji: '🔎' } }
-        if (response instanceof Response) return response
-        const fake = response as { ok: boolean; json: () => Promise<unknown> }
-        return new Response(JSON.stringify(await fake.json()), { status: fake.ok ? 200 : 500 })
-      } },
-      ipcMain: {
-        handle: (name: string, fn: Handler) => handlers.set(name, fn),
-        on: (name: string, fn: (event: unknown, request: unknown) => void) => listeners.set(name, fn),
-        removeHandler: (name: string) => handlers.delete(name),
-        removeListener: (name: string) => listeners.delete(name),
-      },
-      setTimeout: (callback: () => void, ms: number) => {
-        assert.equal(ms, 8_000)
-        timers.set(++nextTimer, callback)
-        return nextTimer
-      },
-      clearTimeout: (id: number) => timers.delete(id),
+  const deps = {
+    BrowserWindow: { fromWebContents: (value: unknown) => value === sender ? owner : null },
+    backendBaseUrl: () => 'https://backend.example.com/configured-prefix',
+    clearTimeout: (id: number) => { timers.delete(id) },
+    getPrivateBrowsingProfileForWindow: () => state.privateWindow ? {} : null,
+    getProfileRegistry: () => ({ getProfile: () => profile }),
+    getProfileWindowManager: () => ({ getWindowProfileId: () => state.missingProfile ? null : profile.id }),
+    getWorkOSAuthAccessToken: () => { state.authCalls++; return options.token?.() ?? Promise.resolve('workos-access-token') },
+    isPrivateBrowsingProfileId: () => state.privateProfile,
+    net: { fetch: async (url: string, init: RequestInit) => {
+      calls.push({ url, init })
+      const response = options.fetch ? await options.fetch(url, init)
+        : { ok: true, json: async () => url.endsWith('-title') ? { title: 'Research' } : { emoji: '🔎' } }
+      if (response instanceof Response) return response
+      const fake = response as { ok: boolean; json: () => Promise<unknown> }
+      return new Response(JSON.stringify(await fake.json()), { status: fake.ok ? 200 : 500 })
+    } },
+    session: { fromPartition: () => profileSession },
+    setTimeout: (callback: () => void, ms: number) => {
+      assert.equal(ms, 8_000)
+      timers.set(++nextTimer, callback)
+      return nextTimer
     },
-  )
-  const dispose = registerTabGroupMetadataHandlers()
-  return { sender, event, owner, profile, group, tabs, state, calls, timers, dispose, safeBackendUrl, inputTitle,
-    invoke: (value: unknown = request, source: unknown = event) => handlers.get(channels.TAB_GROUP_METADATA_GENERATE_CHANNEL)!(source, value),
-    invokeNative: (value: unknown = request, signal = new AbortController().signal) =>
-      generateNativeTabGroupMetadata(owner, value, signal, () => state.allowed),
-    cancel: (id = request.requestId, source: unknown = event) => listeners.get(channels.TAB_GROUP_METADATA_CANCEL_CHANNEL)!(source, id),
+  } as unknown as TabGroupMetadataDeps
+  resetElectron()
+  const dispose = registerTabGroupMetadataHandlers(deps)
+  return { sender, event, owner, profile, group, tabs, state, calls, timers, dispose,
+    invoke: (value: unknown = request, source: unknown = event) =>
+      invokeFrom(source as typeof event, channels.TAB_GROUP_METADATA_GENERATE_CHANNEL, value) as Promise<channels.GenerateTabGroupMetadataResponse>,
+    invokeNative: (value: unknown = request, signal = new AbortController().signal) => generateNativeTabGroupMetadata(
+      owner as unknown as Parameters<typeof generateNativeTabGroupMetadata>[0],
+      value as channels.GenerateTabGroupMetadataRequest, signal, () => state.allowed, deps),
+    cancel: (id = request.requestId, source: unknown = event) =>
+      sendFrom(source as typeof event, channels.TAB_GROUP_METADATA_CANCEL_CHANNEL, id),
     expire: () => { for (const expire of [...timers.values()]) expire() },
   }
 }
@@ -230,7 +225,7 @@ test('private, unknown-profile, non-host, navigated, and subframe senders fail b
     h => { h.profile.offTheRecord = true }, h => { h.profile.partition = 'private-profile-a' },
     h => { h.state.missingProfile = true }, h => { h.owner.webContents = {} as typeof h.sender },
     h => { h.event.senderFrame.url = 'https://attacker.com/' },
-    h => { h.event.senderFrame = { url: 'file:///app/renderer/index.html' } },
+    h => { h.event.senderFrame = { url: HOST_DOCUMENT_URL } },
   ]
   for (const mutate of mutations) {
     const h = harness(); mutate(h)
@@ -288,24 +283,20 @@ test('malformed requests and selections larger than eight never reach auth', asy
 })
 
 test('input titles obey UTF-16 bounds without breaking graphemes and drop Unicode controls', () => {
-  const h = harness()
-  assert.equal(h.inputTitle('👩🏽‍💻'.repeat(30)), '👩🏽‍💻'.repeat(17))
-  assert.ok(h.inputTitle('👩🏽‍💻'.repeat(30)).length <= 120)
-  assert.equal(h.inputTitle('a'.repeat(119) + 'e\u0301'), 'a'.repeat(119))
-  assert.equal(h.inputTitle('\u0085a\u009fb\ud800 c'), 'a b c')
-  h.dispose()
+  assert.equal(inputTitle('👩🏽‍💻'.repeat(30)), '👩🏽‍💻'.repeat(17))
+  assert.ok(inputTitle('👩🏽‍💻'.repeat(30)).length <= 120)
+  assert.equal(inputTitle('a'.repeat(119) + 'e\u0301'), 'a'.repeat(119))
+  assert.equal(inputTitle('\u0085a\u009fb\ud800 c'), 'a b c')
 })
 
 test('backend token transport requires HTTPS except loopback development', () => {
-  const h = harness()
   for (const url of ['http://example.com', 'http://192.168.1.1', 'ftp://example.com',
-    'https://user:pass@example.com', 'not-a-url']) assert.equal(h.safeBackendUrl(url, false), null)
-  assert.equal(h.safeBackendUrl('https://backend.example.com', true), 'https://backend.example.com/')
+    'https://user:pass@example.com', 'not-a-url']) assert.equal(safeBackendUrl(url, false), null)
+  assert.equal(safeBackendUrl('https://backend.example.com', true), 'https://backend.example.com/')
   for (const url of ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://[::1]:3000']) {
-    assert.ok(h.safeBackendUrl(url, false))
-    assert.equal(h.safeBackendUrl(url, true), null)
+    assert.ok(safeBackendUrl(url, false))
+    assert.equal(safeBackendUrl(url, true), null)
   }
-  h.dispose()
 })
 
 test('oversized, invalid JSON, non-object and HTTP-error responses preserve the other result', async () => {

@@ -1,8 +1,5 @@
-import * as shellSummaryModule from '../../../../packages/chat-core/src/agent/shell-command-summary.ts'
+import { searchQueryFromShellCommand, summarizeShellCommand } from '../../../../packages/chat-core/src/agent/shell-command-summary.ts'
 import { CodexCanonicalEventNormalizer } from '../../../src/main/lib/codex/codex-canonical-events.ts'
-
-const { searchQueryFromShellCommand, summarizeShellCommand } =
-  (Reflect.get(shellSummaryModule, 'default') ?? shellSummaryModule) as typeof shellSummaryModule
 
 const mode = process.argv[2]
 

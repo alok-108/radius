@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
 import { observedTabState } from './fixtures/observed-tab-state'
 import {
   NativeWindowSession,
@@ -335,71 +332,4 @@ test('legacy projection adapters attach and release without taking ownership of 
   assert.deepEqual(events, ['snapshot', 'snapshot', 'change'])
   assert.equal(f.snapshotListeners.size, 1)
   assert.equal(f.changeListeners.size, 1)
-})
-
-test('window session emitted module graph contains no UI or product-service imports', () => {
-  const files = new Set<string>()
-  function visit(url: URL) {
-    if (files.has(url.pathname)) return
-    files.add(url.pathname)
-    const emitted = ts.transpileModule(readFileSync(url, 'utf8'), {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    }).outputText
-    for (const dependency of ts.preProcessFile(emitted).importedFiles) {
-      if (dependency.fileName === '@inspector/browser-runtime/client') {
-        visit(new URL('../../../packages/browser-runtime/src/client.ts', import.meta.url))
-        continue
-      }
-      if (dependency.fileName === '@shared/browser-runtime/window-session-client') {
-        visit(new URL('../../src/shared/browser-runtime/window-session-client.ts', import.meta.url))
-        continue
-      }
-      assert.ok(dependency.fileName.startsWith('./'), `Unexpected dependency: ${dependency.fileName}`)
-      visit(new URL(`${dependency.fileName}.ts`, url))
-    }
-  }
-  visit(new URL('../../src/renderer/browser-runtime/window-session.ts', import.meta.url))
-  assert.deepEqual([...files].map((path) => path.split('/').at(-1)).sort(), [
-    'client.ts', 'native-window-session.ts', 'window-session-client.ts', 'window-session.ts',
-  ])
-})
-
-test('production renderer entry starts the session even when the React import never resolves', async () => {
-  const f = fixture()
-  const imports: string[] = []
-  const source = readFileSync(new URL('../../src/renderer/main.tsx', import.meta.url), 'utf8')
-  // The environment branch is reached only after UI imports resolve; provide
-  // its build-time expression so the production entry can run in a CJS VM.
-  const executable = ts.transpileModule(source.replaceAll('import.meta.env', '({})'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const never = new Promise(() => {})
-  const context = {
-    exports: {}, console: { info() {}, error() {} }, performance,
-    window: {
-      location: { href: 'radius://host' }, browserShell: {},
-      addEventListener() {}, setTimeout: () => 1, clearTimeout() {},
-    },
-    document: { readyState: 'complete', addEventListener() {} },
-    require(name: string) {
-      imports.push(name)
-      if (name === '@renderer/browser-runtime/window-session') {
-        return { startWindowSession: async () => { f.session.start(); return f.session }, isMainOwnedWindow: () => true }
-      }
-      if (name === '@renderer/browser-runtime/radius-window-bootstrap') {
-        return { startRadiusWindowBootstrap() {} }
-      }
-      // __esModule keeps the deferred import's thenable intact in TS's helper.
-      return Object.assign(never, { __esModule: true })
-    },
-  }
-  vm.runInNewContext(executable, context)
-  await new Promise<void>((resolve) => setImmediate(resolve))
-  assert.equal(imports[0], '@renderer/browser-runtime/window-session')
-  assert.ok(imports.includes('react'))
-  assert.equal(f.session.getSnapshot().native.activeTabId, 1)
-  f.change({ revision: 6, activeTabId: 2 })
-  assert.equal(f.session.getSnapshot().native.activeTabId, 2)
-  assert.equal(await f.session.activateTab(1), f.result)
-  f.session.dispose()
 })

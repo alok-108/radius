@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
+import '../helpers/electron.ts'
 import { BrowserImportSkipped, createBrowserImportSkip } from '../../src/main/features/profiles/import/browser-import-skip'
 import { ImportContext } from '../../src/main/features/settings/import-data/context'
-import type { BrowserImportWizardOutcome } from '../../src/main/features/nux/nux-import-coordinator'
+import type { BrowserImportWizardDeps } from '../../src/main/features/profiles/import/browser-import-dialog.ts'
 import { runNuxImportAttempt } from '../../src/main/features/nux/nux-import-coordinator'
+
+const { runBrowserImportWizardWithOutcome } = await import('../../src/main/features/profiles/import/browser-import-dialog.ts')
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void
@@ -14,16 +14,12 @@ const deferred = <T,>() => {
   return { promise, resolve }
 }
 const tick = () => new Promise(resolve => setImmediate(resolve))
-const source = readFileSync(new URL('../../src/main/features/profiles/import/browser-import-dialog.ts', import.meta.url), 'utf8')
-const code = ts.transpileModule(source.slice(source.indexOf('export async function runBrowserImportWizardWithOutcome(')),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-
 // Execute the production wizard and its safe-boundary checks. Only IO is
 // synthetic; no real source files, credentials, native stores or windows.
 function fixture(overrides: Record<string, unknown> = {}) {
   const events: string[] = []
   const controller = new AbortController()
-  const profile = { id:'source', browser:'dia', profileName:'Work', profilePath:'/fixture', userDataPath:'/fixture', warnings:[], supportedSurfaces:[] }
+  const profile = { id:'source', browser:'dia', browserName:'Dia', profileName:'Work', profilePath:'/fixture', userDataPath:'/fixture', warnings:[], supportedSurfaces:[], availability:[] }
   const imported = { id:'imported', name:'Work', partition:'fixture' }
   const discovered = { profiles:[profile], warnings:[] }
   let current = true, dialogs = 0
@@ -42,36 +38,27 @@ function fixture(overrides: Record<string, unknown> = {}) {
     preparePreview:async()=>({spaces:[{id:'space'}]}),
     publish:()=>events.push('publish'), dispose:async()=>{events.push('dispose-staging')},
   }
-  const context: Record<string, unknown> = {
-    exports:{}, BrowserImportSkipped, createBrowserImportSkip, Date, Set, Map, console,
-    app:{isPackaged:true}, dialog:{showMessageBox:async()=>({response:0})},
+  const deps = {
     ImportContext: class { async dispose(){events.push('dispose-context')} },
-    createMacNativeSettingsBridge:()=>bridge,
-    discoverBrowserImportsInBackground:async()=>discovered,
-    captureBrowserImportFlowEvent:()=>{},
-    buildBrowserCards:()=>[{browser:'dia',profiles:[{id:'source'}]}],
-    resolveBrowserShellAssetPath:()=>'', waitForImportProgressPaint:async()=>{},
-    progressItemsForProfiles:()=>[],
-    refreshDiaPinnedTabsForSelectedProfiles:async(profiles:unknown)=>({profiles,warnings:[]}),
-    expandDiaImportSpaces:(profiles:unknown)=>profiles,
-    attachDiaTabFavicons:async(profiles:unknown)=>profiles,
     addImportAppearance:async(value:unknown)=>value,
-    preferredChromeImportProfile:()=>profile,
-    isChromiumImportSource:()=>true,
-    targetImportProfileName:()=> 'Work', sourcePathForImportInput:()=>'/fixture',
+    browserImportFidelityWarnings:()=>[],
+    captureBrowserImportFlowEvent:()=>{},
+    chooseBrowserImportRecovery:async()=>({}),
+    createMacNativeSettingsBridge:()=>bridge,
     createPreparedBrowserImport:()=>prepared,
-    prepareBrowserImportSource:(value:unknown)=>value,browserImportFidelityWarnings:()=>[],
-    runBrowserImport:async()=>{events.push('transfer');return {profiles:[{profile:imported,spaceId:'space',summary:{success:true}}],warnings:[]}},
-    readImportInBackground:async()=>({maps:new Map(),arc:new Map()}),
-    browserImportOutcomeFromRun:()=>({status:'success'}),
-    importedProfileForSource:()=>imported,
-    prioritizeImportedProfiles:(profiles:unknown)=>profiles,
-    duringNativeModal:<T,>(run:()=>T)=>run(),
+    dialog:{showMessageBox:async()=>({response:0})},
+    discoverBrowserImportsInBackground:async()=>discovered,
+    discoverBrowserImportsWithGrantedAccess:async()=>discovered,
+    getSpaceRegistry:()=>{throw Error('A NUX import stays in its prepared store')},
+    prepareBrowserImportSource:(value:unknown)=>value,
+    readImportInBackground:async()=>({maps:{byUrl:new Map(),byOrigin:new Map(),byHost:new Map()},arc:new Map()}),
+    refreshDiaPinnedTabsForSelectedProfiles:async(profiles:unknown)=>({profiles,warnings:[]}),
+    runBrowserImport:async()=>{events.push('transfer');return {profiles:[{profile:imported,spaceId:'space',summary:{success:true,warnings:[]}}],warnings:[]}},
+    unlockChromiumImportTabs:async(value:unknown)=>value,
+    waitForImportProgressPaint:async()=>{},
     ...overrides,
-  }
-  runInNewContext(code,context)
-  const run = () => (context.exports as {runBrowserImportWizardWithOutcome:(options:unknown)=>Promise<BrowserImportWizardOutcome>})
-    .runBrowserImportWizardWithOutcome({presentationMode:'nux',skipSignal:controller.signal,isCurrent:()=>current})
+  } as unknown as BrowserImportWizardDeps
+  const run = () => runBrowserImportWizardWithOutcome({presentationMode:'nux',skipSignal:controller.signal,isCurrent:()=>current},deps)
   return {events,controller,bridge,prepared,discovered,imported,run,setCurrent:(value:boolean)=>{current=value}}
 }
 

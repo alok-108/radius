@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -49,14 +49,9 @@ import {
 } from '../../src/renderer/features/chat/runtime/browser-shell-runtime-provider-data.ts'
 import type { ToolDefinition } from '../../src/main/lib/pi/runtime-extension/types.ts'
 
+// The generated copy names the manifest it was generated from, relative to radius/.
 const CURSOR_AGENT_HARNESS_MANIFEST_PATH = fileURLToPath(
-  new URL('../../src/main/extensions/agent-harnesses/cursor/manifest.yaml', import.meta.url),
-)
-const INTERNAL_CHAT_PAGE_PATH = fileURLToPath(
-  new URL('../../src/renderer/internal-pages/chat/use-chat-model-controls.ts', import.meta.url),
-)
-const CURSOR_AGENT_RUNNER_PATH = fileURLToPath(
-  new URL('../../src/main/lib/cursor/cursor-agent-runner.ts', import.meta.url),
+  new URL(`../../${cursorAgentHarnessManifestSourceLabel}`, import.meta.url),
 )
 
 type CursorToolResultObject = {
@@ -785,9 +780,7 @@ test('cursor catalog declares ask mode unsupported; selector options grey it wit
   const catalog = createCursorAgentModelCatalog()
   assert.deepEqual(catalog.permissions, { unsupportedModes: ['ask'] })
 
-  const { permissionOptionsForRuntimeProvider } = await import(
-    '../../src/renderer/features/chat/runtime/permission-options.tsx'
-  )
+  const { permissionOptionsForRuntimeProvider } = await import('../../src/renderer/features/chat/runtime/permission-options.tsx')
   const cursorOptions = permissionOptionsForRuntimeProvider(CURSOR_AGENT_PROVIDER_ID)
   const ask = cursorOptions.find((option) => option.id === 'ask')
   assert.equal(ask?.disabled, true)
@@ -809,9 +802,8 @@ test('runtime selection preserves shared permissions and clamps Cursor at execut
   // Persisted state keeps the user's shared choice so switching away from
   // Cursor can restore it. The execution copy still protects the harness
   // from modes it cannot honor.
-  const { resolveBrowserShellRuntimeSelection, runtimeSelectionForProviderExecution } = await import(
-    '../../src/renderer/features/chat/runtime/browser-shell-runtime-selection.ts'
-  )
+  const runtimeSelection = await import('../../src/renderer/features/chat/runtime/browser-shell-runtime-selection.ts')
+  const { resolveBrowserShellRuntimeSelection, runtimeSelectionForProviderExecution } = runtimeSelection
   const cursorSelection = resolveBrowserShellRuntimeSelection({
     patch: {
       provider: CURSOR_AGENT_PROVIDER_ID,
@@ -832,17 +824,20 @@ test('runtime selection preserves shared permissions and clamps Cursor at execut
   assert.equal(claudeSelection.permissionMode, 'ask', 'claude keeps ask — no declaration')
 })
 
-test('cursor chat surfaces consume catalog-owned composer controls', async () => {
-  const source = await readFile(INTERNAL_CHAT_PAGE_PATH, 'utf8')
-  assert.match(source, /const showIntelligence = shouldShowIntelligenceControlForRuntimeModel\(runtime\.model\)/)
-  assert.match(source, /const showSpeed = speedOptions\.some\(\(option\) => option\.id === 'fast'\)/)
-  assert.doesNotMatch(source, /CURSOR_AGENT_PROVIDER_ID/)
-})
-
-test('cursor harness runner is safe to import in the external worker process', async () => {
-  const source = await readFile(CURSOR_AGENT_RUNNER_PATH, 'utf8')
-  assert.doesNotMatch(source, /from ['"]electron['"]/)
-  assert.match(source, /RADIUS_USER_DATA_PATH/)
+test('cursor agent store lives under the user-data path the worker process is given', async () => {
+  // The harness worker runs outside Electron, so it cannot ask the app for
+  // its user-data directory: the host passes it in the environment.
+  const { cursorAgentStorePath } = await import('../../src/main/lib/cursor/cursor-agent-runner.ts')
+  const previous = process.env.RADIUS_USER_DATA_PATH
+  try {
+    process.env.RADIUS_USER_DATA_PATH = ' /profiles/radius-dev '
+    assert.equal(cursorAgentStorePath(), join('/profiles/radius-dev', 'cursor-agent-store'))
+    delete process.env.RADIUS_USER_DATA_PATH
+    assert.equal(cursorAgentStorePath(), join(homedir(), '.radius', 'cursor-agent-store'))
+  } finally {
+    if (previous === undefined) delete process.env.RADIUS_USER_DATA_PATH
+    else process.env.RADIUS_USER_DATA_PATH = previous
+  }
 })
 
 test('cursor user messages include file mentions and selected skill instructions', async () => {
@@ -918,9 +913,6 @@ test('cursor auto-review follows the session permission mode', async () => {
   assert.equal(cursorAutoReview('ask'), true)
   assert.equal(cursorAutoReview('default'), true)
   assert.equal(cursorAutoReview(undefined), true)
-  // The runner must wire it from the request instead of hardcoding true.
-  const source = await readFile(CURSOR_AGENT_RUNNER_PATH, 'utf8')
-  assert.match(source, /autoReview: cursorAutoReview\(args\.request\.context\.runtime\.permissionMode\)/)
 })
 
 test('cursor steer throws instead of dropping the message', async () => {

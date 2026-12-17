@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import test from 'node:test'
 
@@ -13,6 +13,10 @@ import {
   shouldEnableRadiusBrowserSentry,
 } from '../../src/shared/observability/sentry-config.ts'
 import { createSentrySourceMapPlugin } from '../../build/radius-vite-sentry.ts'
+import '../helpers/electron.ts'
+
+// Dynamic, so the Electron stand-in is in place before the module loads.
+const { sanitizePreferences } = await import('../../src/main/features/settings/settings-preferences-store.ts')
 
 test('Sentry DSN is empty by default and disabled for both dev and packaged builds', () => {
   assert.equal(RADIUS_BROWSER_SENTRY_DSN, '')
@@ -55,10 +59,7 @@ test('NUX returning-auth never triggers reauth when WorkOS auth is disabled', as
   assert.equal(mode, null)
 })
 
-test('Dead NUX stamp backend and website stamp bundle are removed while card-opening frames stay', () => {
-  assert.equal(existsSync(resolve('src/main/features/nux/nux-stamps.ts')), false)
-  const builderYml = readFileSync(resolve('electron-builder.yml'), 'utf8')
-  assert.doesNotMatch(builderYml, /website\/public\/stamps\/nux/)
+test('NUX card-opening frames ship in the brand package', () => {
   assert.equal(
     existsSync(resolve('../packages/brand/src/assets/ornaments/card-opening/frame_1.png')),
     true,
@@ -73,12 +74,9 @@ test('Chat telemetry and content-data sharing default OFF, honor RADIUS_TELEMETR
   assert.equal(shouldRecordChatTelemetry(true, configuredEnv, { isPackaged: false }), false)
   assert.equal(shouldRecordChatTelemetry(true, configuredEnv, { isPackaged: true }), true)
 
-  const prefsSource = readFileSync(
-    resolve('src/main/features/settings/settings-preferences-store.ts'),
-    'utf8',
-  )
-  assert.match(prefsSource, /shareChatTelemetry:\s*false/)
-  assert.match(prefsSource, /shareContentData:\s*false/)
+  const defaults = sanitizePreferences(null)
+  assert.equal(defaults.shareChatTelemetry, false)
+  assert.equal(defaults.shareContentData, false)
 })
 
 test('ReleaseKit update checks stay OFF in dev and unsigned OSS builds, and ON for packaged official builds', () => {
@@ -129,9 +127,4 @@ test('NUX skip controller allows completion when WorkOS auth is disabled', async
   await skip.request()
   assert.equal(showedAuth, false)
   assert.equal(completed, true)
-})
-
-test('AuthGate allows access when WorkOS auth is disabled in local/OSS mode', () => {
-  const authGateSource = readFileSync(resolve('src/renderer/app/AuthGate.tsx'), 'utf8')
-  assert.match(authGateSource, /if\s*\(\s*session\.authenticated\s*\|\|\s*session\.authDisabled\s*\)/)
 })

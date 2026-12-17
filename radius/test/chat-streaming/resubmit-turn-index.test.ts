@@ -7,7 +7,7 @@ import test from 'node:test'
 
 import type { ChatMessage, ChatMessageMetadata, ChatRequest, UIMessageChunk } from '@inspector/contracts'
 import type { CanonicalRadiusAgentEvent } from '@inspector/chat-core'
-import * as streamingModule from '../../../packages/chat-core/src/StreamingSessionService.ts'
+import { StreamingSessionServiceImpl } from '../../../packages/chat-core/src/StreamingSessionService.ts'
 import {
   countNonSteerUserMessages,
   proposedActiveTurnIndex,
@@ -19,11 +19,6 @@ import { openChatTurnJournal } from '../../src/main/lib/chat/chat-turn-journal.t
 import { CodexCommandOutputStore } from '../../src/main/lib/codex/command-output-store.ts'
 import { getActiveTurnIndexFromMessages } from '../../src/renderer/features/chat/transport/chat-turn-index.ts'
 import type { BrowserShellChatTurnStartRequest } from '../../src/shared/chat/contracts.ts'
-
-// chat-core can load as CJS under the node:test tsx loader.
-const { StreamingSessionServiceImpl } = (
-  Reflect.get(streamingModule, 'default') ?? streamingModule
-) as typeof streamingModule
 
 function user(index: number, metadata: ChatMessageMetadata = {}): ChatMessage {
   return {

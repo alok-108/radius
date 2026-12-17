@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
+import '../helpers/electron.ts'
 import { planBrowserImport } from '../../src/main/features/profiles/import/browser-import-plan.ts'
 import * as startup from '../../src/shared/profiles/imported-tabs-startup.ts'
-import type { BrowserImportSource, BrowserShellProfileRecord, ImportBrowserProfileInput } from '../../src/shared/profiles/contracts.ts'
-import type { findMatchingBrowserImport, runBrowserImport } from '../../src/main/features/profiles/import/browser-import-orchestrator.ts'
-import { BrowserImportReceiptStore, importPlanFingerprint, reuseImportResult, storeImportResult } from '../../src/main/features/profiles/import/browser-import-receipts.ts'
+import type { BrowserImportRunInput, BrowserImportSource, BrowserShellProfileRecord, ImportBrowserProfileInput } from '../../src/shared/profiles/contracts.ts'
+import type { BrowserImportOrchestratorDeps } from '../../src/main/features/profiles/import/browser-import-orchestrator.ts'
+import { BrowserImportReceiptStore, importPlanFingerprint } from '../../src/main/features/profiles/import/browser-import-receipts.ts'
 import { browserImportOutcomeFromRun, countBrowserImportWarnings, nuxImportResultMessage } from '../../src/main/features/nux/nux-import-outcome'
 import { diaOutcomeFixture, DIA_COMPATIBILITY_NOTE } from './fixtures/dia-import-outcomes'
+
+const orchestrator = await import('../../src/main/features/profiles/import/browser-import-orchestrator.ts')
 
 const temporaryDirectories: string[] = []
 test.after(() => temporaryDirectories.forEach(directory => rmSync(directory, { recursive: true, force: true })))
@@ -58,37 +59,36 @@ function harness(options: { failSpace?: string; failProfile?: string; failOrder?
   const profileRecords = new Map<string, BrowserShellProfileRecord>()
   const spaceOwners = new Map<string, string>()
   let nativeFingerprint = importPlanFingerprint('initial native snapshot')
-  const source = readFileSync(new URL('../../src/main/features/profiles/import/browser-import-orchestrator.ts', import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const dependencies: Record<string, unknown> = {
-    '@main/lib/observability/operation': { observeOperation: async (_name: string, run: () => Promise<unknown>) => run() },
-    '@main/features/settings/import-data/context': { ImportContext: class { async dispose() {} } },
-    '@shared/profiles/import-sources': { isChromiumImportSource: (source: string) => ['arc', 'dia', 'chrome', 'brave'].includes(source) },
-    'node:fs': { existsSync: () => true }, 'node:path': path,
-    electron: { session: { fromPartition: () => ({}) } },
-    './browser-import-discovery': {},
-    './create-or-import-profile': {
-      importBrowserProfile: (request: ImportBrowserProfileInput, _registry: unknown, identity: { id: string; operationId: string }) => {
-        creates.push(request)
-        if (request.sourceProfilePath === options.failProfile) throw new Error('Profile copy failed')
-        return { id: identity.id, partition: `persist:${identity.id}`, name: request.sourceProfileName,
-          createdAtMs: 1, importOperationId: identity.operationId,
-          pendingImportedTabsSnapshot: startup.selectedImportedTabsSnapshot(request.pendingImportedTabsSnapshot, request.importOptions),
-        }
-      },
-      prepareProfileBuiltIns: async () => {}, waitForImportedStartupTabs: async () => {},
-      publishDeferredImportedStartupTabs: async (profile: BrowserShellProfileRecord) => {
-        if (options.failTabs) throw new Error('Native tab write failed')
-        return profile
-      },
+  const unused = (name: string) => () => { throw new Error(`${name} is not part of these imports`) }
+  const deps = {
+    attachImportedSpace: (profile: BrowserShellProfileRecord, request: ImportBrowserProfileInput, first: boolean) => {
+      if (request.sourceWorkspaceId === options.failSpace) throw new Error('Space session write failed')
+      spaces.push({ profile: profile.id, workspace: request.sourceWorkspaceId, first })
+      spaceOwners.set(`${profile.id}:${request.sourceWorkspaceId}`, profile.id)
+      return `${profile.id}:${request.sourceWorkspaceId}`
     },
-    '@main/features/profiles/registry/profile-registry': { getProfileRegistry: () => ({
+    captureBrowserImportFailure() {},
+    captureBrowserImportStage() {},
+    fingerprintBrowserImport: importPlanFingerprint,
+    fingerprintImportedNativeSession: () => nativeFingerprint,
+    getBrowserImportReceiptStore: () => store,
+    getChromiumCookiePathForProfile: unused('getChromiumCookiePathForProfile'),
+    getProfileRegistry: () => ({
       upsertProfile: (profile: BrowserShellProfileRecord) => { profileRecords.set(profile.id, profile); return profile },
       getProfile: (id: string) => profileRecords.get(id) ?? null,
-    }) },
-    '@main/features/profiles/registry/space-store': { getSpaceRegistry: () => ({ get: (id: string) => ({ profileId: spaceOwners.get(id) }) }) },
-    '@main/features/downloads/session': { registerDownloadsForSession() {} },
-    './browser-secret-import': { importBrowserSecretsToProfile: async (request: { profile: BrowserShellProfileRecord; stores: { passwords?: boolean } }) => {
+    }),
+    getSpaceRegistry: () => ({ get: (id: string) => ({ profileId: spaceOwners.get(id) }) }),
+    importBrowserExtensionsToProfile: async () => ({ importedCount: 0, warnings: [],
+      skippedCount: options.extensionSkips?.skipped ?? 0, alreadyInstalledCount: options.extensionSkips?.alreadyInstalled }),
+    importBrowserProfile: (request: ImportBrowserProfileInput, _registry: unknown, identity: { id: string; operationId: string }) => {
+      creates.push(request)
+      if (request.sourceProfilePath === options.failProfile) throw new Error('Profile copy failed')
+      return { id: identity.id, partition: `persist:${identity.id}`, name: request.sourceProfileName,
+        createdAtMs: 1, importOperationId: identity.operationId,
+        pendingImportedTabsSnapshot: startup.selectedImportedTabsSnapshot(request.pendingImportedTabsSnapshot, request.importOptions),
+      }
+    },
+    importBrowserSecretsToProfile: async (request: { profile: BrowserShellProfileRecord; stores: { passwords?: boolean } }) => {
       if (request.stores.passwords && options.passwordSkips) return { imported: ['passwords'], counts: { passwords: 4 }, warnings: [],
         skipped: { passwords: options.passwordSkips.skipped }, skippedByDesign: { passwords: options.passwordSkips.byDesign },
         warningDetails: [{ surface: 'passwords', count: options.passwordSkips.skipped, reason: 'Entries were duplicates, unreadable, or rejected by the destination.' }] }
@@ -97,39 +97,30 @@ function harness(options: { failSpace?: string; failProfile?: string; failOrder?
         skipped: { cookies: 1 }, warnings: ['Some sign-ins were rejected by the browser.'],
         warningDetails: [{ surface: 'cookies', count: 1, reason: 'Entries were duplicates, unreadable, or rejected by the destination.' }] }
       return { imported: ['cookies'], counts: { cookies: 3 }, warnings: [], skipped: {} }
-    } },
-    './browser-extension-import': { importBrowserExtensionsToProfile: async () => ({ importedCount: 0, warnings: [],
-      skippedCount: options.extensionSkips?.skipped ?? 0, alreadyInstalledCount: options.extensionSkips?.alreadyInstalled }) },
-    './safari-archive-import': {},
-    './chromium-bookmark-import': { importChromiumBookmarksToProfile: async () => ({ count: 0, warnings: [] }) },
-    './firefox-profile-import': { importFirefoxProfileToProfile: async () => ({ imported: [], counts: {}, warnings: [] }) },
-    './arc-import-presentation': { mapArcImportPresentation: () => ({ warnings: [] }) },
-    './browser-import-source-read': { prepareBrowserImportSource: (input: ImportBrowserProfileInput) => input,
-      classifyBrowserImportFidelityWarnings: (input: ImportBrowserProfileInput) => ({
-        warnings: input.sourceWarnings ?? [], expected: input.sourceExpectedWarnings ?? [] }) },
-    './browser-import-plan': { planBrowserImport },
-    './browser-import-receipts': { reuseImportResult, storeImportResult },
-    './browser-import-receipts-runtime': { getBrowserImportReceiptStore: () => store, fingerprintBrowserImport: importPlanFingerprint,
-      fingerprintImportedNativeSession: () => nativeFingerprint,
     },
-    './browser-import-spaces': { attachImportedSpace: (profile: BrowserShellProfileRecord, request: ImportBrowserProfileInput, first: boolean) => {
-      if (request.sourceWorkspaceId === options.failSpace) throw new Error('Space session write failed')
-      spaces.push({ profile: profile.id, workspace: request.sourceWorkspaceId, first })
-      spaceOwners.set(`${profile.id}:${request.sourceWorkspaceId}`, profile.id)
-      return `${profile.id}:${request.sourceWorkspaceId}`
-    }, orderImportedSpaces: (ids: string[]) => {
+    importChromiumBookmarksToProfile: async () => ({ count: 0, warnings: [] }),
+    importCookiesToProfile: unused('importCookiesToProfile'),
+    importFirefoxProfileToProfile: async () => ({ imported: [], counts: {}, warnings: [] }),
+    importSafariArchiveToProfile: unused('importSafariArchiveToProfile'),
+    importSafariDirectToProfile: unused('importSafariDirectToProfile'),
+    orderImportedSpaces: (ids: string[]) => {
       if (options.failOrder) throw new Error('Catalog write failed')
       orderedSpaces = [...ids]
-    } },
-    '@shared/profiles/imported-tabs-startup': startup,
-    '@main/lib/observability/browser-import-sentry-adapter': { captureBrowserImportFailure() {}, captureBrowserImportStage() {} },
-  }
-  const exports = {} as { runBrowserImport: typeof runBrowserImport; findMatchingBrowserImport: typeof findMatchingBrowserImport }
-  runInNewContext(code, { exports, console, setTimeout: (fn: () => void) => fn(),
-    require: (name: string) => { assert.ok(name in dependencies, name); return dependencies[name] },
-  })
+    },
+    prepareBrowserImportSource: (request: ImportBrowserProfileInput) => request,
+    prepareProfileBuiltIns: async () => {},
+    publishDeferredImportedStartupTabs: async (profile: BrowserShellProfileRecord) => {
+      if (options.failTabs) throw new Error('Native tab write failed')
+      return profile
+    },
+    registerDownloadsForSession() {},
+    waitForImportProfileStageYield: async () => {},
+    waitForImportedStartupTabs: async () => {},
+  } as unknown as BrowserImportOrchestratorDeps
   return { creates, cookies, spaces, store, profileRecords, spaceOwners, changeNative: () => { nativeFingerprint = importPlanFingerprint('edited native snapshot') },
-    order: () => orderedSpaces, run: exports.runBrowserImport, find: exports.findMatchingBrowserImport }
+    order: () => orderedSpaces,
+    run: (request: BrowserImportRunInput) => orchestrator.runBrowserImport(request, undefined, undefined, deps),
+    find: (request: BrowserImportRunInput) => orchestrator.findMatchingBrowserImport(request, deps) }
 }
 
 test('orchestrator imports account data once and preserves interleaved source-space results', async () => {

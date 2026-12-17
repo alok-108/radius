@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import test from 'node:test'
 
+import sceneFixture from '../../native/macos-native-browser-shell/src/swift/Tests/RadiusNativeTabsTests/Fixtures/tab-scene-conformance.json' with { type: 'json' }
 import {
   buildSidebarTabGroupSlots,
   type TabGroup,
@@ -23,11 +22,6 @@ import type {
   NativeBrowserShellTabSlotNode,
 } from '../../src/shared/native-shell/contracts.ts'
 import { sanitizeNativeBrowserShellState } from '../../src/shared/native-shell/sanitize.ts'
-
-const fixturePath = resolve(
-  import.meta.dirname,
-  '../../native/macos-native-browser-shell/src/swift/Tests/RadiusNativeTabsTests/Fixtures/tab-scene-conformance.json',
-)
 
 type FixtureRow = {
   id: string
@@ -229,7 +223,7 @@ function projectWebScene(state: NativeBrowserShellState): {
 }
 
 test('web and native tab scenes retain shared geometry and documented native enhancements', () => {
-  const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as Fixture
+  const fixture = sceneFixture as Fixture
   assert.equal(fixture.version, 1)
   for (const scenario of fixture.scenarios) {
     const state = sanitizeNativeBrowserShellState(scenario.state)

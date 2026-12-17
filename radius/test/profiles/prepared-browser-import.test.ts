@@ -1,32 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { runInNewContext } from 'node:vm'
 import test from 'node:test'
-import * as timers from 'node:timers/promises'
-import * as crypto from 'node:crypto'
-import * as path from 'node:path'
+import '../helpers/electron.ts'
 import { SpaceRegistry } from '../../src/main/features/profiles/registry/space-registry'
 import { nuxAppearancePreview } from '../../src/main/features/nux/nux-appearance-preview'
+import type { PreparedBrowserImportDeps } from '../../src/main/features/profiles/import/prepared-browser-import.ts'
 import type { BrowserShellProfileTabSessionSnapshot } from '../../src/shared/tabs/tab-session'
 
-const ts = createRequire(import.meta.url)('typescript')
-function moduleAt(path: string, dependencies: Record<string, unknown>) {
-  const code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const exports: Record<string, any> = {}
-  runInNewContext(code, { exports, console, require: (name: string) => {
-    assert.ok(name in dependencies, `Unexpected dependency: ${name}`)
-    return dependencies[name]
-  } })
-  return exports
-}
-const { createProfileRegistry } = moduleAt('../../src/main/features/profiles/registry/profile-registry.ts', {
-  '@shared/profiles/palette': {}, './profile-store': {},
-  '@main/features/settings/profile-config': {},
-  '@main/features/nux/nux-profile-debug': { nuxProfileDebug() {} },
-})
+const { createProfileRegistry } = await import('../../src/main/features/profiles/registry/profile-registry.ts')
+const { createPreparedBrowserImport } = await import('../../src/main/features/profiles/import/prepared-browser-import.ts')
+
 function fixture(failPublish = false, observePublication = false) {
   let writes = 0
   const live = createProfileRegistry({ initialData: { version: 1, profiles: [] }, persist: () => {
@@ -40,24 +22,16 @@ function fixture(failPublish = false, observePublication = false) {
   const native = new Map<string, BrowserShellProfileTabSessionSnapshot>()
   let sessionReads = 0
   const liveSpaces = new SpaceRegistry({ profiles: () => live.listProfiles(), load: () => null, save() {} })
-  const { createPreparedBrowserImport } = moduleAt('../../src/main/features/profiles/import/prepared-browser-import.ts', {
-    'node:timers/promises': timers,
-    'node:crypto': crypto, 'node:path': path,
-    '../registry/space-registry': { SpaceRegistry },
-    '../registry/space-store': { getSpaceRegistry: () => liveSpaces },
-    './browser-import-receipts': { BrowserImportReceiptStore: class {} },
-    '@main/features/nux/nux-appearance-preview': { nuxAppearancePreview },
-    '@main/features/tabs/tab-session-store': {
-      readTabSessionProfile: (id: string) => { sessionReads++; return native.get(id) ?? null },
-      writeTabSessionProfileSnapshot: (id: string, snapshot: BrowserShellProfileTabSessionSnapshot) => { native.set(id, snapshot); return true },
-    },
-    electron: { app: { getPath: () => '/synthetic' }, session: { fromPartition: (partition: string) => ({
+  const stage = createPreparedBrowserImport({
+    getProfileRegistry: () => live,
+    getSpaceRegistry: () => liveSpaces,
+    readTabSessionProfile: (id: string) => { sessionReads++; return native.get(id) ?? null },
+    session: { fromPartition: (partition: string) => ({
       extensions: { getAllExtensions: () => [] }, clearBrowserTabSession() {},
       clearStorageData: async () => { cleared.push(partition) },
-    }) } },
-    '../registry/profile-registry': { createProfileRegistry, getProfileRegistry: () => live },
-  })
-  const stage = createPreparedBrowserImport()
+    }) },
+    writeTabSessionProfileSnapshot: (id: string, snapshot: BrowserShellProfileTabSessionSnapshot) => { native.set(id, snapshot); return true },
+  } as unknown as PreparedBrowserImportDeps)
   const ids = ['nux-staged-00000000-0000-4000-8000-000000000001', 'nux-staged-00000000-0000-4000-8000-000000000002']
   ids.forEach(id => stage.registry.upsertProfile({ id, name: id, partition: `persist:profile-${id}`, createdAtMs: 1 }))
   return { stage, live, ids, cleared, native, liveSpaces, writes: () => writes, sessionReads: () => sessionReads }

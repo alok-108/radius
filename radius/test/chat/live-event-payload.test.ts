@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import * as chatCoreModule from '../../../packages/chat-core/src/index.ts'
-
-const { createCanonicalRadiusAgentEvent, RadiusAgentEventReducer } =
-  (Reflect.get(chatCoreModule, 'default') ?? chatCoreModule) as typeof import('../../../packages/chat-core/src/index.ts')
+import { createCanonicalRadiusAgentEvent, RadiusAgentEventReducer } from '../../../packages/chat-core/src/index.ts'
 import { eventForRenderers } from '../../src/main/lib/chat/live-event-payload.ts'
 
 const event = (seq: number, kind: Parameters<typeof createCanonicalRadiusAgentEvent>[0]['kind'], payload: Record<string, unknown>, raw?: unknown) =>

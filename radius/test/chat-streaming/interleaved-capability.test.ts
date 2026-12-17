@@ -1,17 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import * as reducerModule from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
-import * as canonicalModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
+import { RadiusAgentEventReducer } from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
+import { createCanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 import type { CanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 import type { ToolItem } from '../../../packages/chat-core/src/agent/output-types.ts'
-
-const { RadiusAgentEventReducer } = (
-  reducerModule as typeof reducerModule & { default?: typeof reducerModule }
-).default ?? reducerModule
-const { createCanonicalRadiusAgentEvent } = (
-  canonicalModule as typeof canonicalModule & { default?: typeof canonicalModule }
-).default ?? canonicalModule
 
 function makeEvents(args: {
   source: string

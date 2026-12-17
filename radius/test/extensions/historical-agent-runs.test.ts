@@ -4,7 +4,7 @@ import test from 'node:test'
 import type { AgentRunEntry, ChatTurnRenderManifest } from '@inspector/chat-core'
 import type { ChatMessage } from '@inspector/contracts'
 import type { ChatTurnLayoutPlan } from '../../../packages/chat-ui/src/shells/chatTurnDeterministicLayout.ts'
-import * as layoutModule from '../../../packages/chat-ui/src/shells/chatTurnDeterministicLayout.ts'
+import { CHAT_TURN_LAYOUT_PLAN_VERSION } from '../../../packages/chat-ui/src/shells/chatTurnDeterministicLayout.ts'
 
 import {
   buildHistoricalMessageAgentRuns,
@@ -12,8 +12,6 @@ import {
   mergeHistoricalAndLiveAgentRuns,
   prioritizeLayoutPlanTurnIndexes,
 } from '../../src/renderer/internal-pages/chat/historical-agent-runs'
-
-const { CHAT_TURN_LAYOUT_PLAN_VERSION } = (Reflect.get(layoutModule, 'default') ?? layoutModule) as typeof layoutModule
 
 function message(id: string, role: 'user' | 'assistant', text: string): ChatMessage {
   return {

@@ -27,14 +27,7 @@ import {
 // Import the chat-core runtime value from its source module: tsx's ESM loader
 // does not surface `export *`-re-exported values through the barrel (see
 // surface-reducer-dedup.test.ts), so we go to the module directly.
-import * as canonicalRadiusEventsModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
-
-const canonicalRadiusEvents = (
-  canonicalRadiusEventsModule as typeof canonicalRadiusEventsModule & {
-    default?: typeof canonicalRadiusEventsModule
-  }
-).default ?? canonicalRadiusEventsModule
-const { createCanonicalRadiusAgentEvent } = canonicalRadiusEvents
+import { createCanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 
 // The surface streaming runtime is where the nasty turn-lifecycle races land:
 // attaching to a turn that started before mount, draining the last events before

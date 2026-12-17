@@ -1,203 +1,134 @@
-import { harness } from '../chat-input/image-limit-page-fixture.ts'
-import { readChatPageSource } from '../helpers/chat-page-source.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 
-const repoRoot = join(import.meta.dirname, '../../..')
+import {
+  BrowserShellQueuedMessagesStore,
+  type QueuedConversationMessage,
+} from '../../src/renderer/features/chat/host/browser-shell-queued-messages-store.ts'
+import { toChatPageCommand } from '../../src/renderer/features/tabs/hooks/chat-page-command.ts'
 
-// Internal chat pages enqueue on the host bridge. The host can keep
-// draining a conversation while its page is unmounted. Older hosts without
-// a queue projection still use the page-local fallback.
-test('one store, one drain loop, for every conversation and surface', async () => {
-  const storeSource = await readFile(
-    join(repoRoot, 'radius/src/renderer/features/chat/host/browser-shell-queued-messages-store.ts'),
-    'utf8',
-  )
-
-  // Keyed per conversation; entries carry the identities a headless send needs
-  // and the prepared message.
-  assert.match(storeSource, /return `\$\{scopeId\}:\$\{conversationId\}`/)
-  assert.match(storeSource, /scopeId: string\s*\n\s*sessionId: string\s*\n\s*conversationId: string/)
-  assert.match(storeSource, /prepared: PreparedChatSend/)
-  assert.match(storeSource, /chatContext: BrowserShellChatContextPayload/)
-  assert.match(storeSource, /quoteAttachments: BrowserShellChatQuoteAttachment\[\]/)
-
-  assert.match(storeSource, /private maybeDrain\(key: string\): void/)
-  assert.match(storeSource, /beginDrain\(scopeId: string, conversationId: string\): boolean/)
-  assert.match(storeSource, /private readonly steerReservations = new Set<string>\(\)/)
-  assert.match(storeSource, /beginSteerReservation\(scopeId: string, conversationId: string\): boolean/)
-  assert.match(storeSource, /if \(this\.steerReservations\.has\(key\)\) return/)
-  const steerReservationSource = storeSource.slice(
-    storeSource.indexOf('beginSteerReservation('),
-    storeSource.indexOf('endSteerReservation('),
-  )
-  assert.doesNotMatch(steerReservationSource, /this\.draining/)
-
-  // Wakes on streaming-session state changes, drains fresh enqueues onto an
-  // idle session immediately, and sends through the session service directly.
-  assert.match(storeSource, /BrowserShellStreamingSessionService\.subscribe\(scopeId, sessionId/)
-  assert.match(storeSource, /BrowserShellStreamingSessionService\.sendMessage\(/)
-  assert.match(storeSource, /bodyWithChatContext\(entry\.prepared\.body, entry\.chatContext\)/)
-  assert.match(storeSource, /this\.ensureSessionWatcher\(queued\)\s*[\s\S]*?this\.maybeDrain\(key\)/)
-})
-
-test('backgrounded chat-page tabs keep a live command bridge with own-tab resolution', async () => {
-  const [adapterSource, registrySource, bridgeSource] = await Promise.all([
-    readFile(join(repoRoot, 'radius/src/renderer/features/tabs/runtime/renderer-chat-internal-page-runtime-service.ts'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/renderer/features/tabs/runtime/renderer-chat-internal-page-bridge-service.ts'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/renderer/features/tabs/hooks/chat-command-bridge.ts'), 'utf8'),
-  ])
-
-  // Queue commands ride chat:command. The bridge used to exist only for the
-  // ACTIVE tab's webContents, so every command a backgrounded chat page posted
-  // was silently dropped. Bridges must exist for every chat-hosting tab.
-  assert.match(registrySource, /!isChatPageUrl\(webContentsUrl\) && !isChatPageUrl\(tab\.url\)/)
-  assert.match(registrySource, /this\.runtime\.install\(/)
-  // The auxiliary (native sidechat) surface binding was removed together with
-  // renderer-native-sidechat-surface-service in 41fe041ac7. Each installed
-  // bridge still resolves its own tab and its own surface binding.
-  assert.match(registrySource, /this\.runtime\.install\(\s*desiredEntry\.webContents,\s*\(\) => this\.tabForEntry\(entry\),/)
-  assert.match(registrySource, /\{ getSurfaceBinding: \(\) => entry\.surfaceBinding \}/)
-  assert.match(adapterSource, /this\.dependencies\.bridge\.update/)
-  assert.doesNotMatch(adapterSource, /new Map<number/)
-
-  // Each bridge resolves ITS OWN tab, never the window's active tab.
-  assert.match(bridgeSource, /getTab: \(\) => BrowserTab \| null/)
-  assert.doesNotMatch(bridgeSource, /getActiveTab/)
-})
-
-test('chat page preserves quote attachments when queueing and editing a message', async () => {
-  const surfaceSource = await readFile(
-    join(repoRoot, 'radius/src/renderer/internal-pages/chat/use-chat-queue.ts'),
-    'utf8',
-  )
-
-  assert.match(surfaceSource, /quoteAttachments: \[\.\.\.quoteAttachments\]/)
-  assert.match(surfaceSource, /setQuoteAttachments\(\(current\) => \[\.\.\.current, \.\.\.queued\.quoteAttachments\]\)/)
-  assert.doesNotMatch(surfaceSource, /browserShellQueuedMessagesStore\.beginDrain/)
-})
-
-test('chat pages queue through the bridge and render chips from the snapshot projection', async () => {
-  const [bridgeSource, pageSource, contractsSource, handlingSource, storeSource] = await Promise.all([
-    readFile(join(repoRoot, 'radius/src/renderer/features/tabs/hooks/chat-command-bridge.ts'), 'utf8'),
-    readChatPageSource('use-chat-page-bridge.ts', 'use-chat-queue.ts', 'host-queue-feature.ts'),
-    readFile(join(repoRoot, 'radius/src/shared/internal-pages/contracts/chat.ts'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/shared/internal-pages/chat-command-handling.ts'), 'utf8'),
-    readFile(
-      join(repoRoot, 'radius/src/renderer/features/chat/host/browser-shell-queued-messages-store.ts'),
-      'utf8',
-    ),
-  ])
-
-  // Protocol: queue commands + host projection on the composer snapshot.
-  assert.match(contractsSource, /type: 'queue'\s*\n\s*chatId: string/)
-  assert.match(contractsSource, /type: 'queue-steer'; chatId: string; queuedMessageId: string/)
-  assert.match(contractsSource, /type: 'queue-remove'; chatId: string; queuedMessageId: string/)
-  assert.match(contractsSource, /type: 'queue-clear'; chatId: string/)
-  assert.match(contractsSource, /queuedMessages\?: ChatPageQueuedMessageSnapshot\[\]/)
-  assert.match(contractsSource, /imageAttachments: ChatAttachment\[\]/)
-  assert.match(contractsSource, /quoteAttachments: BrowserShellChatQuoteAttachment\[\]/)
-  assert.match(contractsSource, /type: 'queue'[\s\S]*?quoteAttachments\?: BrowserShellChatQuoteAttachment\[\]/)
-  assert.match(handlingSource, /queue: true,\s*\n\s*'queue-steer': true,\s*\n\s*'queue-remove': true,\s*\n\s*'queue-clear': true,/)
-
-  // Queue commands land in the host store with the
-  // session context snapshot; the snapshot projects the queue back, and store
-  // changes trigger a snapshot resend.
-  assert.match(bridgeSource, /enqueuePageChatMessage\(session\.context, \{/)
-  assert.match(bridgeSource, /quoteAttachments: command\.quoteAttachments/)
-  assert.match(bridgeSource, /imageAttachments: queuedEditImageAttachments\(entry\)/)
-  assert.match(
-    bridgeSource,
-    /function queuedEditImageAttachments\(entry: QueuedConversationMessage\): ChatAttachment\[\][\s\S]*?stripTransientAttachmentData\(attachments\)/,
-  )
-  assert.match(bridgeSource, /quoteAttachments: entry\.quoteAttachments/)
-  assert.match(storeSource, /export function enqueuePageChatMessage/)
-  assert.match(storeSource, /chatContext: context/)
-  assert.match(bridgeSource, /queuedMessages: browserShellQueuedMessagesStore\s*\.getQueue\(context\.identity\.scopeId, selected\.conversation\.id\)/)
-  assert.match(bridgeSource, /browserShellQueuedMessagesStore\.subscribe\(\(\) => \{\s*scheduleActiveTabSnapshotRefresh\(\)/)
-
-  // Page: host-owned mode posts commands and renders projection chips. The
-  // legacy local queue remains only as a defensive fallback for a missing
-  // projection (page and host ship together, so no migration path exists).
-  assert.match(pageSource, /const hostOwnsQueue = Array\.isArray\(hostQueuedMessages\)/)
-  assert.match(pageSource, /type: 'queue',\s*\n\s*chatId: resolvedChatId/)
-  assert.match(pageSource, /type: 'queue-steer',\s*\n\s*chatId: resolvedChatId/)
-  assert.match(pageSource, /type: 'queue-remove', chatId: resolvedChatId, queuedMessageId: id/)
-  assert.match(pageSource, /type: 'queue-clear', chatId: resolvedChatId/)
-  assert.match(pageSource, /if \(hostOwnsQueue\) return/)
-  assert.match(pageSource, /createHostQueueFeature\(\{[\s\S]*?restoreQueuedMessage,/)
-  assert.match(pageSource, /type: 'queue-remove'.*\n\s+restoreQueuedMessage\(queued\)/)
-  assert.match(pageSource, /attachments\.restoreAttachments\(queued\.imageAttachments\)/)
-  assert.match(pageSource, /quoteAttachments: queued\.quoteAttachments/)
-  assert.match(pageSource, /setQuoteAttachments\(\(current\) => \[\.\.\.current, \.\.\.queued\.quoteAttachments\]\)/)
-  assert.match(bridgeSource, /chatSteerAttachments\(queued\.prepared\.body\)/)
-  assert.match(bridgeSource, /browserShellQueuedMessagesStore\.requeueFront\(\{ \.\.\.fallbackQueuedMessage,/)
-
-  // Queue-steer owns the queue's single-flight reservation until the harness
-  // acknowledges delivery. If the active turn settles during that window,
-  // the watcher cannot drain the following entry ahead of rejection recovery.
-  const queueSteerIndex = bridgeSource.indexOf('const handleQueueSteerCommand =')
-  const reservationIndex = bridgeSource.indexOf('browserShellQueuedMessagesStore.beginSteerReservation(', queueSteerIndex)
-  const removalIndex = bridgeSource.indexOf('browserShellQueuedMessagesStore.remove(', reservationIndex)
-  const steerIndex = bridgeSource.indexOf('return handleSteerCommand({', removalIndex)
-  assert.ok(queueSteerIndex > 0)
-  assert.ok(reservationIndex > queueSteerIndex, 'queue drain is reserved before queue-steer mutates the queue')
-  assert.ok(removalIndex > reservationIndex, 'selected entry is removed only after the drain reservation')
-  assert.ok(steerIndex > removalIndex, 'steer starts after the queue is safely reserved')
-  const queueSteerSource = bridgeSource.slice(queueSteerIndex, bridgeSource.indexOf('const commandHandlers:', queueSteerIndex))
-  assert.match(
-    queueSteerSource,
-    /return handleSteerCommand\(\{[\s\S]*?quoteAttachments: queued\.quoteAttachments,/,
-  )
-  assert.match(
-    pageSource,
-    /type: 'steer',\s*\n\s*chatId: resolvedChatId,[\s\S]*?quoteAttachments: queued\.quoteAttachments,/,
-  )
-  assert.match(bridgeSource, /const settleQueueSteerReservation = \(\): void => \{[\s\S]*?\.endSteerReservation\([\s\S]*?\.requestDrain\(/)
-  assert.match(bridgeSource, /restoreFallbackQueuedMessage\(\)[\s\S]*?return \{ handled: true \}/)
-  assert.match(bridgeSource, /injectUserMessage\([\s\S]*?settleQueueSteerReservation\(\)/)
-  assert.doesNotMatch(queueSteerSource, /browserShellQueuedMessagesStore\.beginDrain\(/)
-
-  // An explicit per-message model pick survives leaving the queue: the queue
-  // command carries `runtime` only for explicit picks, the bridge stamps it
-  // onto the entry and the projection exposes it, and the page restores it on
-  // edit and re-stamps it on steer.
-  assert.match(contractsSource, /runtime\?: BrowserShellRuntimeSelection\s*\n\}\s*\n\s*export interface ChatPageComposerSnapshot/)
-  assert.match(bridgeSource, /\.\.\.\(command\.runtime \? \{ runtime: session\.context\.runtime \} : \{\}\)/)
-  assert.match(bridgeSource, /\.\.\.\(entry\.prepared\.runtime \? \{ runtime: entry\.prepared\.runtime \} : \{\}\)/)
-  assert.match(pageSource, /\.\.\.\(queued\.modelSelection\s*\n\s*\? \{ runtime: runtimeCommandSnapshot\(runtimeForModelSelection\(queued\.modelSelection\)\) \}/)
-  assert.match(pageSource, /if \('runtime' in queued && queued\.runtime\) \{[\s\S]*?handleModelChange\(queued\.runtime\.model/)
-  assert.match(bridgeSource, /\.\.\.\(queued\.prepared\.runtime \? \{ runtime: queued\.prepared\.runtime \} : \{\}\)/)
-})
-
-test('the bridge keeps send, steer and queue payloads distinct while normalizing their attachments once', t => {
-  const { sandbox, waiter } = harness()
-  t.after(() => waiter.dispose())
+test('page commands keep send, steer and queue payloads distinct while normalizing their attachments once', () => {
   const file = { id: 'f', originalName: 'report.txt' }
   const tab = { kind: 'browser-tab', tabIds: ['tab:1'] }
   for (const type of ['send', 'steer', 'queue'] as const) {
     let reads = 0
-    const command = sandbox.parse({
+    const command = toChatPageCommand({
       type, chatId: 'chat', text: 'send', inputText: 'raw', expectedTurnId: 'turn',
       preserveDraft: true, resubmit: { messageIndex: 2 }, codexContextRecovery: 'image-limit',
       get imageAttachments() { reads++; return [file, null] },
       quoteAttachments: [{ id: 'q', text: ' selection ' }, {}], tabAttachments: [tab, null],
     })
     assert.equal(reads, 1)
-    assert.equal(command.type, type)
-    assert.deepEqual(structuredClone(command), {
+    assert.equal(command?.type, type)
+    assert.deepEqual(command, {
       type, chatId: 'chat', text: 'send', imageAttachments: [file],
       quoteAttachments: [{ id: 'q', text: 'selection' }], tabAttachments: [tab],
       ...(type === 'queue' ? { inputText: 'raw' } : { preserveDraft: true }),
       ...(type === 'steer' ? { expectedTurnId: 'turn' } : {}),
       ...(type === 'send' ? { resubmit: { messageIndex: 2 }, codexContextRecovery: 'image-limit' } : {}),
     })
-    assert.equal(sandbox.parse({ type, chatId: 'chat', text: ' ' }), null)
+    assert.equal(toChatPageCommand({ type, chatId: 'chat', text: ' ' }), null)
   }
   for (const type of ['queue-remove', 'queue-steer', 'queue-clear']) {
     const command = { type, chatId: 'chat', ...(type === 'queue-clear' ? {} : { queuedMessageId: 'message' }) }
-    assert.deepEqual(structuredClone(sandbox.parse(command)), command)
+    assert.deepEqual(toChatPageCommand(command), command)
   }
+})
+
+type Entry = Parameters<BrowserShellQueuedMessagesStore['enqueue']>[0]
+
+function storeFixture() {
+  const streaming = new Set<string>()
+  const watchers = new Map<string, () => void>()
+  const sends: Array<{ entry: QueuedConversationMessage; settle: (error?: Error) => void }> = []
+  const store = new BrowserShellQueuedMessagesStore({
+    isStreaming: (scopeId, sessionId) => streaming.has(`${scopeId}/${sessionId}`),
+    subscribe: (scopeId, sessionId, listener) => {
+      watchers.set(`${scopeId}/${sessionId}`, listener)
+      return () => { watchers.delete(`${scopeId}/${sessionId}`) }
+    },
+    send: (entry) => new Promise<void>((resolve, reject) => {
+      sends.push({ entry, settle: error => error ? reject(error) : resolve() })
+    }),
+  })
+  const enqueue = (scopeId: string, conversationId: string, text: string) => store.enqueue({
+    scopeId, sessionId: conversationId, conversationId, text, inputText: text, html: '', quoteAttachments: [],
+    prepared: { text, metadata: {}, body: {} },
+    chatContext: { identity: { scopeId, sessionId: conversationId, conversationId } } as Entry['chatContext'],
+  })
+  return {
+    store, sends, enqueue, watchers,
+    sent: () => sends.map(send => send.entry.text),
+    texts: (scopeId: string, conversationId: string) => store.getQueue(scopeId, conversationId).map(entry => entry.text),
+    setStreaming(scopeId: string, sessionId: string, value: boolean) {
+      if (value) streaming.add(`${scopeId}/${sessionId}`)
+      else streaming.delete(`${scopeId}/${sessionId}`)
+      watchers.get(`${scopeId}/${sessionId}`)?.()
+    },
+  }
+}
+
+test('each scope and conversation has its own queue, and one draining does not touch the others', async () => {
+  const f = storeFixture()
+  for (const [scopeId, conversationId] of [['one', 'a'], ['one', 'b'], ['two', 'a']]) f.setStreaming(scopeId, conversationId, true)
+  f.enqueue('one', 'a', 'one/a')
+  f.enqueue('one', 'b', 'one/b')
+  f.enqueue('two', 'a', 'two/a')
+  assert.deepEqual(f.sent(), [], 'nothing is sent while each conversation is streaming')
+  assert.deepEqual([f.texts('one', 'a'), f.texts('one', 'b'), f.texts('two', 'a')], [['one/a'], ['one/b'], ['two/a']])
+
+  f.setStreaming('one', 'b', false)
+
+  assert.deepEqual(f.sent(), ['one/b'])
+  assert.deepEqual([f.texts('one', 'a'), f.texts('one', 'b'), f.texts('two', 'a')], [['one/a'], [], ['two/a']])
+  f.store.clearConversation('one', 'a')
+  assert.deepEqual(f.texts('two', 'a'), ['two/a'], 'the same conversation id in another scope is a different queue')
+  assert.equal(f.watchers.has('one/a'), false, 'an emptied queue stops watching its session')
+})
+
+test('a conversation sends one queued message at a time, in order, without a mounted page', async () => {
+  const f = storeFixture()
+  f.enqueue('scope', 'chat', 'first')
+  f.enqueue('scope', 'chat', 'second')
+  f.enqueue('scope', 'chat', 'third')
+  assert.deepEqual(f.sent(), ['first'], 'an idle session drains the first message at once')
+  f.store.requestDrain('scope', 'chat')
+  f.setStreaming('scope', 'chat', false)
+  assert.deepEqual(f.sent(), ['first'], 'no second send starts while the first is in flight')
+
+  f.sends[0].settle()
+  await setImmediate()
+  assert.deepEqual(f.sent(), ['first', 'second'], 'the next message follows when the send settles')
+  assert.deepEqual(f.texts('scope', 'chat'), ['third'])
+
+  f.setStreaming('scope', 'chat', true)
+  f.sends[1].settle()
+  await setImmediate()
+  assert.deepEqual(f.sent(), ['first', 'second'], 'a streaming turn holds the rest of the queue')
+  f.setStreaming('scope', 'chat', false)
+  assert.deepEqual(f.sent(), ['first', 'second', 'third'], 'the session going idle drains it')
+})
+
+test('a steer reservation holds the queue in order and can be taken while a background send is in flight', async () => {
+  const f = storeFixture()
+  f.enqueue('scope', 'chat', 'sending')
+  const next = f.enqueue('scope', 'chat', 'steered')
+  f.enqueue('scope', 'chat', 'after')
+  assert.deepEqual(f.sent(), ['sending'])
+
+  assert.equal(f.store.beginSteerReservation('scope', 'chat'), true, 'the in-flight send does not block steering')
+  assert.equal(f.store.beginSteerReservation('scope', 'chat'), false, 'only one steer is reserved at a time')
+  assert.equal(f.store.beginSteerReservation('scope', 'other'), true, 'another conversation reserves independently')
+  f.store.remove('scope', 'chat', next.id)
+  f.sends[0].settle()
+  await setImmediate()
+  f.store.requestDrain('scope', 'chat')
+  assert.deepEqual(f.sent(), ['sending'], 'the message behind the steer waits for the steer to be answered')
+
+  f.store.requeueFront(next)
+  f.store.endSteerReservation('scope', 'chat')
+  f.store.requestDrain('scope', 'chat')
+  assert.deepEqual(f.sent(), ['sending', 'steered'], 'a refused steer goes back to the front and is sent first')
+  assert.deepEqual(f.texts('scope', 'chat'), ['after'])
 })

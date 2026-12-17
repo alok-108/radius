@@ -1,15 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import * as toolDetectionModule from '../../../packages/chat-core/src/agent/tool-detection.ts'
-import * as groupInterleavedModule from '../../../packages/chat-core/src/agent/group-interleaved.ts'
-
-const { isInterleavedAdapter } = (
-  toolDetectionModule as typeof toolDetectionModule & { default?: typeof toolDetectionModule }
-).default ?? toolDetectionModule
-const { groupInterleavedBatches } = (
-  groupInterleavedModule as typeof groupInterleavedModule & { default?: typeof groupInterleavedModule }
-).default ?? groupInterleavedModule
+import { isInterleavedAdapter } from '../../../packages/chat-core/src/agent/tool-detection.ts'
+import { groupInterleavedBatches } from '../../../packages/chat-core/src/agent/group-interleaved.ts'
 
 function readTool(status: 'started' | 'completed' = 'started') {
   return {

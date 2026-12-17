@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
+
+import '../helpers/electron.ts'
+import type { SpaceSessionMonitorDeps } from '../../src/main/features/profiles/window-manager/space-session-monitor'
 import type { SpaceSessionDecision } from '../../src/main/features/profiles/window-manager/space-session-router'
+import type { TabSessionMonitorDeps } from '../../src/main/features/tabs/tab-session-monitor'
+
+const { reportSpaceSessionDecision, reportSpaceSessionStorageFailure } = await import('../../src/main/features/profiles/window-manager/space-session-monitor')
+const { reportTabSessionFailure } = await import('../../src/main/features/tabs/tab-session-monitor')
 
 function monitor(throws = false) {
   const breadcrumbs: unknown[] = [], events: Array<{ message: string; context: Record<string, unknown> }> = []
@@ -12,13 +15,11 @@ function monitor(throws = false) {
   const log = (message: string, attributes: unknown) => { if (throws) throw new Error('SDK unavailable'); logs.push({ message, attributes }) }
   const sentry = { logger: { info: log, warn: log, error: log }, addBreadcrumb: (value: unknown) => breadcrumbs.push(value),
     captureMessage: (message: string, context: Record<string, unknown>) => events.push({ message, context }) }
-  const require = createRequire(import.meta.url), exports = {}
-  const code = ts.transpileModule(readFileSync(new URL('../../src/main/features/profiles/window-manager/space-session-monitor.ts', import.meta.url), 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText
-  vm.runInNewContext(code, { exports, require: (id: string) => id.endsWith('sentry-runtime')
-    ? { withSentryMain: (run: (s: typeof sentry) => void) => run(sentry) } : require(id) })
-  return { api: exports as { reportSpaceSessionDecision(value: SpaceSessionDecision): void; reportSpaceSessionStorageFailure(operation: string): void }, breadcrumbs, events, logs }
+  const deps = { withSentryMain: (run: (s: typeof sentry) => void) => run(sentry) } as unknown as SpaceSessionMonitorDeps
+  return { api: {
+    reportSpaceSessionDecision: (value: SpaceSessionDecision) => reportSpaceSessionDecision(value, deps),
+    reportSpaceSessionStorageFailure: (operation: 'read' | 'write' | 'invalid') => reportSpaceSessionStorageFailure(operation, deps),
+  }, breadcrumbs, events, logs }
 }
 
 function decision(reason: SpaceSessionDecision['reason']): SpaceSessionDecision {
@@ -54,7 +55,7 @@ test('missing associations and unassigned saved state produce actionable Sentry 
 
 test('association storage errors are reported without exception text or filesystem paths', () => {
   const { api, events } = monitor()
-  for (const operation of ['read', 'write', 'invalid']) api.reportSpaceSessionStorageFailure(operation)
+  for (const operation of ['read', 'write', 'invalid'] as const) api.reportSpaceSessionStorageFailure(operation)
   assert.equal(events.length, 3)
   assert(events.every(event => event.context.level === 'error'))
 })
@@ -62,20 +63,16 @@ test('association storage errors are reported without exception text or filesyst
 test('native persistence failures report once per failure class and honor Sentry availability', () => {
   let enabled = false
   const events: unknown[] = []
-  const exports: Record<string, any> = {}
-  const code = ts.transpileModule(readFileSync(new URL('../../src/main/features/tabs/tab-session-monitor.ts', import.meta.url), 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText
-  vm.runInNewContext(code, { exports, require: () => ({ safeErrorAttributes: () => ({}), withSentryMain: (run: (sdk: unknown) => void) => {
+  const deps = { withSentryMain: (run: (sdk: unknown) => void) => {
     if (enabled) run({ getActiveSpan: () => undefined, metrics: { count() {} }, logger: { error() {} },
       captureMessage: (message: string, context: unknown) => events.push({ message, context }) })
-  } }) })
-  exports.reportTabSessionFailure('read', 'native-error')
+  } } as unknown as TabSessionMonitorDeps
+  reportTabSessionFailure('read', 'native-error', {}, deps)
   assert.equal(events.length, 0)
   enabled = true
-  for (let i = 0; i < 5; i++) exports.reportTabSessionFailure('read', 'native-error')
-  exports.reportTabSessionFailure('write', 'round-trip-mismatch')
-  exports.reportTabSessionFailure('flush', 'failed')
+  for (let i = 0; i < 5; i++) reportTabSessionFailure('read', 'native-error', {}, deps)
+  reportTabSessionFailure('write', 'round-trip-mismatch', {}, deps)
+  reportTabSessionFailure('flush', 'failed', {}, deps)
   assert.equal(events.length, 3)
 })
 

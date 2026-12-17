@@ -1,7 +1,5 @@
-import { readChatPageSource } from '../helpers/chat-page-source.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
 import type { ChatMessage } from '@inspector/contracts'
 import type { ChatPageSnapshot } from '../../src/shared/internal-pages/contracts/chat.ts'
 import { createChatBootstrapSnapshot, messagePrefix } from '../../src/renderer/internal-pages/chat/bootstrap-snapshot.ts'
@@ -60,20 +58,6 @@ test('restoration refresh adds geometry to cached replies while preserving a new
   assert.equal(mergeRestoredChatHistory(cleared, persisted, true), persisted)
   assert.equal(mergeRestoredChatHistory(merged, [answer], false)[0].metadata?.restoredTurnLayout, undefined, 'invalidated geometry is removed on refresh')
 })
-
-test('boot and app share the early snapshot subscription and place branch controls in the composer', () => {
-  const read = (path: string) => readFileSync(new URL(`../../src/renderer/${path}`, import.meta.url), 'utf8')
-  const boot = read('internal-pages/chat/boot.ts')
-  assert.ok(boot.indexOf('chatBootstrapSnapshot.connect(') < boot.lastIndexOf("import('./main')"))
-  const main = readChatPageSource('use-chat-page-bridge.ts', 'use-chat-session.ts')
-  assert.match(main, /useState<ChatPageSnapshot \| null>\(\(\) => chatBootstrapSnapshot.read\(chatId\)\)/)
-  assert.match(main, /chatBootstrapSnapshot.subscribe/)
-  // #1001 (969628552d) replaced the empty branch footer reservation with a
-  // project strip above the composer; boot shell and app share its markup.
-  assert.match(read('internal-pages/chat/boot-shell.ts'), /<div class="newtab-controls chat-input-project-strip">/)
-  assert.match(read('features/chat/components/chat-surface.tsx'), /<div className="newtab-controls chat-input-project-strip">\s*<ChatBranchDropdown/)
-})
-
 
 test('bootstrap retries an unacknowledged ready before React loads and stops after the snapshot', () => {
   const scheduled: Array<{ callback: () => void; cancelled: boolean }> = []

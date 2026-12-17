@@ -1,9 +1,6 @@
 import { prepareChatMessage } from '../../src/renderer/internal-pages/chat/chat-message-content'
-import { readChatPageSource } from '../helpers/chat-page-source.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 
 import {
   ACCEPTED_BROWSER_SHELL_ATTACHMENT_TYPES,
@@ -16,6 +13,7 @@ import {
   isSupportedAttachmentFile,
   isSupportedImageFile,
   materializeImageAttachmentsForSend,
+  persistImageAttachmentDataUrls,
   resetImageAttachmentStoreAvailabilityForTests,
   resolveMessageAttachmentPreview,
   shouldAttachPastedTextAsFile,
@@ -23,9 +21,11 @@ import {
   stripTransientAttachmentData,
   useBrowserShellImageAttachments,
 } from '../../src/renderer/features/chat/input/browser-shell-image-attachments.ts'
+import {
+  isPageAttachmentEligibleUrl,
+  pageReferenceForSnapshot,
+} from '../../src/renderer/features/chat/input/browser-shell-page-attachment.tsx'
 import { createVideoThumbnailDataUrl } from '../../src/renderer/features/chat/input/browser-shell-video-thumbnail.ts'
-
-const repoRoot = join(import.meta.dirname, '../../..')
 
 test('sent image and video previews recover from disk when the attachment cache is unavailable', async () => {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
@@ -299,35 +299,6 @@ test('browser-shell recording materialization keeps native files path-backed', a
   }])
 })
 
-test('video attachments render their thumbnail with a camera overlay and open a player', async () => {
-  const [attachmentSource, previewCardSource, previewModalSource, chatInputSource, userMessageSource, newtabSource, mainAttachmentSource] = await Promise.all([
-    readFile(join(repoRoot, 'radius/src/renderer/features/chat/input/browser-shell-image-attachments.ts'), 'utf8'),
-    readFile(join(repoRoot, 'packages/chat-ui/src/components/ImagePreviewCard.tsx'), 'utf8'),
-    readFile(join(repoRoot, 'packages/chat-ui/src/components/ImagePreviewModal.tsx'), 'utf8'),
-    readFile(join(repoRoot, 'packages/chat-ui/src/composer/ChatInput.tsx'), 'utf8'),
-    readFile(join(repoRoot, 'packages/chat-ui/src/UserMessage/UserMessage.tsx'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/renderer/internal-pages/newtab/NewTab.tsx'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/main/lib/chat/image-attachments.ts'), 'utf8'),
-  ])
-
-  assert.match(attachmentSource, /createVideoThumbnailDataUrl\(attachment\.file\)/)
-  assert.match(attachmentSource, /kind: isImage[\s\S]*\? 'video' as const/)
-  assert.match(attachmentSource, /mediaUrl: attachment\.mediaUrl/)
-  assert.match(previewCardSource, /mediaKind\?: 'image' \| 'video'/)
-  assert.match(previewCardSource, /<Video[\s\S]*strokeWidth=\{2\.2\}/)
-  assert.match(previewCardSource, /mediaSrc=\{mediaSrc\}/)
-  assert.match(previewModalSource, /<video[\s\S]*src=\{mediaSrc\}[\s\S]*controls/)
-  assert.match(chatInputSource, /mediaKind=\{attachmentItem\.kind === 'video' \? 'video' : 'image'\}/)
-  assert.match(chatInputSource, /mediaSrc=\{attachmentItem\.mediaUrl\}/)
-  assert.match(userMessageSource, /kind: isVideo \? 'video' as const/)
-  assert.match(userMessageSource, /src: isVideo \? attachment\.thumbnailDataUrl/)
-  assert.match(userMessageSource, /subtitle: isVideo \? 'Video attachment'/)
-  assert.match(userMessageSource, /mediaKind=\{isVideo \? 'video' : 'image'\}/)
-  assert.match(attachmentSource, /metadata\?\.attachments \?\? message\.metadata\?\.imageAttachments/)
-  assert.match(newtabSource, /attachment\.dataUrl \?\? attachment\.thumbnailDataUrl/)
-  assert.match(mainAttachmentSource, /nativeImage\.createThumbnailFromPath/)
-})
-
 test('browser-shell image attachment feature forwards drag state to shared composer', () => {
   const handleDragEnter = () => {}
   const handleDragOver = () => {}
@@ -400,34 +371,6 @@ test('browser-shell image attachment picker stays enabled while streaming', () =
   assert.equal(feature.imagePicker?.disabled, undefined)
 })
 
-test('chat input file drag keeps the composer visible and uses the input border only', async () => {
-  const inputSource = await readFile(join(repoRoot, 'packages/chat-ui/src/composer/ChatInput.tsx'), 'utf8')
-
-  assert.match(inputSource, /data-chat-input-drop-active/)
-  assert.match(inputSource, /isDragOver && 'border-\[rgb\(96_165_250\)\]/)
-  assert.doesNotMatch(inputSource, /data-chat-input-drop-indicator/)
-  assert.doesNotMatch(inputSource, /Drop files here to attach/)
-  assert.doesNotMatch(inputSource, /Images will be attached to your message/)
-  assert.doesNotMatch(inputSource, /dropContainerClasses/)
-})
-
-test('typed chat sends are not disabled by image attachment cache state', async () => {
-  const [attachmentSource, chatSurfaceSource, newtabSource] = await Promise.all([
-    readFile(join(repoRoot, 'radius/src/renderer/features/chat/input/browser-shell-image-attachments.ts'), 'utf8'),
-    readChatPageSource('use-chat-submission.ts', 'use-chat-composer.tsx', 'use-chat-attachments.tsx'),
-    readFile(join(repoRoot, 'radius/src/renderer/internal-pages/newtab/NewTab.tsx'), 'utf8'),
-  ])
-
-  // The send-path cache write must stay fire-and-forget: awaiting it stalls
-  // every submit for the full store timeout when the backend is wedged.
-  assert.match(attachmentSource, /void storeImageAttachment\(attachment\.file, attachment\.metadata\)/)
-  assert.doesNotMatch(attachmentSource, /await storeImageAttachment\(attachment\.file, attachment\.metadata\)/)
-  assert.match(chatSurfaceSource, /materializeImageAttachmentsForSend\(attachments\.attachments\)/)
-  assert.doesNotMatch(chatSurfaceSource, /sendDisabled: .*hasPendingAttachments|sendDisabled: .*hasErroredAttachments/)
-  assert.match(newtabSource, /disabled=\{!hasTyped \|\| isWorktreeUnavailable\}/)
-  assert.doesNotMatch(newtabSource, /hasPendingAttachments \|\| hasErroredAttachments/)
-})
-
 test('hung IndexedDB never wedges attachment storage or send materialization', async () => {
   const hadIndexedDb = 'indexedDB' in globalThis
   const originalIndexedDb = (globalThis as { indexedDB?: IDBFactory }).indexedDB
@@ -486,77 +429,73 @@ test('hung IndexedDB never wedges attachment storage or send materialization', a
   }
 })
 
-test('seeded image attachments are persisted before sent-message metadata is stripped', async () => {
-  const [attachmentSource, internalChatSource] = await Promise.all([
-    readFile(join(repoRoot, 'radius/src/renderer/features/chat/input/browser-shell-image-attachments.ts'), 'utf8'),
-    readChatPageSource('use-chat-submission.ts', 'use-chat-history.ts', 'use-chat-transcript.tsx'),
-  ])
+test('seeded data-URL attachments are written to the attachment store and keep their identity for sending', async () => {
+  const hadIndexedDb = 'indexedDB' in globalThis
+  const originalIndexedDb = (globalThis as { indexedDB?: IDBFactory }).indexedDB
+  const stored: Array<{ id: string; metadata: { originalName: string; mimeType: string; size: number }; blob: File }> = []
+  const settled = <T,>(result: T) => {
+    const request: { result: T; onsuccess?: () => void } = { result }
+    queueMicrotask(() => request.onsuccess?.())
+    return request
+  }
+  ;(globalThis as { indexedDB?: unknown }).indexedDB = {
+    open: () => settled({
+      close: () => {},
+      transaction: () => ({
+        objectStore: () => ({ put: (record: (typeof stored)[number]) => { stored.push(record); return settled(record.id) } }),
+      }),
+    }),
+  }
 
-  assert.match(attachmentSource, /export async function persistImageAttachmentDataUrls/)
-  assert.match(
-    internalChatSource,
-    /await persistImageAttachmentDataUrls\(\s*options\.attachments \?\? options\.imageAttachments \?\? \[\],?\s*\)/,
+  try {
+    const [seeded, pathBacked] = await persistImageAttachmentDataUrls([
+      { originalName: 'seed.png', dataUrl: 'data:image/png;base64,AAAA' },
+      { id: 'on-disk', originalName: 'disk.png', absolutePath: '/tmp/disk.png' },
+    ])
+
+    assert.equal(stored.length, 1)
+    assert.equal(stored[0]?.id, seeded?.id)
+    assert.deepEqual(
+      { ...stored[0]?.metadata, id: undefined, createdAt: undefined, absolutePath: undefined, relativePath: undefined },
+      { originalName: 'seed.png', mimeType: 'image/png', size: 3, id: undefined, createdAt: undefined, absolutePath: undefined, relativePath: undefined },
+    )
+    assert.equal(stored[0]?.blob.size, 3)
+    assert.equal(typeof seeded?.id, 'string')
+    assert.equal(seeded?.mimeType, 'image/png')
+    assert.equal(seeded?.size, 3)
+    assert.equal(seeded?.dataUrl, 'data:image/png;base64,AAAA')
+    assert.deepEqual(pathBacked, { id: 'on-disk', originalName: 'disk.png', absolutePath: '/tmp/disk.png' })
+  } finally {
+    if (hadIndexedDb) {
+      (globalThis as { indexedDB?: IDBFactory }).indexedDB = originalIndexedDb
+    } else {
+      delete (globalThis as { indexedDB?: unknown }).indexedDB
+    }
+  }
+})
+
+test('a seeded attachment is still sent when the attachment store is unavailable', async () => {
+  assert.equal('indexedDB' in globalThis, false)
+  const seeded = { originalName: 'seed.png', dataUrl: 'data:image/png;base64,AAAA' }
+  assert.deepEqual(await persistImageAttachmentDataUrls([seeded]), [seeded])
+})
+
+test('the current page card is sent as a browser-tab page reference with its title, address and favicon', () => {
+  assert.deepEqual(
+    pageReferenceForSnapshot({ tabId: 7, url: 'https://example.test/docs', title: ' Docs ', favicon: 'data:image/png;base64,AAAA' }),
+    { id: 'tab:7', path: 'browser-tab', label: 'Docs', url: 'https://example.test/docs', favicon: 'data:image/png;base64,AAAA' },
   )
-  assert.match(internalChatSource, /useBrowserShellMessageAttachmentPreviews\(confirmedMessages\)/)
-  assert.match(internalChatSource, /messageAttachmentPreviewUrls\.has\(attachment\.id\)/)
+  assert.deepEqual(
+    pageReferenceForSnapshot({ tabId: 8, url: 'https://example.test/untitled', title: '', favicon: undefined }),
+    { id: 'tab:8', path: 'browser-tab', label: 'example.test', url: 'https://example.test/untitled' },
+  )
 })
 
-test('browser-shell edited user messages accept dragged image attachments', async () => {
-  const [userMessageSource, stateSource, browserShellUserMessageSource, adaptersSource] = await Promise.all([
-    readFile(join(repoRoot, 'packages/chat-ui/src/UserMessage/UserMessage.tsx'), 'utf8'),
-    readFile(join(repoRoot, 'packages/chat-ui/src/UserMessage/useUserMessageState.ts'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/renderer/features/chat/components/browser-shell-user-message.tsx'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/renderer/internal-pages/chat/use-chat-transcript.tsx'), 'utf8'),
-  ])
-
-  assert.match(userMessageSource, /onDragEnter=\{isEditing \? handleDragEnter : undefined\}/)
-  assert.match(userMessageSource, /isDragOver && 'border-\[rgb\(96_165_250\)\]'/)
-  assert.match(userMessageSource, /attachment\.dataUrl \?\? attachment\.absolutePath/)
-  assert.doesNotMatch(userMessageSource, /bg-\[var\(--chat-browser-accent-soft\)\]/)
-  assert.match(stateSource, /materializeAttachment/)
-  assert.match(stateSource, /attachment\.absolutePath \?\? attachment\.originalName/)
-  assert.match(browserShellUserMessageSource, /useBrowserShellImageAttachments/)
-  assert.match(browserShellUserMessageSource, /attachmentsFeature=\{attachmentsFeature\}/)
-  assert.match(browserShellUserMessageSource, /getStoredImageAttachmentDataUrl/)
-  assert.match(browserShellUserMessageSource, /blobToDataUrl/)
-  assert.match(browserShellUserMessageSource, /materializeBrowserShellUserMessageAttachment/)
-  assert.match(adaptersSource, /attachment\.dataUrl \?\? attachment\.absolutePath/)
-})
-
-test('sidechat sends current page cards as sent message page references', async () => {
-  const [chatSurfaceSource, pageAttachmentSource, userMessageSource] = await Promise.all([
-    readChatPageSource(
-      'use-chat-submission.ts', 'use-chat-queue.ts', 'chat-send-payload.ts',
-      'use-chat-attachments.tsx',
-    ),
-    readFile(join(repoRoot, 'radius/src/renderer/features/chat/input/browser-shell-page-attachment.tsx'), 'utf8'),
-    readFile(join(repoRoot, 'radius/src/renderer/features/chat/components/browser-shell-user-message.tsx'), 'utf8'),
-  ])
-
-  assert.match(pageAttachmentSource, /pageReferenceForSnapshot/)
-  assert.match(pageAttachmentSource, /path: BROWSER_SHELL_MENTION_PATHS\.browserTab/)
-  assert.match(pageAttachmentSource, /pageReferences: PageReferenceLike\[\]/)
-  assert.match(chatSurfaceSource, /withPageContextMention\(extractMentionContextsFromJSON/)
-  assert.match(chatSurfaceSource, /const tabAttachments = buildTabAttachments\(mentionContexts\)/)
-  assert.match(chatSurfaceSource, /const pageReferences = pageReferencesFromTabAttachments\(tabAttachments\)/)
-  assert.match(chatSurfaceSource, /dismissPageContext\(attachedPageContext\.id\)/)
-  assert.match(chatSurfaceSource, /consumePageContext\(mentionContexts\)/)
-  assert.match(userMessageSource, /pageReferences=\{entry\.pageReferences \?\? \[\]\}/)
-})
-
-test('sidechat treats every non-empty tab URL as attachable page context', async () => {
-  const [chatSurfaceSource, pageAttachmentSource] = await Promise.all([
-    readChatPageSource('use-chat-attachments.tsx', 'chat-send-payload.ts'),
-    readFile(join(repoRoot, 'radius/src/renderer/features/chat/input/browser-shell-page-attachment.tsx'), 'utf8'),
-  ])
-
-  assert.match(pageAttachmentSource, /function isPageAttachmentEligibleUrl/)
-  assert.match(pageAttachmentSource, /return Boolean\(url\)/)
-  assert.equal(pageAttachmentSource.includes('^radius:\\/\\/'), false)
-  assert.equal(pageAttachmentSource.includes('browser-shell:\\/\\/'), false)
-  assert.equal(pageAttachmentSource.includes('chrome:'), false)
-  assert.equal(pageAttachmentSource.includes('devtools:'), false)
-
-  assert.match(chatSurfaceSource, /\(context\?\.openBrowserTabs \?\? \[\]\)\.map\(/)
-  assert.match(chatSurfaceSource, /url: tab\.url \|\| ''/)
+test('every tab with an address can be attached as page context, including internal pages', () => {
+  for (const url of ['https://example.test/', 'radius://newtab', 'chrome://settings', 'devtools://devtools/inspector.html']) {
+    assert.equal(isPageAttachmentEligibleUrl(url), true, url)
+  }
+  for (const url of ['', '   ', null, undefined]) {
+    assert.equal(isPageAttachmentEligibleUrl(url), false)
+  }
 })

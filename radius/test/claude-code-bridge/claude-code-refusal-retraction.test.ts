@@ -2,15 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import { ClaudeCodeCanonicalEventNormalizer } from '../../src/main/lib/claude-code/claude-code-canonical-events.ts'
-import * as reducerModule from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
-import * as canonicalModule from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
-const { RadiusAgentEventReducer } = (Reflect.get(reducerModule, 'default') ?? reducerModule) as typeof reducerModule
-const { createCanonicalRadiusAgentEvent } = (Reflect.get(canonicalModule, 'default') ?? canonicalModule) as typeof canonicalModule
+import { RadiusAgentEventReducer } from '../../../packages/chat-core/src/agent/radius-event-reducer.ts'
+import { createCanonicalRadiusAgentEvent, type CanonicalRadiusAgentEvent } from '../../../packages/chat-core/src/agent/canonical-radius-events.ts'
 
 test('retraction evicts exact streamed blocks and tool rows, survives replay, and preserves unrelated work', () => {
   const normalizer = new ClaudeCodeCanonicalEventNormalizer('run', true)
   const reducer = new RadiusAgentEventReducer()
-  const journal: canonicalModule.CanonicalRadiusAgentEvent[] = []
+  const journal: CanonicalRadiusAgentEvent[] = []
   const send = (message: Record<string, unknown>) => {
     const inputs = normalizer.normalize(message as unknown as SDKMessage)
     const events = inputs.map((input) => createCanonicalRadiusAgentEvent({

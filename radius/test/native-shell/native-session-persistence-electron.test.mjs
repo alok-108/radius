@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -54,7 +54,7 @@ test('native persistence coordinator writes and restores a real profile without 
       assert.match(output, new RegExp(`NATIVE_PERSISTENCE_${phase.toUpperCase()}_PASSED`))
     } finally { clearTimeout(timer) }
   }
-  const report = JSON.parse(await readFile(join(dir, 'restart.json'), 'utf8'))
+  const report = require(join(dir, 'restart.json'))
   assert.equal(report.hostURL, '')
   assert.equal(report.lazyMaterialized, false)
   assert.equal(report.agentExcluded, true)

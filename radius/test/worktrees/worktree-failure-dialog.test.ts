@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import ts from 'typescript'
+import type { BrowserWindow } from 'electron'
 
-// Exercise the real main-process presenter with native/Electron boundaries
-// mocked. Native hit-testing and keyboard input are verified in the UI probe.
+import '../helpers/electron.ts'
+
+const { showWorktreeFailureDialog, showWorktreePreparationFailureDialog } =
+  await import('../../src/main/features/worktrees/worktree-failure-dialog.ts')
+type WorktreeFailureDialogDeps = import('../../src/main/features/worktrees/worktree-failure-dialog.ts').WorktreeFailureDialogDeps
+type FailureRequest = Parameters<typeof showWorktreeFailureDialog>[1]
+
 function presenter(options: { nativeDecision?: string; nativeThrows?: boolean; nativeAvailable?: boolean; fallback?: number[] } = {}) {
   const payloads: Record<string, unknown>[] = []
   const copies: string[] = []
@@ -20,27 +24,20 @@ function presenter(options: { nativeDecision?: string; nativeThrows?: boolean; n
       return new Promise<string>((resolve) => { resolveNative = resolve })
     },
   }
-  const electron = {
+  const deps = {
     nativeTheme: { shouldUseDarkColors: true },
     clipboard: { writeText: (value: string) => copies.push(value) },
     dialog: { showMessageBox: async (parentOrOptions: unknown, payload?: Record<string, unknown>) => {
       fallbackPayloads.push(payload ?? parentOrOptions as Record<string, unknown>)
       return { response: fallbacks.shift() ?? 3 }
     } },
+    getNativeWorktreeDeleteDialogBridge: () => native,
+  } as unknown as WorktreeFailureDialogDeps
+  return {
+    show: (window: unknown, failure: FailureRequest) => showWorktreeFailureDialog(window as BrowserWindow, failure, deps),
+    showBefore: (window: unknown, error: string) => showWorktreePreparationFailureDialog(window as BrowserWindow | undefined, error, deps),
+    payloads, copies, fallbackPayloads, resolve: (value: string) => resolveNative!(value),
   }
-  const code = ts.transpileModule(readFileSync(new URL('../../src/main/features/worktrees/worktree-failure-dialog.ts', import.meta.url), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const exports: {
-    showWorktreeFailureDialog?: (parent: unknown, request: unknown) => Promise<string>
-    showWorktreePreparationFailureDialog?: (parent: unknown, error: string) => Promise<void>
-  } = {}
-  new Function('require', 'exports', code)((name: string) => {
-    if (name === 'electron') return electron
-    if (name === './native-worktree-delete-dialog-bridge') return { getNativeWorktreeDeleteDialogBridge: () => native }
-    throw new Error(`Unexpected dependency: ${name}`)
-  }, exports)
-  return { show: exports.showWorktreeFailureDialog!, showBefore: exports.showWorktreePreparationFailureDialog!, payloads, copies, fallbackPayloads, resolve: (value: string) => resolveNative!(value) }
 }
 
 const parent = { id: 7, isDestroyed: () => false, getNativeWindowHandle: () => Buffer.alloc(8) }

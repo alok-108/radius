@@ -1,46 +1,78 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { readdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import type { WebContents } from 'electron'
+import '../helpers/electron.ts'
 import { parseBrowserClaimTabInput } from '../../src/main/features/browser-harness/operations/browser-harness-inputs.ts'
 import { prepareBrowserClaimTabArguments } from '../../src/main/lib/browser-use/prepare-arguments.ts'
 import { AgentTabsOwnershipStore } from '../../src/shared/tabs/agent-tabs-ownership-store.ts'
+import {
+  AGENT_TABS_ERROR_UNAVAILABLE,
+  agentTabOwnerId,
+  type AgentTabsCommand,
+  type AgentTabsResponse,
+  type AgentTabSnapshot,
+} from '../../src/shared/tabs/agent-tabs.ts'
+import { makeHarnessContext } from './helpers/session-fakes.ts'
 
-const repoRoot = join(import.meta.dirname, '../../..')
+const { AgentTabsController, agentTabsController } = await import('../../src/main/features/browser-harness/agent-tabs/agent-tabs-controller.ts')
+const { registerBrowserHarnessTurn, unregisterBrowserHarnessTurn } = await import('../../src/main/features/browser-harness/rpc/browser-harness-turn-registry.ts')
+const { claimTab } = await import('../../src/main/features/browser-harness/operations/claim-tab.ts')
+const { agentTabsUnavailable } = await import('../../src/main/features/browser-harness/operations/shared.ts')
 
-async function source(path: string): Promise<string> {
-  return readFile(join(repoRoot, path), 'utf8')
+const CHAT_PAGE_URL = 'radius://chat/?id=chat%3Aabc'
+
+function tabSnapshot(url: string): AgentTabSnapshot {
+  const identity = { tabId: '42', browserTabId: '42', browserWindowId: '1', targetId: null, targetWebContentsId: null }
+  return { identity, ...identity, title: 'Target', url, active: false,
+    ownership: null, groupId: null, control: { status: 'unresolved', reason: 'fixture' } }
 }
 
-async function sourceOperationsAggregate(): Promise<string> {
-  const root = join(repoRoot, 'radius/src/main/features/browser-harness/operations')
-  const files = await readdir(root, { withFileTypes: true })
-  const sources = await Promise.all(
-    files
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
-      .map((entry) => readFile(join(root, entry.name), 'utf8')),
-  )
-  return sources.join('\n')
+/** A turn in a window whose native service answers each command kind with the given tab URL. */
+function windowWithTurn(
+  controller: InstanceType<typeof AgentTabsController>,
+  turnId: string,
+  urlFor: (kind: AgentTabsCommand['kind']) => string,
+) {
+  const context = makeHarnessContext({ turnId, browserUrl: CHAT_PAGE_URL })
+  const lease = context.controlLease!
+  const host = { id: 1, isDestroyed: () => false, send: () => assert.fail('No renderer commands') } as unknown as WebContents
+  const commands: AgentTabsCommand[] = []
+  registerBrowserHarnessTurn(lease, host)
+  const unregisterWindow = controller.registerWindow(host, {
+    ownership: new AgentTabsOwnershipStore(),
+    ownsOwner: () => false,
+    handleCommand: async (command: AgentTabsCommand): Promise<AgentTabsResponse> => {
+      commands.push(command)
+      return { ok: true, requestId: command.requestId, tab: tabSnapshot(urlFor(command.kind)) }
+    },
+  }, () => true)
+  return { context, commands, ownerId: agentTabOwnerId(lease),
+    cleanup: () => { unregisterWindow(); unregisterBrowserHarnessTurn(lease) } }
 }
-
-test('the retired renderer agent-command path is absent from the production contract', async () => {
-  const contract = await source('radius/src/shared/tabs/agent-tabs.ts')
-  assert.doesNotMatch(contract, /AGENT_TABS_COMMAND_CHANNEL|AGENT_TABS_REPLY_CHANNEL_PREFIX|agentTabsReplyChannel/)
-  for (const filename of ['agent-tabs-renderer-service.ts', 'agent-tabs-snapshots.ts']) {
-    assert.equal(existsSync(join(repoRoot, 'radius/src/renderer/features/tabs/agent-tabs', filename)), false)
-  }
-})
 
 test('agent tabs unavailable detection prefers the typed error sentinel', async () => {
-  const shared = await source('radius/src/main/features/browser-harness/operations/shared.ts')
-  const controller = await source('radius/src/main/features/browser-harness/agent-tabs/agent-tabs-controller.ts')
-  const contract = await source('radius/src/shared/tabs/agent-tabs.ts')
+  assert.equal(agentTabsUnavailable({ ok: false, requestId: 'r', code: AGENT_TABS_ERROR_UNAVAILABLE, error: 'reworded' }), true)
+  assert.equal(agentTabsUnavailable({ ok: false, requestId: 'r', error: 'Agent Tabs requires an active browser harness turn in a renderer window.' }), true)
+  assert.equal(agentTabsUnavailable({ ok: false, requestId: 'r', error: 'No tab matched.' }), false)
 
-  assert.match(contract, /AGENT_TABS_ERROR_UNAVAILABLE = 'agent-tabs\/unavailable'/)
-  assert.match(contract, /code\?: AgentTabsErrorCode/)
-  assert.match(shared, /response\.code === AGENT_TABS_ERROR_UNAVAILABLE/)
-  assert.match(controller, /AGENT_TABS_ERROR_UNAVAILABLE/)
+  const withoutTurn = await new AgentTabsController().list(makeHarnessContext({ turnId: 'no-such-turn' }))
+  assert.equal(withoutTurn.ok, false)
+  assert.equal(!withoutTurn.ok && withoutTurn.code, AGENT_TABS_ERROR_UNAVAILABLE)
+})
+
+test('a claim that starts from a chat context resolves the tab natively, then commits it for the turn owner', async t => {
+  const controller = new AgentTabsController()
+  const window = windowWithTurn(controller, 'claim-turn', () => 'https://target.test/')
+  t.after(window.cleanup)
+
+  const response = await controller.claim(window.context, { browserTabId: '42' })
+
+  assert.equal(response.ok, true)
+  assert.deepEqual(window.commands.map(command => command.kind), ['resolve', 'commitClaim'])
+  const commit = window.commands[1]
+  assert.equal(commit.ownerId, window.ownerId)
+  assert.deepEqual(commit.controlLease, window.context.controlLease)
+  assert.equal(commit.kind === 'commitClaim' && commit.tabId, '42')
 })
 
 test('claimed tab indicator ids include all agent-controlled tabs', () => {
@@ -100,129 +132,6 @@ test('owner release and popup inheritance preserve unrelated ownership records',
   assert.deepEqual([...store.claimedTabIds()], [10, 20])
 })
 
-test('turn registry cleanup leaves browser target lifetime to the session layer', async () => {
-  const turnRegistry = await source('radius/src/main/features/browser-harness/rpc/browser-harness-turn-registry.ts')
-  const sessionRegistry = await source('radius/src/main/features/browser-harness/session/session-registry.ts')
-  const chatTurnService = await source('radius/src/main/lib/chat/chat-turn-service.ts')
-
-  // The turn registry is authorization-only. Owned target lifetime stays on
-  // the session registry, while claimed borrowed user tabs are released by
-  // chat turn cleanup so their claimed-tab chrome cannot linger.
-  assert.doesNotMatch(turnRegistry, /clearBrowserHarnessTargetCacheForTurn/)
-  assert.match(sessionRegistry, /disposeByConversation/)
-  assert.match(sessionRegistry, /SESSION_IDLE_TTL_MS/)
-  assert.match(sessionRegistry, /sweepIdle/)
-  assert.match(chatTurnService, /releaseAgentControlledTabsAtTurnEnd\(active\)/)
-})
-
-test('agent tabs controller routes through the browser harness turn registry', async () => {
-  const controller = await source('radius/src/main/features/browser-harness/agent-tabs/agent-tabs-controller.ts')
-  const factory = await source('radius/src/main/features/browser-harness/session/wiring.ts')
-  const registry = await source('radius/src/main/features/browser-harness/rpc/browser-harness-turn-registry.ts')
-  const operations = await sourceOperationsAggregate()
-  const runtime = await source('radius/src/main/features/browser-harness/user-runtime/facades/browser.ts')
-
-  assert.match(controller, /getBrowserHarnessTurn\(lease\)/)
-  assert.doesNotMatch(controller, /AGENT_TABS_COMMAND_CHANNEL|agentTabsReplyChannel|\.send\(/)
-  assert.match(controller, /service\.handleCommand\(command\)/)
-  assert.match(controller, /kind: 'resolve'/)
-  assert.match(controller, /kind: 'commitClaim'/)
-  assert.doesNotMatch(controller, /kind: 'focus'/)
-  assert.doesNotMatch(runtime, /focus:\s*async/)
-  // The controller dispatches main-owned policy — target identity lives on the
-  // session, and the WebContents is resolved from authoritative fork identity
-  // in the session page factory, never inferred via registry diffing.
-  assert.doesNotMatch(controller, /browserTabRegistry/)
-  assert.doesNotMatch(controller, /rememberAgentSelectedTargetWebContents/)
-  assert.match(controller, /sendTo\(webContents: WebContents/)
-  assert.match(controller, /rendererHostsByOwner/)
-  assert.match(controller, /controlStateByOwner/)
-  assert.match(controller, /pendingMutationsByOwner/)
-  assert.match(controller, /state === 'revoked'/)
-  assert.match(controller, /sendTo\(webContents, \{ kind: 'setControlState', state, ownerId \}\)/)
-  assert.match(controller, /sendTo\(webContents, \{ kind: 'releaseOwner', ownerId \}\)/)
-  assert.match(controller, /openOwnedTab/)
-  assert.match(factory, /\.getBrowserTab\?\.\(browserTabId\)/)
-  assert.match(factory, /resolveOwnedPageWebContents/)
-  assert.match(registry, /registerBrowserHarnessTurn/)
-  assert.match(registry, /getBrowserHarnessTurn/)
-  assert.match(operations, /agentTabsController\.claim/)
-  assert.match(operations, /agentTabsController\.list/)
-  assert.match(runtime, /open: async \(input: Omit<AgentTabsOpenCommand/)
-  assert.match(runtime, /claim: async \(input: Omit<AgentTabsClaimCommand/)
-  assert.match(runtime, /release: async \(input: Omit<AgentTabsReleaseCommand/)
-})
-
-test('browser_claim_tab may start from a chat context while claiming a browser tab', async () => {
-  const claimTab = await source('radius/src/main/features/browser-harness/operations/claim-tab.ts')
-  const sessionTabs = await source('radius/src/main/features/browser-harness/operations/session-tabs.ts')
-  const controller = await source('radius/src/main/features/browser-harness/agent-tabs/agent-tabs-controller.ts')
-
-  assert.match(claimTab, /agentTabsController\.claim\(context, \{ tabId, browserTabId, targetId, url \}\)/)
-  assert.match(claimTab, /bindClaimedSnapshotToSession\(context, live\.tab\)/)
-  // The renderer can commit the chat page itself when a renderer handle collides
-  // with the chat tab's native id; the claim path must refuse it before binding.
-  assert.match(claimTab, /isChatSurfaceUrl\(live\.tab\.url\)/)
-  assert.match(claimTab, /cannot claim the chat page target/)
-  assert.match(claimTab, /normalizeAgentTabSnapshot\(live\.tab\)/)
-  assert.match(claimTab, /statePart\('browser_claim_tab observation', observe\(webContents, context\)\)/)
-  // Claiming never asserts on the STARTING context (the chat page is a legal
-  // starting point); the chat-surface guard applies to the claim TARGET, both
-  // before main ownership is committed and after WebContents resolution.
-  assert.doesNotMatch(claimTab, /assertBrowserHarnessTargetAllowed\(context\)/)
-  assert.doesNotMatch(claimTab, /grouped the tab/)
-  assert.match(controller, /isChatSurfaceUrl\(resolveResponse\.tab\.url\)/)
-  assert.match(sessionTabs, /isChatSurfaceUrl\(wc\.getURL\(\)\)/)
-  assert.match(claimTab, /isChatSurfaceUrl\(requested\.url\)/)
-  assert.match(claimTab, /isChatSurfaceUrl\(resolved\.getURL\(\)\)/)
-})
-
-test('main agent policy owns mutations while renderer bridge only projects control state', async () => {
-  const bridge = await source('radius/src/renderer/features/tabs/agent-tabs/renderer-agent-tabs-bridge-service.ts')
-  const store = await source('radius/src/shared/tabs/agent-tabs-ownership-store.ts')
-  const groups = await source('radius/src/renderer/features/tabs/groups/tab-groups.ts')
-  const groupObservation = await source('radius/src/shared/tabs/tab-group-observation.ts')
-  const runtime = await source('radius/src/renderer/features/tabs/hooks/use-contentview-runtime.ts')
-  const workspaceModel = await source('radius/src/renderer/features/tabs/workspace/tab-workspace-model.ts')
-  const sidebarGroupDrag = await source('radius/src/renderer/features/tabs/hooks/use-sidebar-group-drag-controller.ts')
-  const tabsBar = await source('radius/src/renderer/features/tabs/components/tabs-bar.tsx')
-  const sidebar = await source('radius/src/renderer/features/tabs/components/tabs-sidebar.tsx')
-  const sidebarGroupHeader = await source('radius/src/renderer/features/tabs/components/tabs-sidebar-group-header-row.tsx')
-  const sidebarTab = await source('radius/src/renderer/features/tabs/components/tabs-sidebar-ungrouped-tab-row.tsx')
-  const sidebarPinned = await source('radius/src/renderer/features/tabs/components/tabs-sidebar-pinned-section.tsx')
-  const css = await source('radius/src/renderer/shared/styles/browser-shell.css')
-
-  assert.doesNotMatch(bridge, /AgentTabsRendererService|handleCommand|subscribePopupOpened/)
-  assert.match(bridge, /agentTabsOwnershipStore/)
-  assert.match(bridge, /this\.source\.subscribe/)
-  assert.match(bridge, /this\.projection\.accept\(snapshot\)/)
-  assert.doesNotMatch(bridge, /React\./)
-  assert.match(store, /ownership: AgentTabOwnership/)
-  assert.match(store, /groupTitle\?: string/)
-  assert.match(store, /claimedTabIds\(\): Set<number>/)
-  const native = await source('radius/src/main/features/browser-harness/agent-tabs/native-agent-tabs-service.ts')
-  assert.match(native, /type: 'materialize', tabId: tab\.id/)
-  assert.match(native, /type: 'groupTabs', wcIds: \[id\]/)
-  assert.match(native, /ownership: 'owned'/)
-  assert.match(native, /this\.ownership\.claimControl\(tab\.id, ownerId,/)
-  assert.match(groups, /export \{ isProjectFolderTabGroup, type TabGroup \} from '@shared\/tabs\/tab-group-observation'/)
-  assert.match(groupObservation, /kind\?: 'user' \| 'project-chat' \| 'agent'/)
-  assert.match(runtime, /const model = workspaceModelRef\.current[\s\S]*?model\.createGroup\(tabId, options\)/)
-  assert.match(workspaceModel, /type:\s*'groupTabs'[\s\S]*tabs:\s*groupTabIds/)
-  assert.match(workspaceModel, /collapsed: options\?\.collapsed/)
-  assert.match(workspaceModel, /metadata: nativeMetadataForGroup/)
-  assert.match(sidebarGroupDrag, /group\.kind !== 'agent'/)
-  assert.match(sidebar, /agentClaimedGroupIds/)
-  assert.match(sidebarGroupHeader, /state\.agentClaimedGroupIds\.has\(item\.group\.id\)/)
-  assert.match(sidebarGroupHeader, /data-agent-claimed=/)
-  assert.match(tabsBar, /agentClaimedGroupIds/)
-  assert.match(tabsBar, /data-agent-claimed=/)
-  assert.match(sidebarTab, /data-agent-claimed=/)
-  assert.match(sidebarPinned, /data-agent-claimed=/)
-  assert.doesNotMatch(css, /data-agent-claimed='true'/)
-  assert.doesNotMatch(css, /agent-tab-claimed-glow-pulse/)
-})
-
 test('browser_claim_tab accepts browserTabId and numeric tab ids from tools', () => {
   assert.deepEqual(parseBrowserClaimTabInput({ tabId: 3 }), {
     tabId: '3',
@@ -242,36 +151,32 @@ test('browser_claim_tab accepts browserTabId and numeric tab ids from tools', ()
   })
 })
 
-test('browser_claim_tab cannot report a grouped-tab target failure after mutating ownership', async () => {
-  const controller = await source('radius/src/main/features/browser-harness/agent-tabs/agent-tabs-controller.ts')
-  const claimTab = await source('radius/src/main/features/browser-harness/operations/claim-tab.ts')
-  const resolveIndex = controller.indexOf("kind: 'resolve'")
-  const guardIndex = controller.indexOf('isChatSurfaceUrl(resolveResponse.tab.url)')
-  const commitIndex = controller.indexOf("kind: 'commitClaim'")
+test('a chat page is refused before any ownership is committed', async t => {
+  const controller = new AgentTabsController()
+  const window = windowWithTurn(controller, 'chat-target-turn', () => CHAT_PAGE_URL)
+  t.after(window.cleanup)
 
-  // resolve → chat-surface guard → commitClaim: main ownership is only
-  // mutated after the target is known to be claimable.
-  assert.ok(resolveIndex >= 0)
-  assert.ok(guardIndex > resolveIndex)
-  assert.ok(commitIndex > guardIndex)
-  assert.doesNotMatch(claimTab, /grouped the tab but could not resolve/)
+  const response = await controller.claim(window.context, { tabId: '42' })
 
-  // WebContents resolution runs after commitClaim, so a binding failure must
-  // roll the committed claim back (best-effort release) instead of leaving
-  // durable claimed-tab chrome behind.
-  const sessionTabs = await source('radius/src/main/features/browser-harness/operations/session-tabs.ts')
-  assert.match(sessionTabs, /export async function bindClaimedSnapshotToSession/)
-  assert.match(sessionTabs, /\.release\(context, \{ \.\.\.identity, closeOwned: false \}\)/)
-  assert.match(claimTab, /bindClaimedSnapshotToSession\(context, live\.tab\)/)
+  assert.equal(response.ok, false)
+  assert.match(!response.ok ? response.error : '', /cannot claim the chat page target/)
+  assert.deepEqual(window.commands.map(command => command.kind), ['resolve'])
+})
 
-  // bindSnapshotToSession captures the session BEFORE the async WebContents
-  // resolution and re-checks disposal after it: a conversation disposed
-  // mid-resolve must fail the bind (rolled back above), not mint a phantom
-  // session that outlives its already-fired disposal IPC.
-  const captureIndex = sessionTabs.indexOf('const session = browserSessions.for(context)')
-  const resolveAwaitIndex = sessionTabs.indexOf('await resolveSnapshotWebContents')
-  const disposedCheckIndex = sessionTabs.indexOf('session.isDisposed()')
-  assert.ok(captureIndex >= 0)
-  assert.ok(resolveAwaitIndex > captureIndex)
-  assert.ok(disposedCheckIndex > resolveAwaitIndex)
+test('browser_claim_tab releases and refuses a chat page that the window committed', async t => {
+  const window = windowWithTurn(agentTabsController, 'committed-chat-turn',
+    kind => kind === 'resolve' ? 'https://target.test/' : CHAT_PAGE_URL)
+  t.after(window.cleanup)
+
+  await assert.rejects(claimTab(window.context, { tabId: '42' }), /cannot claim the chat page target/)
+  assert.deepEqual(window.commands.map(command => command.kind), ['resolve', 'commitClaim', 'release'])
+})
+
+test('without a turn, browser_claim_tab refuses a chat page from the context tab list', async () => {
+  const context = makeHarnessContext({
+    turnId: 'no-such-turn',
+    currentBrowserTab: { tabId: '9', title: 'Chat', url: CHAT_PAGE_URL },
+  })
+  await assert.rejects(claimTab(context, { tabId: '9' }), /cannot claim the chat page target/)
+  await assert.rejects(claimTab(context, { tabId: '10' }), /could not find a matching tab/)
 })

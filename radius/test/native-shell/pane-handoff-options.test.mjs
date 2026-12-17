@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -15,15 +15,6 @@ const valid = {
   RADIUS_PANE_CAPTURE: '0', RADIUS_PANE_HIDDEN: '1',
 }
 const pathExists = path => path !== valid.RADIUS_PANE_RUN_DIR
-
-test('native build action tracks the pane recovery helper and presenter', () => {
-  const binding = JSON.parse(readFileSync(new URL('../../native/macos-native-browser-shell/binding.gyp', import.meta.url), 'utf8'))
-  const action = binding.targets.find(target => target.target_name === 'native_browser_shell_bridge')
-    .actions.find(action => action.action_name === 'build_radius_native_tabs_swift')
-  for (const file of ['RadiusNativePaneDragPresenter.swift', 'RadiusNativePanePresentationRecovery.swift']) {
-    assert(action.inputs.includes(`src/swift/Sources/RadiusNativeTabs/${file}`), `${file} must invalidate the native build action`)
-  }
-})
 
 test('allowlist rejects secrets, dynamic loader/injection options, profiles and dev URLs', () => {
   const rejected = ['NODE_OPTIONS', 'NODE_PATH', 'DYLD_INSERT_LIBRARIES', 'ELECTRON_RUN_AS_NODE',

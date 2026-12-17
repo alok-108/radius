@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
+import '../helpers/electron.ts'
 import {
   logBrowserImportFlowEvent,
   type BrowserImportFlowAttributes,
 } from '../../src/shared/observability/browser-import-flow-telemetry.ts'
 import type { SentryTelemetryClient } from '../../src/shared/observability/sentry-telemetry-adapter-core.ts'
+
+const { captureBrowserImportFlowEvent } = await import('../../src/main/lib/observability/browser-import-sentry-adapter.ts')
+type BrowserImportFlowEventDeps = import('../../src/main/lib/observability/browser-import-sentry-adapter.ts').BrowserImportFlowEventDeps
 
 function recorder() {
   const breadcrumbs: unknown[] = []
@@ -69,29 +70,22 @@ test('partial imports create warning issues while successful completion does not
 })
 
 test('main adapter deduplicates propagated errors and never lets Sentry break the flow', () => {
-  const source = readFileSync(new URL('../../src/main/lib/observability/browser-import-sentry-adapter.ts', import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
   const h = recorder()
   let enabled = true
-  const dependencies = {
-    './sentry-runtime': { withSentryMain: (fn: (client: SentryTelemetryClient) => void) => { if (enabled) fn(h.client) } },
-    '@shared/observability/browser-import-sentry-adapter-core': {},
-    '@shared/observability/browser-import-flow-telemetry': { logBrowserImportFlowEvent },
-  }
-  const exports: { captureBrowserImportFlowEvent?: (...args: unknown[]) => void } = {}
-  runInNewContext(code, { exports, require: (name: keyof typeof dependencies) => dependencies[name] })
-  const capture = exports.captureBrowserImportFlowEvent!
+  const deps = {
+    withSentryMain: (fn: (client: SentryTelemetryClient) => void) => { if (enabled) fn(h.client) },
+  } as unknown as BrowserImportFlowEventDeps
   const error = new Error('/Users/private/Chrome cannot be read')
-  capture('discovery', 'worker-failed', { accessMode: 'granted' }, error)
-  capture('wizard', 'failed', { presentationMode: 'nux' }, error)
+  captureBrowserImportFlowEvent('discovery', 'worker-failed', { accessMode: 'granted' }, error, deps)
+  captureBrowserImportFlowEvent('wizard', 'failed', { presentationMode: 'nux' }, error, deps)
   assert.equal(h.issues.length, 1)
   assert.doesNotMatch(JSON.stringify(h.issues), /Users|private/)
   enabled = false
-  capture('wizard', 'started')
+  captureBrowserImportFlowEvent('wizard', 'started', undefined, undefined, deps)
   assert.equal(h.breadcrumbs.length, 1)
   enabled = true
   h.client.addBreadcrumb = () => { throw new Error('Sentry unavailable') }
-  assert.doesNotThrow(() => capture('chrome-access', 'requested'))
+  assert.doesNotThrow(() => captureBrowserImportFlowEvent('chrome-access', 'requested', undefined, undefined, deps))
 })
 
 test('wizard events report warning kinds; only a reported partial import becomes a warning issue', () => {

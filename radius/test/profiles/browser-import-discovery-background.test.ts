@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-import test from 'node:test'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
+import test, { mock } from 'node:test'
 
-import type { DiscoverBrowserImportsResult } from '../../src/shared/profiles/contracts.ts'
+import '../helpers/electron.ts'
 import * as discoveryScope from '../../src/main/features/profiles/import/browser-import-discovery-scope.ts'
+import type { BrowserImportDiscoveryDeps } from '../../src/main/features/profiles/import/browser-import-discovery-background.ts'
 import type { DiscoveryScope } from '../../src/main/features/profiles/import/browser-import-discovery-scope.ts'
 
-const source = readFileSync(new URL('../../src/main/features/profiles/import/browser-import-discovery-background.ts', import.meta.url), 'utf8')
-const code = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-}).outputText
+const { discoverBrowserImportsInBackground, discoverBrowserImportsWithGrantedAccess } =
+  await import('../../src/main/features/profiles/import/browser-import-discovery-background.ts')
+
+// The scan's own ceiling for a wedged worker.
+const DISCOVERY_TIMEOUT_MS = 60_000
+
+test.beforeEach(() => { mock.timers.enable({ apis: ['setTimeout'] }) })
+test.afterEach(() => { mock.timers.reset() })
 
 function harness(spawnError?: Error) {
   const telemetry: Array<{ stage: string; outcome: string; attributes: Record<string, unknown> }> = []
@@ -23,60 +24,41 @@ function harness(spawnError?: Error) {
   let terminations = 0
   const forkArgs: string[][] = []
   const threadArgs: string[][] = []
-  let timeout: (() => void) | null = null
   const workers: EventEmitter[] = []
+  const threadInstances: EventEmitter[] = []
   class ThreadWorker extends EventEmitter {
-    constructor() {
+    constructor(_entry: string, options: { argv: string[] }) {
       super()
       threads++
       if (spawnError) throw spawnError
+      threadInstances.push(this)
+      threadArgs.push(options.argv)
     }
     async terminate() { terminations++; return 0 }
   }
-  const threadInstances: ThreadWorker[] = []
-  const dependencies: Record<string, unknown> = {
-    '@main/lib/observability/browser-import-sentry-adapter': { captureBrowserImportFlowEvent: (stage: string, outcome: string, attributes: Record<string, unknown>) => { telemetry.push({ stage, outcome, attributes }) } },
-    'node:fs': { existsSync: () => true },
-    'node:path': path,
-    'node:worker_threads': { Worker: class extends ThreadWorker {
-      constructor(_entry: string, options: { argv: string[] }) { super(); threadInstances.push(this); threadArgs.push(options.argv) }
-    } },
-    './browser-import-discovery-scope.ts': discoveryScope,
-    electron: { utilityProcess: { fork: (_entry: string, args: string[]) => {
+  const deps = {
+    Worker: ThreadWorker,
+    captureBrowserImportFlowEvent: (stage: string, outcome: string, attributes: Record<string, unknown>) => {
+      telemetry.push({ stage, outcome, attributes })
+    },
+    discoveryWorkerEntryPath: () => '/test/out/main/browser-import-discovery-worker.js',
+    forkUtilityProcess: (_entry: string, args: string[]) => {
       forks++
       forkArgs.push(args)
       if (spawnError) throw spawnError
       const worker = Object.assign(new EventEmitter(), { kill: () => { kills++; return true } })
       workers.push(worker)
       return worker
-    } } },
-  }
-  const exports = {} as {
-    discoverBrowserImportsInBackground: (scope?: DiscoveryScope) => Promise<DiscoverBrowserImportsResult>
-    discoverBrowserImportsWithGrantedAccess: (scope?: DiscoveryScope) => Promise<DiscoverBrowserImportsResult>
-  }
-  runInNewContext(code, {
-    exports,
-    require: (name: string) => {
-      // In particular, loading the synchronous scanner in the main process
-      // must fail this test, even if a worker normally succeeds.
-      assert.ok(name in dependencies, `Unexpected main-process dependency: ${name}`)
-      return dependencies[name]
     },
-    __dirname: '/test/out/main',
-    console,
-    setImmediate,
-    setTimeout: (callback: () => void) => { timeout = callback; return 1 },
-    clearTimeout: () => { timeout = null },
-  })
+  } as unknown as BrowserImportDiscoveryDeps
   return {
     telemetry,
-    scan: exports.discoverBrowserImportsInBackground,
-    scanGranted: exports.discoverBrowserImportsWithGrantedAccess,
+    scan: (scope?: DiscoveryScope) => discoverBrowserImportsInBackground(scope, deps),
+    scanGranted: (scope?: DiscoveryScope) => discoverBrowserImportsWithGrantedAccess(scope, deps),
     /** The most recently forked utility process. */
     get worker() { return workers.at(-1)! },
     workers,
-    expire: () => { assert.ok(timeout); timeout() },
+    expire: () => { mock.timers.tick(DISCOVERY_TIMEOUT_MS) },
     get forks() { return forks },
     forkArgs,
     threadArgs,
@@ -84,7 +66,6 @@ function harness(spawnError?: Error) {
     get thread() { return threadInstances.at(-1)! },
     get threads() { return threads },
     get terminations() { return terminations },
-    get timeout() { return timeout },
   }
 }
 
@@ -96,7 +77,6 @@ test('concurrent callers share a worker and a later retry starts a fresh worker'
   h.worker.emit('message', { ok: true, result })
   assert.equal(await first, result)
   assert.equal(h.kills, 1)
-  assert.equal(h.timeout, null)
   const retry = h.scan()
   assert.equal(h.forks, 2)
   h.worker.emit('message', { ok: true, result })
@@ -207,10 +187,9 @@ test('a granted scan handles worker errors and timeouts, and permits retry', asy
   h.expire()
   await assert.rejects(second, /timed out/)
   assert.equal(h.terminations, 2)
-  assert.equal(h.timeout, null)
 })
 
-test('spawn failure rejects without loading or invoking main-thread discovery', async () => {
+test('spawn failure rejects and the next scan tries a fresh worker', async () => {
   const error = new Error('utility process unavailable')
   const h = harness(error)
   await assert.rejects(h.scan(), (actual) => actual === error)
@@ -224,7 +203,6 @@ test('a wedged worker is killed and the scan can be retried', async () => {
   h.expire()
   await assert.rejects(first, /timed out/)
   assert.equal(h.kills, 1)
-  assert.equal(h.timeout, null)
   const retry = h.scan()
   h.worker.emit('message', { ok: true, result: { profiles: [], warnings: [] } })
   await retry
@@ -236,7 +214,6 @@ test('a worker crash rejects promptly instead of waiting for the timeout', async
   const scan = h.scan()
   h.worker.emit('exit', 1)
   await assert.rejects(scan, /exited with code 1/)
-  assert.equal(h.timeout, null)
 })
 
 test('a result already queued when the worker exits is still accepted', async () => {
@@ -246,7 +223,6 @@ test('a result already queued when the worker exits is still accepted', async ()
   h.worker.emit('exit', 0)
   h.worker.emit('message', { ok: true, result })
   assert.equal(await scan, result)
-  assert.equal(h.timeout, null)
 })
 
 

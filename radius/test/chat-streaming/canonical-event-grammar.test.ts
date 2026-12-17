@@ -1,25 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-// Namespace import + unwrap (mirrors claude-code-canonical-events): chat-core
-// value imports only link reliably via subpath + CJS default-interop
-// unwrapping under the node:test tsx loader.
-import * as grammarModule from '@inspector/chat-core/agent/canonical-event-grammar'
-
-type GrammarModule = typeof import('@inspector/chat-core/agent/canonical-event-grammar')
-
-function unwrapModuleNamespace<T extends object>(module: T): T {
-  const defaultExport = Reflect.get(module, 'default')
-  return defaultExport && typeof defaultExport === 'object' ? defaultExport as T : module
-}
-
-const {
+import {
   CanonicalEventGrammarValidator,
   canonicalEventGrammarErrors,
   validateCanonicalEventStream,
-} = unwrapModuleNamespace(grammarModule) as GrammarModule
+} from '@inspector/chat-core/agent/canonical-event-grammar'
 
-type GrammarEvent = Parameters<GrammarModule['validateCanonicalEventStream']>[0][number]
+type GrammarEvent = Parameters<typeof validateCanonicalEventStream>[0][number]
 
 function rules(events: readonly GrammarEvent[]): string[] {
   return validateCanonicalEventStream(events).map((violation) => `${violation.severity}:${violation.rule}`)

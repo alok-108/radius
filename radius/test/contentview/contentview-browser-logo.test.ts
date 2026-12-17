@@ -1,53 +1,56 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import module from 'node:module'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-const repoRoot = resolve(import.meta.dirname, '../..')
-
-function readSource(path: string): string {
-  return readFileSync(resolve(repoRoot, path), 'utf8')
-}
-
-test('contentview defaults Chromium-owned browser UI to the Radius logomark logo', () => {
-  const source = readSource('src/renderer/features/contentview/components/content-viewport.tsx')
-  const brandingSource = readSource('src/renderer/shared/browser-branding.ts')
-  const tabManagerSource = readSource('src/renderer/features/tabs/runtime/tab-manager.ts')
-  const runtimeSource = readSource('src/renderer/features/tabs/hooks/use-contentview-runtime.ts')
-  const typesSource = readSource('src/renderer/global.d.ts')
-  const browserLogoAsset = resolve(repoRoot, '../packages/brand/src/assets/logos/logomark.png')
-
-  assert.match(brandingSource, /RADIUS_DEFAULT_BROWSER_NAME = DEFAULT_RADIUS_BROWSER_NAME/)
-  assert.match(brandingSource, /logomark\.png\?inline/)
-  assert.match(brandingSource, /RADIUS_DEFAULT_BROWSER_LOGO = radiusLogomark/)
-  assert.match(brandingSource, /resolveRadiusWebUiBranding/)
-  assert.doesNotMatch(brandingSource, /RADIUS_WEBUI_LOGO_SVG/)
-  assert.doesNotMatch(brandingSource, /data:image\/svg\+xml/)
-  assert.doesNotMatch(brandingSource, /encodeURIComponent/)
-  assert.doesNotMatch(brandingSource, /<image /)
-  assert.match(source, /resolveRadiusWebUiBranding/)
-  assert.match(source, /browserLogo = RADIUS_CONTENTVIEW_BRANDING\.browserLogo/)
-  assert.match(source, /browserName = RADIUS_CONTENTVIEW_BRANDING\.browserName/)
-  assert.doesNotMatch(source, /contentview-browser-logo\.png/)
-  assert.match(tabManagerSource, /resolveRadiusWebUiBranding\(options\)/)
-  assert.match(tabManagerSource, /browserName: this\.browserName/)
-  assert.match(tabManagerSource, /browserLogo: this\.browserLogo/)
-  assert.match(runtimeSource, /browserName: manager\.browserName/)
-  assert.match(runtimeSource, /browserLogo: manager\.browserLogo/)
-  assert.match(typesSource, /declare module '\*\?inline'/)
-  assert.match(typesSource, /browserLogo\?: string/)
-  assert.match(typesSource, /browserName\?: string/)
-  assert.match(typesSource, /type ContentViewInputMode = 'browse' \| 'edit' \| 'none'/)
-  assert.match(typesSource, /inputMode\?: ContentViewInputMode/)
-  assert.equal(existsSync(browserLogoAsset), true)
+// `.png?inline` asset imports only load under Vite. Load each as its own file
+// URL so the test can tell which asset the branding picked.
+module.registerHooks({
+  load(url, context, nextLoad) {
+    if (/\.png(\?|$)/.test(url)) {
+      return { format: 'module', source: `export default ${JSON.stringify(url)}`, shortCircuit: true }
+    }
+    return nextLoad(url, context)
+  },
 })
 
-test('contentview wrapper uses React-safe native attribute spellings', () => {
-  const source = readSource('src/renderer/features/contentview/components/content-viewport.tsx')
+const {
+  RADIUS_DEFAULT_BROWSER_LOGO,
+  RADIUS_DEFAULT_BROWSER_NAME,
+  resolveRadiusWebUiBranding,
+} = await import('../../src/renderer/shared/browser-branding.ts')
+const { TabManager } = await import('../../src/renderer/features/tabs/runtime/tab-manager.ts')
 
-  assert.match(source, /browserlogo: browserLogo/)
-  assert.match(source, /browsername: browserName/)
-  assert.match(source, /inputMode=\{inputMode\}/)
-  assert.doesNotMatch(source, /browserLogo,\s*\n\s*browserName,/)
-  assert.doesNotMatch(source, /inputmode: inputMode/)
+test('Chromium-owned browser UI defaults to the Radius name and the logomark PNG', () => {
+  const logoPath = fileURLToPath(new URL(RADIUS_DEFAULT_BROWSER_LOGO).href.replace(/\?.*$/, ''))
+  assert.equal(RADIUS_DEFAULT_BROWSER_NAME, 'Radius')
+  assert.equal(logoPath.endsWith('/packages/brand/src/assets/logos/logomark.png'), true, logoPath)
+  assert.equal(existsSync(logoPath), true)
+  assert.deepEqual(resolveRadiusWebUiBranding(), { browserName: 'Radius', browserLogo: RADIUS_DEFAULT_BROWSER_LOGO })
+  assert.deepEqual(
+    resolveRadiusWebUiBranding({ browserName: '  ', browserLogo: '' }),
+    { browserName: 'Radius', browserLogo: RADIUS_DEFAULT_BROWSER_LOGO },
+  )
+})
+
+test('explicit branding replaces the defaults after trimming', () => {
+  assert.deepEqual(
+    resolveRadiusWebUiBranding({ browserName: ' Radius Nightly ', browserLogo: ' data:image/png;base64,nightly ' }),
+    { browserName: 'Radius Nightly', browserLogo: 'data:image/png;base64,nightly' },
+  )
+  assert.deepEqual(
+    resolveRadiusWebUiBranding({ browserName: 'Radius Nightly' }),
+    { browserName: 'Radius Nightly', browserLogo: RADIUS_DEFAULT_BROWSER_LOGO },
+  )
+})
+
+test('a tab manager resolves its branding from its options and falls back to the defaults', () => {
+  const defaults = new TabManager({ defaultUrl: 'about:blank' })
+  assert.equal(defaults.browserName, 'Radius')
+  assert.equal(defaults.browserLogo, RADIUS_DEFAULT_BROWSER_LOGO)
+
+  const custom = new TabManager({ defaultUrl: 'about:blank', browserName: ' Radius Nightly ', browserLogo: '' })
+  assert.equal(custom.browserName, 'Radius Nightly')
+  assert.equal(custom.browserLogo, RADIUS_DEFAULT_BROWSER_LOGO)
 })

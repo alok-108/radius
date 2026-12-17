@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
-import ts from 'typescript'
-import type { reportBackingOrderRefused, reportSpaceWindowAnomaly } from '../../src/main/lib/observability/space-window-anomalies'
+import '../helpers/electron.ts'
+import type { BackingOrderRefusal, SpaceWindowAnomaly, SpaceWindowAnomalyDeps } from '../../src/main/lib/observability/space-window-anomalies'
+
+type SpaceWindowAnomaliesModule = typeof import('../../src/main/lib/observability/space-window-anomalies')
+const moduleUrl = new URL('../../src/main/lib/observability/space-window-anomalies.ts', import.meta.url).href
+let monitors = 0
 
 type Issue = { error?: Error; message?: string; context: { level: string; fingerprint: string[]; tags: Record<string, string>; extra: Record<string, unknown> } }
-function monitor() {
+// Each monitor loads its own copy of the module, so the per-kind occurrence limits start at zero.
+async function monitor() {
   const logs: Array<{ message: string; data: Record<string, unknown> }> = [], issues: Issue[] = [], crumbs: unknown[] = []
   let enabled = true, throws = false
   const sdk = {
@@ -18,20 +21,19 @@ function monitor() {
     captureException: (error: Error, context: Issue['context']) => { issues.push({ error, context }) },
     captureMessage: (message: string, context: Issue['context']) => { issues.push({ message, context }) },
   }
-  const exports = {} as { reportSpaceWindowAnomaly: typeof reportSpaceWindowAnomaly; reportBackingOrderRefused: typeof reportBackingOrderRefused }
-  const code = ts.transpileModule(readFileSync(new URL('../../src/main/lib/observability/space-window-anomalies.ts', import.meta.url), 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText
-  vm.runInNewContext(code, { exports, Error, Array, require: (id: string) => {
-    assert.ok(id.endsWith('sentry-runtime'), id)
-    return { withSentryMain: (run: (s: typeof sdk) => void) => { if (enabled) run(sdk) } }
-  } })
-  return { report: exports.reportSpaceWindowAnomaly, refused: exports.reportBackingOrderRefused, logs, issues, crumbs,
+  const anomalies = await import(`${moduleUrl}?monitor=${++monitors}`) as SpaceWindowAnomaliesModule
+  const deps = {
+    withSentryMain: (run: (s: typeof sdk) => void) => { if (enabled) run(sdk) },
+  } as unknown as SpaceWindowAnomalyDeps
+  return {
+    report: (kind: SpaceWindowAnomaly, details: Record<string, unknown>) => anomalies.reportSpaceWindowAnomaly(kind, details, deps),
+    refused: (ids: { windowId: number; hostWindowId?: number }, refusal: BackingOrderRefusal) => anomalies.reportBackingOrderRefused(ids, refusal, deps),
+    logs, issues, crumbs,
     disable: () => { enabled = false }, fail: () => { throws = true } }
 }
 
-test('an exposed Space window is reported with the window ids ordinary window logs lack', () => {
-  const m = monitor()
+test('an exposed Space window is reported with the window ids ordinary window logs lack', async () => {
+  const m = await monitor()
   m.report('backing-window-exposed', { windowId: 244, hostWindowId: 240, activeSource: true, focused: true,
     hostVisible: true, hostFocused: false, closing: false, msSincePresented: 648.4 })
   assert.equal(m.logs[0].message, 'radius.space.backing-window-exposed')
@@ -45,8 +47,8 @@ test('an exposed Space window is reported with the window ids ordinary window lo
   assert.equal(m.crumbs.length, 1)
 })
 
-test('issues and logs are bounded per kind so a repeating fault cannot spend the quota', () => {
-  const m = monitor()
+test('issues and logs are bounded per kind so a repeating fault cannot spend the quota', async () => {
+  const m = await monitor()
   for (let i = 0; i < 40; i++) m.report('backing-window-exposed', { windowId: i })
   m.report('close-stalled', { windowId: 1, elapsedMs: 10_004, tabPrompts: 1, quitting: false, updateRestart: true })
   assert.equal(m.issues.filter(issue => issue.context.tags.anomaly === 'backing-window-exposed').length, 3)
@@ -58,26 +60,26 @@ test('issues and logs are bounded per kind so a repeating fault cannot spend the
   assert.equal(stalled[0].context.extra.updateRestart, true)
 })
 
-test('only ids, counts, durations and flags can leave the app', () => {
-  const m = monitor()
+test('only ids, counts, durations and flags can leave the app', async () => {
+  const m = await monitor()
   m.report('close-stalled', { windowId: 7, elapsedMs: Infinity, url: 'https://private.test', title: 'Private',
     error: new Error('/Users/private/path'), nested: { name: 'Secret' }, nothing: null, missing: undefined } as Record<string, unknown>)
   assert.deepEqual({ ...m.logs[0].data }, { windowId: 7, occurrence: 1 })
   assert.doesNotMatch(JSON.stringify([m.logs, m.issues.map(issue => issue.context), m.crumbs]), /private|Private|Secret|https:|nested|error/)
 })
 
-test('disabled and throwing Sentry never affect the window', () => {
-  const disabled = monitor()
+test('disabled and throwing Sentry never affect the window', async () => {
+  const disabled = await monitor()
   disabled.disable()
   disabled.report('close-stalled', { windowId: 1 })
   assert.equal(disabled.logs.length + disabled.issues.length, 0)
-  const broken = monitor()
+  const broken = await monitor()
   broken.fail()
   assert.doesNotThrow(() => broken.report('backing-window-exposed', { windowId: 1 }))
 })
 
-test('a refused native order is reported with the native stack from the fork, grouped by method', () => {
-  const m = monitor()
+test('a refused native order is reported with the native stack from the fork, grouped by method', async () => {
+  const m = await monitor()
   const frames = ['Electron Framework +0x7b0b08 _ZN8electron15NativeWindowMac37ReportPresentationBackingOrderRefusalEPKc',
     'AppKit +0x1a2b3c -[NSApplication _orderFrontWindows]', '? 0x1234', 42, 'x'.repeat(500)]
   m.refused({ windowId: 244, hostWindowId: 240 }, { method: 'orderWindow:above', frames, suppressedCount: 2 })
@@ -93,8 +95,8 @@ test('a refused native order is reported with the native stack from the fork, gr
   assert.equal(sent[3].length, 300)
 })
 
-test('an unexpected method name or frame list cannot carry arbitrary text', () => {
-  const m = monitor()
+test('an unexpected method name or frame list cannot carry arbitrary text', async () => {
+  const m = await monitor()
   m.refused({ windowId: 1 }, { method: 'https://private.test/path', frames: 'not a list', suppressedCount: 'many' })
   assert.equal(m.issues[0].context.tags.method, 'unknown')
   assert.deepEqual([...(m.issues[0].context.extra.frames as string[])], [])

@@ -33,12 +33,32 @@ export async function invoke(channel: string, ...args: unknown[]): Promise<unkno
   return clone(await handler({ sender: page }, ...clone(args)))
 }
 
+/** Like `invoke`, with the event a test supplies, for a handler that checks which page or frame is asking. */
+export async function invokeFrom(event: { sender: unknown; senderFrame?: unknown }, channel: string, ...args: unknown[]): Promise<unknown> {
+  const handler = handlers.get(channel)
+  if (!handler) throw new Error(`No handler registered for '${channel}'`)
+  return clone(await handler(event, ...clone(args)))
+}
+
+/** Like `ipcRenderer.send`, with the event a test supplies, for a listener that checks which page or frame is asking. */
+export function sendFrom(event: { sender: unknown; senderFrame?: unknown }, channel: string, ...args: unknown[]): void {
+  mainEvents.emit(channel, event, ...clone(args))
+}
+
 /** Forgets every handler, listener and sent message. Call between tests. */
 export function resetElectron(): void {
   handlers.clear()
   mainEvents.removeAllListeners()
   rendererEvents.removeAllListeners()
   sent.length = 0
+  packaged = false
+}
+
+let packaged = false
+
+/** Makes `app.isPackaged` report a release build, until the next `resetElectron`. */
+export function setAppPackaged(value: boolean): void {
+  packaged = value
 }
 
 // The parts of Electron tests assert on.
@@ -78,6 +98,12 @@ export const webContents = {
 export const ipcRenderer = {
   invoke,
   send: (channel: string, ...args: unknown[]) => { mainEvents.emit(channel, { sender: page }, ...clone(args)) },
+  /** Reaches the `ipcMain.on` listener and returns what it stored in `event.returnValue`, as a real sendSync does. */
+  sendSync(channel: string, ...args: unknown[]): unknown {
+    const event: { sender: unknown; returnValue?: unknown } = { sender: page }
+    mainEvents.emit(channel, event, ...clone(args))
+    return clone(event.returnValue)
+  },
   on: (channel: string, listener: Handler) => { rendererEvents.on(channel, listener); return ipcRenderer },
   once: (channel: string, listener: Handler) => { rendererEvents.once(channel, listener); return ipcRenderer },
   off: (channel: string, listener: Handler) => { rendererEvents.off(channel, listener); return ipcRenderer },
@@ -103,7 +129,7 @@ export const app = inert('app', {
   getName: () => 'Radius',
   getVersion: () => '0.0.0',
   getLocale: () => 'en-US',
-  isPackaged: false,
+  get isPackaged() { return packaged },
   isReady: () => false,
   // Never resolves: nothing that waits for the app to be ready starts in a unit test.
   whenReady: () => new Promise(() => {}),
