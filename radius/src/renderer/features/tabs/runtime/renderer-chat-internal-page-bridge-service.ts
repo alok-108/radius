@@ -19,6 +19,7 @@ export interface RendererChatInternalPageBridgeInput {
 
 interface InstalledBridge {
   cleanup: () => void
+  webContents: ChatBridgeWebContents
   input: RendererChatInternalPageBridgeInput
   surfaceBinding: ChatCommandBridgeSurfaceBinding | null
   tabId: number | null
@@ -173,10 +174,13 @@ export class RendererChatInternalPageBridgeService {
   private reconcile(desired: readonly DesiredBridge[]): void {
     const owner = this.owner
     const input = this.currentInput()
-    const desiredIds = new Set(desired.map((entry) => entry.webContents.id))
+    const desiredHandles = new Map(desired.map((entry) => [entry.webContents.id, entry.webContents]))
     for (const [webContentsId, entry] of [...this.installed]) {
       if (this.owner !== owner || this.input !== input) return
-      if (desiredIds.has(webContentsId)) continue
+      // Cold Undo and non-owning wrapper replacement can preserve the native
+      // numeric ID. Listeners and ready/history state belong to the actual
+      // handle lifetime, not to a former object that happened to use that ID.
+      if (desiredHandles.get(webContentsId) === entry.webContents) continue
       this.installed.delete(webContentsId)
       entry.cleanup()
     }
@@ -190,6 +194,7 @@ export class RendererChatInternalPageBridgeService {
         continue
       }
       const entry: InstalledBridge = {
+        webContents: desiredEntry.webContents,
         input: this.currentInput(),
         tabId: desiredEntry.tabId,
         surfaceBinding: desiredEntry.surfaceBinding,
