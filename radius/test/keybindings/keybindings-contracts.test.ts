@@ -104,12 +104,22 @@ test('accelerators normalize consistently for comparison and Electron', () => {
 })
 
 test('shortcut display uses macOS menu glyphs', () => {
-  assert.equal(formatShortcutForDisplay('CommandOrControl+T'), '⌘T')
-  assert.equal(formatShortcutForDisplay('CommandOrControl+Shift+N'), '⇧⌘N')
-  assert.equal(formatShortcutForDisplay('CommandOrControl+Alt+N'), '⌥⌘N')
-  assert.equal(formatShortcutForDisplay('Alt+CommandOrControl+I'), '⌥⌘I')
-  assert.equal(formatShortcutForDisplay('CommandOrControl+Plus'), '⌘+')
-  assert.equal(formatShortcutForDisplay('CommandOrControl+-'), '⌘-')
+  assert.equal(formatShortcutForDisplay('CommandOrControl+T', 'darwin'), '⌘T')
+  assert.equal(formatShortcutForDisplay('CommandOrControl+Shift+N', 'darwin'), '⇧⌘N')
+  assert.equal(formatShortcutForDisplay('CommandOrControl+Alt+N', 'darwin'), '⌥⌘N')
+  assert.equal(formatShortcutForDisplay('Alt+CommandOrControl+I', 'darwin'), '⌥⌘I')
+  assert.equal(formatShortcutForDisplay('CommandOrControl+Plus', 'darwin'), '⌘+')
+  assert.equal(formatShortcutForDisplay('CommandOrControl+-', 'darwin'), '⌘-')
+  // Windows and Linux spell shortcuts out with Ctrl/Alt/Shift.
+  for (const platform of ['win32', 'linux'] as const) {
+    assert.equal(formatShortcutForDisplay('CommandOrControl+T', platform), 'Ctrl+T')
+    assert.equal(formatShortcutForDisplay('CommandOrControl+Shift+N', platform), 'Ctrl+Shift+N')
+    assert.equal(formatShortcutForDisplay('Alt+CommandOrControl+I', platform), 'Ctrl+Alt+I')
+    assert.equal(formatShortcutForDisplay('Control+Alt+Up', platform), 'Ctrl+Alt+↑')
+    assert.equal(formatShortcutForDisplay('CommandOrControl+Plus', platform), 'Ctrl++')
+    assert.equal(formatShortcutForDisplay('CommandOrControl+Enter', platform), 'Ctrl+Enter')
+    assert.equal(formatShortcutForDisplay('Command+K', platform), 'Win+K')
+  }
 })
 
 test('platform defaults and remapping flags are exposed from the catalog', () => {
