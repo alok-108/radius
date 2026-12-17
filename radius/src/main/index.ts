@@ -5900,7 +5900,8 @@ async function confirmExtensionPermissionRequest(
     ? `${extensionName} wants to:\n${requestedItems.map((item) => `- ${item}`).join('\n')}`
     : `${extensionName} is requesting additional access.`
 
-  const result = await dialog.showMessageBox(sourceWindow ?? undefined, {
+  // A Space can own the requesting tab while a different window presents it.
+  const result = await dialog.showMessageBox(sourceWindow ? profileSpaceHost(sourceWindow) : undefined, {
     type: 'question',
     message: `Allow "${extensionName}" in ${appName}?`,
     detail,

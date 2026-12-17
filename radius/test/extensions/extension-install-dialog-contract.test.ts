@@ -75,3 +75,12 @@ test('a missing or destroyed window is asked without a parent and without the na
     assert.equal(h.boxes[0].parent, undefined)
   }
 })
+
+test('optional extension permission prompts attach to the window presenting the Space', () => {
+  const main = readFileSync(resolve(repoRoot, 'src/main/index.ts'), 'utf8')
+  const prompt = main.slice(
+    main.indexOf('async function confirmExtensionPermissionRequest('),
+    main.indexOf('function registerExtensionPermissionRequestHandlers('),
+  )
+  assert.match(prompt, /dialog\.showMessageBox\(\s*sourceWindow \? profileSpaceHost\(sourceWindow\) : undefined,/)
+})
