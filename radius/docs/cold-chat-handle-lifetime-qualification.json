@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "date": "2026-12-16",
-  "status": "focused-regression-fixed-exact-package-built-runtime-repeats-running",
+  "status": "two-runtime-repeats-passed-third-aborted-before-vm-for-host-storage",
   "releaseReady": false,
   "radiusMain": "62dc5d07d4fa09e8e7625cdc3fb543815f51a747",
   "radiusCorrection": "5d323abc398231b4b92c419989ae002bb647b02e",
@@ -55,7 +55,51 @@
     "resources": {"cpus": 2, "memoryGiB": 4},
     "perRun": "12 warm switches, two exact 1200-tick output replays, three cold restores with distinct 33K drafts/files, backwards selections and historical reading anchors. Native close/Undo and explicit test cache pressure, not direct page destruction or DOM repair.",
     "failurePolicy": "Stop on first failure; preserve result, cleanup and original error. A passing retry does not replace failed evidence.",
-    "afterResult": "Not yet claimed"
+    "afterResult": "Two completed repetitions pass; the third aborts during immutable host staging before VM launch because free space falls below the unchanged storage guard. The three-run acceptance gate is not met.",
+    "aggregateSha256": "47e5da2a0527f8c9a1c07e43240c8d273a2391d587360ce0dd1fa4ee88937338"
+  },
+  "afterRuntime": [
+    {
+      "run": "packaged-space-vm-xwD7bV",
+      "statePassed": true,
+      "coldRestoresPassed": 3,
+      "warmSwitches": 12,
+      "exactStreams": 2,
+      "ticksPerStream": 1200,
+      "resultSha256": "29d6ad41e934f09c7d86dbbafff9e9de084b46a573d2d5cc7493577f9ccc1b60",
+      "cleanupSha256": "47a33aca9213f853c05682113602a028dcb899f3975667c6772b1108810fff3a",
+      "cleanupVerified": true
+    },
+    {
+      "run": "packaged-space-vm-owZn0L",
+      "statePassed": true,
+      "coldRestoresPassed": 3,
+      "warmSwitches": 12,
+      "exactStreams": 2,
+      "ticksPerStream": 1200,
+      "resultSha256": "6d9eb22b4b290dc49f0844d50ebc7a4492dd0bd36ce9b7e27120deca820ae886",
+      "cleanupSha256": "bd9c4182d35a0d388945ee41c4928ce7bc311ea9834f1ef74fe17f5d324a04b8",
+      "cleanupVerified": true
+    }
+  ],
+  "thirdAttempt": {
+    "run": "packaged-space-vm-ehK24M",
+    "phase": "host-staging-before-vm-launch",
+    "classification": "infrastructure-abort-not-product-result",
+    "abortSha256": "50876a70dc1bc9159f6589b840c55ace66e99a85e76eea13b3862c79e0f05fc3",
+    "freeBytesAtAbort": 8475869184,
+    "requiredReserve": "8 GiB plus 128 MiB; unchanged",
+    "applicationAssertionsExecuted": false,
+    "acceptancePassed": false
+  },
+  "originalBugControls": {
+    "scope": "Translation, PDF split-view lifecycle, PiP routing, find, zoom shortcuts and restored favicon component/source controls on this checkout",
+    "discovered": 111,
+    "passed": 92,
+    "skipped": 19,
+    "failed": 0,
+    "logSha256": "35bbe5c98c157af148a3209c3a57c05845d83d3f2f0a2238fe6d14928cae2659",
+    "limit": "Not original live-app reproductions or before/after videos. Skipped native-source checks are not passes."
   },
   "limits": [
     "The fork separately passed 46 distinct native cases; that count is unrelated to the 46 renderer bridge/control tests here.",
