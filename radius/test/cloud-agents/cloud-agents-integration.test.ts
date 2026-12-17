@@ -254,7 +254,11 @@ describe('Radius Phase 2 & Phase 3 integration', () => {
     assert.throws(() => verifyScopedVmToken(proxyToken, jwksJson, 'https://cloud-agents.radiusbrowser.com', now), /audience/)
   })
 
-  it('enables opaque low-graphics window options without vibrancy while preserving hiddenInset chrome', () => {
+  it('enables opaque low-graphics window options without vibrancy while preserving hiddenInset chrome', (t) => {
+    // Translucent chrome is macOS-only; every other platform is always opaque.
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+    t.after(() => Object.defineProperty(process, 'platform', platform))
     const prevLow = process.env.RADIUS_LOW_GRAPHICS
     const prevDebug = process.env.RADIUS_DISABLE_WINDOW_EFFECTS_FOR_RESIZE_DEBUG
     try {
