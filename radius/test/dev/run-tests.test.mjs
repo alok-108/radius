@@ -10,7 +10,8 @@ import { matches, parseArgs, plan } from '../../scripts/run-tests.mjs'
 const radiusRoot = path.resolve(import.meta.dirname, '../..')
 const runner = path.join(radiusRoot, 'scripts', 'run-tests.mjs')
 // Without this an inner test runner reports to this one and skips its own reporters.
-const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT'))
+// A CI shard setting would make the runner under test pick only its shard's files.
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT' && key !== 'RADIUS_TEST_SHARD'))
 
 const row = (file, lane = 'unit') => ({ file, lane, group: file.split('/').slice(0, 3).join('/') })
 const ROWS = [

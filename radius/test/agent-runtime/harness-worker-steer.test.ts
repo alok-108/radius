@@ -20,6 +20,9 @@ test('the harness worker answers a steer its harness cannot deliver with an erro
     args: [
       fileURLToPath(import.meta.resolve('tsx/cli')),
       '--tsconfig', fileURLToPath(new URL('../../tsconfig.test.json', import.meta.url)),
+      // The worker's imports reach the electron package; the stand-in keeps it
+      // from installing a binary, which Linux CI does not have.
+      '--import', fileURLToPath(new URL('../helpers/electron.ts', import.meta.url)),
       fileURLToPath(new URL('../../src/main/lib/agent-runtime/extensions/agent-harness-worker.ts', import.meta.url)),
       '--provider', 'cursor',
       '--extension-id', 'cursor',
