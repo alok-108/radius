@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
 import { expandTabIdsToContainingSplitSlots, findSlotContainingTab, visibleTabIds } from '../../src/renderer/features/tabs/lib/tab-slots.ts'
+import { splitPartnerGroupOperations } from '../../src/renderer/features/tabs/lib/collapsed-group-split-partners.ts'
 
 // Exercise the real callback without mounting the unrelated browser runtime.
 const source = readFileSync(new URL('../../src/renderer/features/tabs/hooks/use-contentview-runtime.ts', import.meta.url), 'utf8')
@@ -34,7 +35,7 @@ function harness({ collapsed = false, active = 2, reject = false, split = false,
   const dependencies = {
     tabGroupsRef, tabSlots, activeTabId: active,
     manager: { list: () => [1, 2, 3, 4].map(id => ({ id })) },
-    expandTabIdsToContainingSplitSlots, findSlotContainingTab, visibleTabIds,
+    expandTabIdsToContainingSplitSlots, findSlotContainingTab, visibleTabIds, splitPartnerGroupOperations,
     resolveLiveNativeTabGroupId: () => nativeGroupId,
     isMainOwnedWindow: () => managed,
     getMainWindowClient: () => ({ execute: async (command: unknown) => {
