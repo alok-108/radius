@@ -36,6 +36,21 @@ test('native ownership retirement at claim cancels the allocated preview without
   assert.ok(!h.panels.some(p => p.method === 'beginLift' || p.method === 'performHapticFeedback'))
 })
 
+test('a non-native drag that begins lifting lifts its preview at once; one that begins reordering does not', async () => {
+  const pointer = { x: 150, y: 120 }, tabRect = { x: 110, y: 110, width: 200, height: 36 }
+  const lifting = harness()
+  const { previewSessionId } = await lifting.call(channels.TEAROUT_PREVIEW_BEGIN_CHANNEL, {
+    tab: lifting.tab, pointer, tabRect, initialPhase: 'lifting',
+  })
+  assert.ok(previewSessionId)
+  assert.deepEqual(lifting.panels.filter(p => p.method === 'beginLift').map(p => p.args[0]), [previewSessionId])
+
+  const reordering = harness()
+  await reordering.begin()
+  assert.ok(reordering.panels.some(p => p.method === 'startPreview'))
+  assert.ok(!reordering.panels.some(p => p.method === 'beginLift'))
+})
+
 test('pane preparation carries one native ID and never snapshots the full split window', async () => {
   const h = harness()
   const pointer = { x: 100, y: 100 }, tabRect = { x: 100, y: 100, width: 200, height: 30 }
@@ -363,6 +378,25 @@ test('a drop into an existing split row allocates no window and uses tab-aligned
   h.call(channels.TEAROUT_TARGET_ADOPTED_CHANNEL, { previewSessionId }, target)
   assert.equal(h.source.destroyed, true)
   assert.equal(target.destroyed, false)
+})
+
+test('a zero-size tab bar (collapsed sidebar) evicts that window as a drop target', async () => {
+  const h = harness()
+  const target = h.addWindow()
+  const expanded = {
+    tabBarRect: { x: 1400, y: 100, width: 600, height: 40 },
+    slots: [{ rect: { x: 1400, y: 100, width: 200, height: 40 }, tabIds: [1] }],
+  }
+  h.call(channels.TEAROUT_TARGET_BAR_LAYOUT_CHANNEL, expanded, target)
+  h.call(channels.TEAROUT_TARGET_BAR_LAYOUT_CHANNEL, {
+    tabBarRect: { ...expanded.tabBarRect, width: 0 }, slots: [], orientation: 'vertical',
+  }, target)
+  const { previewSessionId } = await h.begin()
+  h.call(channels.TEAROUT_PREVIEW_UPDATE_CHANNEL, { previewSessionId, pointer: { x: 1450, y: 120 } })
+  h.call(channels.TEAROUT_PREVIEW_COMMIT_CHANNEL, { previewSessionId })
+  assert.equal(h.call(channels.TEAROUT_CONSUME_PENDING_CHANNEL, {}, target), null,
+    'the stale expanded layout must not receive the drop')
+  assert.equal(h.created.length, 1, 'the drop opens a new window instead')
 })
 
 test('a busy native drag owner rejects incoming hover without hiding the floating preview', async () => {

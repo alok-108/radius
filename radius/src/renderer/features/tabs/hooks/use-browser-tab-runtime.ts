@@ -5,6 +5,7 @@ import { useChatTabRestore } from '@renderer/features/chat/tab-restore/use-chat-
 import { useCurrentProfile } from '@renderer/features/profiles/hooks/use-current-profile'
 import { consumePendingImportedTabs } from '@renderer/features/profiles/lib/profile-window-actions'
 import { useSettingsPreferencesSnapshot } from '@renderer/features/settings/hooks/use-settings-preferences-snapshot'
+import { contentViewRuntimeProfileOptions } from '@renderer/features/tabs/runtime/content-view-runtime-profile-options'
 import { buildNewtabPresentationSeed } from '@renderer/features/tabs/runtime/newtab-presentation-seed'
 import { NEWTAB_URL } from '@shared/internal-pages/urls'
 import { useContentViewRuntime } from './use-contentview-runtime'
@@ -54,13 +55,7 @@ export function useBrowserTabRuntime({
     initialUrl: window.browserShell.hasPendingTabTearOut()
       ? 'about:blank'
       : currentProfile?.newtabOverride?.url ?? initialUrl,
-    partition: currentProfile?.partition,
-    profileId: currentProfile?.id,
-    enabled: Boolean(currentProfile),
-    offTheRecord: currentProfile?.offTheRecord === true,
-    allowChromeHistory: currentProfile?.allowChromeHistory !== false,
-    allowChromeSettings: currentProfile?.allowChromeSettings !== false,
-    allowChromeWebUI: currentProfile?.allowChromeWebUI !== false,
+    ...contentViewRuntimeProfileOptions(currentProfile),
     closeWindowOnLastTab,
     // Imports are published to native per-window sessions before launch. The
     // profile-wide pending snapshot belongs to no particular Space: using it

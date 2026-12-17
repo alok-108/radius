@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import type { BrowserTab } from '@renderer/features/tabs/hooks/use-contentview-runtime'
 import {
@@ -52,6 +52,10 @@ import {
   type SidebarScreenRect,
 } from '@renderer/features/tabs/lib/sidebar-screen-geometry'
 import { setRefMapValue } from '@renderer/features/tabs/lib/sidebar-ref-map'
+import {
+  collapsedSidebarTearOutLayout,
+  createDragCommitLayoutPublishGate,
+} from '@renderer/features/tabs/lib/sidebar-tear-out-layout-publish'
 import type { TabSlotEntry } from '@renderer/features/tabs/lib/sidebar-tab-slot-entries'
 import {
   isProjectFolderTabGroup,
@@ -833,11 +837,7 @@ export function useSidebarDragGeometry({
     const stripRect = strip.getBoundingClientRect()
     const tabBarRect = getScreenRect(stripRect)
     if (strip.closest('.tabs-sidebar')?.getAttribute('data-collapsed') === 'true') {
-      window.browserShell.publishTearOutTargetBarLayout({
-        tabBarRect: { ...tabBarRect, width: 0 },
-        slots: [],
-        orientation: 'vertical',
-      })
+      window.browserShell.publishTearOutTargetBarLayout(collapsedSidebarTearOutLayout(tabBarRect))
       return
     }
     // Entry-aligned publish: one slot per visual row (a split row is one
@@ -917,14 +917,12 @@ export function useSidebarDragGeometry({
   // one arrives), so skip those publishes and flush once when the drag scene
   // clears on release. Lift (tornOut*) publishes immediately: the source
   // window is a re-dock target for its own torn-out preview.
-  const suppressedDragCommitLayoutPublishRef = useRef(false)
+  const [dragCommitLayoutPublishGate] = useState(createDragCommitLayoutPublishGate)
   const flushSuppressedTearOutLayoutPublish = useCallback(() => {
-    if (!suppressedDragCommitLayoutPublishRef.current) return
-    suppressedDragCommitLayoutPublishRef.current = false
     // The release commit renders after the synchronous scene clear; defer a
     // frame so the rect reads observe the committed row order.
-    window.requestAnimationFrame(() => publishLayoutNow())
-  }, [publishLayoutNow])
+    dragCommitLayoutPublishGate.flush(() => window.requestAnimationFrame(() => publishLayoutNow()))
+  }, [dragCommitLayoutPublishGate, publishLayoutNow])
 
   useEffect(() => {
     const strip = stripRef.current
@@ -997,18 +995,13 @@ export function useSidebarDragGeometry({
   }, [publishLayoutNow])
 
   useEffect(() => {
-    const inStripDragActive =
-      sidebarDragSceneRef.current !== null &&
-      tornOutTabId === null &&
-      tornOutGroupId === null
-    if (inStripDragActive) {
-      suppressedDragCommitLayoutPublishRef.current = true
-    } else {
-      suppressedDragCommitLayoutPublishRef.current = false
-      publishLayoutNow()
-    }
+    dragCommitLayoutPublishGate.slotsChanged({
+      dragSceneActive: sidebarDragSceneRef.current !== null,
+      tornOut: tornOutTabId !== null || tornOutGroupId !== null,
+    }, publishLayoutNow)
     window.requestAnimationFrame(refreshSidebarDragGeometry)
   }, [
+    dragCommitLayoutPublishGate,
     hoverInsertionState,
     pendingGroupDrop,
     pinnedGroupSidebarSlots,

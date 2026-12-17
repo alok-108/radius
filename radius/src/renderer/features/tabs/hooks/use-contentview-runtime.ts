@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { enqueueWindowProjection } from '@renderer/browser-runtime/window-projection-queue'
-import { closeMainWindowGroupPeers, closeMainWindowTab, closeMainWindowTabs, editMainWindowGroup, getMainWindowClient, getWindowSession, isMainOwnedWindow, joinMainWindowGroup, loadMainWindowAddress, moveMainWindowGroup, navigateMainWindowTab, openMainWindowGroupTab, openMainWindowTab, pinMainWindowTab, selectMainWindowTab, ungroupMainWindowTab } from '@renderer/browser-runtime/window-session'
+import { closeMainWindowActiveTab, closeMainWindowGroupPeers, closeMainWindowTab, closeMainWindowTabs, editMainWindowGroup, getMainWindowClient, getWindowSession, isMainOwnedWindow, joinMainWindowGroup, loadMainWindowAddress, moveMainWindowGroup, navigateMainWindowTab, openMainWindowGroupTab, openMainWindowTab, pinMainWindowTab, selectMainWindowTab, ungroupMainWindowTab } from '@renderer/browser-runtime/window-session'
 import { createMainWindowTab } from '@renderer/browser-runtime/tab-creation-adapter'
 import { startAutomaticGroupTitles } from '../groups/automatic-group-title'
 import { createMainWindowGroup } from '@renderer/browser-runtime/window-session'
@@ -88,6 +88,9 @@ import {
   type RendererTabCloseCommitContext,
 } from '@renderer/features/tabs/runtime/renderer-tab-close-service'
 import { navigationHistorySnapshotForWebContents } from '@renderer/features/tabs/runtime/tab-navigation-history'
+import { closeTabPeers, emptyProjectionWindowAction } from '@renderer/features/tabs/runtime/window-close-policy'
+import { switchTargetNeedsMaterialize } from '@renderer/features/tabs/runtime/switch-tab-materialize'
+import { splitPartnerGroupOperations } from '@renderer/features/tabs/lib/collapsed-group-split-partners'
 import {
   missingNativeVisibleTabHandleIds,
   reconcileNativeActivationHandles,
@@ -1771,13 +1774,14 @@ export function useContentViewRuntime(options: {
   React.useEffect(() => {
     // A managed window's last-tab disposition belongs to main, not a UI
     // observation that can arrive after another tab has already opened.
-    if (isMainOwnedWindow() || !closeWindowOnLastTab) return
-    if (managerSnapshot.tabs.length > 0) {
-      hasManagedAnyTabRef.current = true
-      return
-    }
-    if (!hasManagedAnyTabRef.current) return
-    window.close()
+    const action = emptyProjectionWindowAction({
+      mainOwned: isMainOwnedWindow(),
+      closeWindowOnLastTab,
+      tabCount: managerSnapshot.tabs.length,
+      hadTabs: hasManagedAnyTabRef.current,
+    })
+    if (action === 'remember-tabs') hasManagedAnyTabRef.current = true
+    else if (action === 'close-window') window.close()
   }, [closeWindowOnLastTab, managerSnapshot.tabs.length])
 
   const getActiveWebContents = React.useCallback(() => {
@@ -4462,35 +4466,33 @@ export function useContentViewRuntime(options: {
       // an unmaterialized tab: the viewport bind and per-tab event channel
       // both need a live holder. materializeTab is idempotent for already-live
       // holders.
-      if (!targetHandle || nativeState?.materialized === false) {
-        if (
-          (targetHandle || nativeState) &&
-          typeof getWebContentsNamespace().materializeTab === 'function'
-        ) {
-          const materializeStartedAtMs = window.performance.now()
-          const materialized = getWebContentsNamespace().materializeTab(tabId)
-          recordBenchmarkDuration('switchTab.materializeTab', materializeStartedAtMs, {
-            acceptedRevision: materialized.acceptedRevision,
-            success: materialized.success,
-            tabId,
-          })
-          if (materialized.success && materialized.handle && !materialized.handle.isDestroyed) {
-            if (!manager.has(materialized.handle)) {
-              manager.adopt(materialized.handle)
-            }
-            reconcileNativeWindowHandles(materialized.snapshot.ids, materialized.snapshot)
-            handles = manager.list()
-            targetHandle = handles.find((wc) => wc.id === tabId) ?? materialized.handle
+      if (
+        switchTargetNeedsMaterialize(targetHandle !== null, nativeState) &&
+        typeof getWebContentsNamespace().materializeTab === 'function'
+      ) {
+        const materializeStartedAtMs = window.performance.now()
+        const materialized = getWebContentsNamespace().materializeTab(tabId)
+        recordBenchmarkDuration('switchTab.materializeTab', materializeStartedAtMs, {
+          acceptedRevision: materialized.acceptedRevision,
+          success: materialized.success,
+          tabId,
+        })
+        if (materialized.success && materialized.handle && !materialized.handle.isDestroyed) {
+          if (!manager.has(materialized.handle)) {
+            manager.adopt(materialized.handle)
           }
+          reconcileNativeWindowHandles(materialized.snapshot.ids, materialized.snapshot)
+          handles = manager.list()
+          targetHandle = handles.find((wc) => wc.id === tabId) ?? materialized.handle
         }
-        if (!targetHandle) {
-          recordBenchmarkDuration('switchTab.missing', switchStartedAtMs, {
-            hadNativeSnapshotState: Boolean(nativeState),
-            tabCount: handles.length,
-            tabId,
-          })
-          return
-        }
+      }
+      if (!targetHandle) {
+        recordBenchmarkDuration('switchTab.missing', switchStartedAtMs, {
+          hadNativeSnapshotState: Boolean(nativeState),
+          tabCount: handles.length,
+          tabId,
+        })
+        return
       }
       // Liveness self-heal: per-tab holder events (title/url updates, omnibox
       // session results) only flow over a WebContentsClient pipe this renderer
@@ -4954,15 +4956,7 @@ export function useContentViewRuntime(options: {
 
   const closeActiveTab = React.useCallback(async (): Promise<boolean> => {
     if (isMainOwnedWindow()) {
-      try {
-        const result = await getMainWindowClient().execute({ type: 'close-active' }) as { closed?: unknown } | null
-        if (typeof result?.closed !== 'boolean') throw Error('Invalid main-owned close receipt')
-        if (result.closed) cancelActiveAddressBarForTabLifecycle('close-active-tab')
-        return result.closed
-      } catch (error) {
-        console.warn('[browser-shell] failed to close active native tab', error)
-        return false
-      }
+      return closeMainWindowActiveTab(() => cancelActiveAddressBarForTabLifecycle('close-active-tab'))
     }
     const interactionStartedAtMs = window.performance.now()
     const tabsBeforeClose = manager.list()
@@ -5161,24 +5155,16 @@ export function useContentViewRuntime(options: {
   }, [workspaceModel])
 
   const closeOtherTabs = React.useCallback(
-    async (tabId: number) => {
-      if (isMainOwnedWindow()) {
-        await getMainWindowClient().execute({ type: 'close-other', tabId })
-        return
-      }
-      return rendererTabCloseService.closeOtherTabs(tabId)
-    },
+    (tabId: number) => closeTabPeers(tabId, 'other', {
+      mainOwned: isMainOwnedWindow(), renderer: rendererTabCloseService,
+    }),
     [],
   )
 
   const closeTabsToRight = React.useCallback(
-    async (tabId: number) => {
-      if (isMainOwnedWindow()) {
-        await getMainWindowClient().execute({ type: 'close-right', tabId })
-        return
-      }
-      return rendererTabCloseService.closeTabsToRight(tabId)
-    },
+    (tabId: number) => closeTabPeers(tabId, 'right', {
+      mainOwned: isMainOwnedWindow(), renderer: rendererTabCloseService,
+    }),
     [],
   )
 
@@ -5693,26 +5679,9 @@ export function useContentViewRuntime(options: {
     }
     const operations: BrowserShellElectronWebContentsTabTransactionOperation[] = []
     if (missingSplitTabIds.length > 0 && nativeGroupId !== null && nativeGroupId > 0) {
-      // Place each adopted split partner immediately after its grouped anchor
-      // (the member of its split slot that is already in the group) instead of
-      // appending at the end of the group block, so split members stay
-      // contiguous in the native strip order.
-      const groupIndexByTabId = new Map(group.tabIds.map((groupTabId, index) => [groupTabId, index]))
-      for (const missingTabId of missingSplitTabIds) {
-        const missingTabSlot = findSlotContainingTab(tabSlots, missingTabId)
-        const slotTabIds = missingTabSlot ? visibleTabIds(missingTabSlot.root) : []
-        const anchorGroupIndex = slotTabIds
-          .map((slotTabId) => groupIndexByTabId.get(slotTabId))
-          .find((index): index is number => typeof index === 'number')
-        operations.push({
-          type: 'groupTabs',
-          tabs: [missingTabId],
-          options: {
-            groupId: nativeGroupId,
-            index: anchorGroupIndex !== undefined ? anchorGroupIndex + 1 : group.tabIds.length,
-          },
-        })
-      }
+      operations.push(...splitPartnerGroupOperations({
+        tabSlots, groupTabIds: group.tabIds, missingSplitTabIds, nativeGroupId,
+      }))
     }
     if (nativeGroupId !== null) {
       operations.push({

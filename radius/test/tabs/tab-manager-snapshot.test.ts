@@ -20,7 +20,7 @@ registerHooks({
   },
 })
 
-const { TabManager } = await import('../../src/renderer/features/tabs/lib/tab-manager.ts')
+const { TabManager, getRendererTabManager } = await import('../../src/renderer/features/tabs/lib/tab-manager.ts')
 const { getTerminalPageFaviconDataUri } = await import('../../src/renderer/features/tabs/lib/chat-page-favicon.ts')
 
 for (const count of [30, 70, 200, 1000]) {
@@ -192,6 +192,7 @@ function installWebContentsCreate() {
   const moveTransactions: Array<{ placement: unknown; tabIds: number[] }> = []
   const closeMetadataSnapshots: unknown[][] = []
   const closeOptions: BrowserShellElectronWebContentsCloseTabsOptions[] = []
+  const createOptions: Array<Partial<BrowserShellElectronWebContentsCreateTabOptions>> = []
   let closeTabsResult: BrowserShellElectronWebContentsCloseTabsResult | null = null
   const previousWindow = (globalThis as { window?: unknown }).window
   const previousDocument = (globalThis as { document?: unknown }).document
@@ -237,6 +238,7 @@ function installWebContentsCreate() {
   })
 
   const createTab = (options: Partial<BrowserShellElectronWebContentsCreateTabOptions> = {}) => {
+    createOptions.push(options)
     id += 1
     const wc = new FakeWebContents(
       id,
@@ -420,6 +422,7 @@ function installWebContentsCreate() {
     },
     closeMetadataSnapshots,
     closeOptions,
+    createOptions,
     moveTransactions,
     setCloseTabsResult: (result: BrowserShellElectronWebContentsCloseTabsResult | null) => {
       closeTabsResult = result
@@ -767,6 +770,33 @@ function createThrowingWebContents(id: number): WebContentsHandle {
     },
   } as unknown as WebContentsHandle
 }
+
+test('every tab a profile manager creates opens in that profile partition', async () => {
+  const { createOptions, restoreWindow } = installWebContentsCreate()
+  try {
+    const manager = new TabManager({ defaultUrl: 'radius://newtab', partition: 'p2-off-the-record' })
+    manager.open('https://example.com/')
+    await manager.requestCreateActiveTab('https://example.org/')
+    assert.equal(createOptions.length, 2)
+    for (const options of createOptions) assert.equal(options.partition, 'p2-off-the-record')
+  } finally {
+    restoreWindow()
+  }
+})
+
+test('the window tab manager is replaced when the profile partition changes', () => {
+  const { restoreWindow } = installWebContentsCreate()
+  try {
+    const first = getRendererTabManager({ partition: 'persist:p1' })
+    assert.equal(first.partition, 'persist:p1')
+    assert.equal(getRendererTabManager({ partition: 'persist:p1' }), first)
+    const offTheRecord = getRendererTabManager({ partition: 'p2-off-the-record' })
+    assert.notEqual(offTheRecord, first)
+    assert.equal(offTheRecord.partition, 'p2-off-the-record')
+  } finally {
+    restoreWindow()
+  }
+})
 
 test('TabManager snapshot reference is stable until the manager changes', async () => {
   const { restoreWindow } = installWebContentsCreate()

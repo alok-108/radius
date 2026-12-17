@@ -267,6 +267,27 @@ export async function closeMainWindowGroupPeers(groupId: string, mode: 'other' |
   await client.execute({ type: mode === 'members' ? 'close-group' : mode === 'other' ? 'close-outside-group' : 'close-right-of-group', groupId: groups[0].id })
 }
 
+/** "Close other tabs" / "close tabs to the right" in a managed window: main
+ * picks the targets and the survivor, so the renderer sends only the intent. */
+export async function closeMainWindowTabPeers(tabId: number, mode: 'other' | 'right'): Promise<void> {
+  await getMainWindowClient().execute({ type: mode === 'other' ? 'close-other' : 'close-right', tabId })
+}
+
+/** Close the active tab of a managed window without naming it: a renderer-chosen
+ * id can be stale under races. `onClosed` runs only when main closed a tab.
+ * Never throws; a failure counts as not closed. */
+export async function closeMainWindowActiveTab(onClosed: () => void): Promise<boolean> {
+  try {
+    const result = await getMainWindowClient().execute({ type: 'close-active' }) as { closed?: unknown } | null
+    if (typeof result?.closed !== 'boolean') throw Error('Invalid main-owned close receipt')
+    if (result.closed) onClosed()
+    return result.closed
+  } catch (error) {
+    console.warn('[browser-shell] failed to close active native tab', error)
+    return false
+  }
+}
+
 /** Close policy, successor selection and undo capture belong to main. Neither
  * renderer adapter may fall back to its close lifecycle or stage a snapshot. */
 export async function closeMainWindowTab(tabId: number): Promise<{ closed: boolean; reason?: string }> {

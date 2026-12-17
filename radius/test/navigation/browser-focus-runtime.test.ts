@@ -16,6 +16,7 @@ import {
   shouldFocusCloseSuccessor,
 } from '@renderer/features/tabs/lib/active-guest-focus'
 import { subscribeNativeViewportFocusReadiness } from '@renderer/features/tabs/lib/terminal-activation-focus'
+import { switchTargetNeedsMaterialize } from '@renderer/features/tabs/runtime/switch-tab-materialize'
 import type { NativeBrowserShellViewportsReady } from '@shared/native-shell/contracts'
 
 const source = readFileSync(new URL('../../src/renderer/features/tabs/hooks/use-contentview-runtime.ts', import.meta.url), 'utf8')
@@ -318,6 +319,7 @@ test('reselecting an already projected native tab still requests keyboard owners
     manager: { list: () => [handle] },
     activeTabIdRef: { current: 42 }, tabSlotsRef: { current: { focusedCellId: 'cell-42' } },
     readAcceptedNativeProjection: () => ({ statesById: new Map() }),
+    switchTargetNeedsMaterialize,
     ensureTabEventClientBinding() {}, recordBenchmarkEvent() {}, recordBenchmarkDuration() {},
     logTabSelectionDebug() {}, scheduleActiveContentViewFocus: (request: unknown) => focus.push(request),
     workspaceModel: { getLatest: () => ({}) }, browserPresentation: {}, isLatestWorkspaceTabPinned() {},
