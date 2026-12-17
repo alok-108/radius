@@ -20,6 +20,7 @@ import {
   setFocusedTerminalShortcutScope,
   type TerminalShortcutAction,
 } from './terminal-shortcut-scope'
+import { buildDockTerminalAutomationContext } from './terminal-session-keys'
 import { createTerminalInstanceId } from './terminal-tabs-state'
 import { TerminalTabsHeader } from './terminal-tabs-header'
 import { TerminalViewport } from './terminal-viewport'
@@ -172,12 +173,7 @@ export const ProjectTerminalDock = React.forwardRef<ProjectTerminalDockHandle, P
     isOpen,
     projectLabel,
     projectPath,
-    automationContext: browserTabId !== undefined || automationGroupId
-      ? {
-          ...(automationGroupId ? { groupId: automationGroupId } : {}),
-          ...(browserTabId !== undefined ? { tabId: `tab_${browserTabId}` } : {}),
-        }
-      : undefined,
+    automationContext: buildDockTerminalAutomationContext({ browserTabId, groupId: automationGroupId }),
     retentionScope: 'dock',
     scopeId,
     onSnapshotChange: handleTerminalSnapshotChange,

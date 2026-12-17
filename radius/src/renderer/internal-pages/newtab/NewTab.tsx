@@ -77,6 +77,7 @@ import {
   type ProjectTerminalDockHandle,
   type ProjectTerminalSplitOptions,
 } from '@renderer/features/terminal/project-terminal-dock'
+import { buildNewtabTerminalScopeId } from '@renderer/features/terminal/terminal-session-keys'
 import { useTerminalFocusIntent } from '@renderer/features/terminal/use-terminal-focus-intent'
 import { usePageInputFocus } from '../shared/use-page-input-focus'
 import { NativeOmnibarPageFocusLease } from '@renderer/features/navigation/lib/native-omnibar-page-focus'
@@ -717,9 +718,7 @@ export default function NewTab() {
     if (!response.success) throw new Error(response.error)
     autoSetupWorkspaceRef.current = workspaceId
   }, [tab.automationGroupId, tab.browserTabId])
-  const newtabTerminalId = tab.browserTabId !== null
-    ? `newtab-terminal-tab-${tab.browserTabId}`
-    : fallbackTerminalId
+  const newtabTerminalId = buildNewtabTerminalScopeId(tab.browserTabId, fallbackTerminalId)
   const showBranchControl = hasAttachedProject
   const isBranchControlLoading = isWorktreeCreating
   const branchTriggerLabel = pendingBranchName

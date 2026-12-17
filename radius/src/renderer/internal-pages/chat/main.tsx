@@ -14,6 +14,7 @@ import { registerInternalPageThemeBootstrap } from '@renderer/lib/internal-pages
 import { SentryErrorBoundary } from '@renderer/lib/observability/SentryErrorBoundary'
 import { BrowserShortcutsProvider } from '@renderer/lib/shortcuts/browser-shortcuts-provider'
 import { ChatSurfaceCore } from '@renderer/features/chat/components/chat-surface'
+import { buildNewtabTerminalScopeId } from '@renderer/features/terminal/terminal-session-keys'
 import { BrowserShellChatErrorBanner } from '@renderer/features/chat/components/chat-error-banner'
 import { buildChatSurfaceAccentStyle } from '@renderer/features/chat/components/chat-surface.helpers'
 import { installRadiusCoreSurfaceBrowserShellShim } from '@renderer/features/radius-core-surfaces/browser-shell-shim'
@@ -147,9 +148,7 @@ function ChatInternalPage({ chatId, surfaceId }: { chatId: string | null; surfac
   const { composerInputContent } = composer
   const { submitContent } = submission
 
-  const newtabTerminalId = typeof browserTabId === 'number'
-    ? `newtab-terminal-tab-${browserTabId}`
-    : fallbackNewtabTerminalId
+  const newtabTerminalId = buildNewtabTerminalScopeId(browserTabId, fallbackNewtabTerminalId)
   const terminalConversationId = conversationId ?? newtabTerminalId
   const terminalScopeId = conversationId ? scopeId : newtabTerminalId
   const canRenderTerminalDock = Boolean(terminalConversationId)
