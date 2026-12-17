@@ -2,6 +2,9 @@ import eslint from '@eslint/js'
 import reactHooksPlugin from 'eslint-plugin-react-hooks'
 import tseslint from 'typescript-eslint'
 
+import bans from './architecture-bans.mjs'
+import { architectureBans } from './scripts/eslint/architecture-bans-plugin.mjs'
+
 const browserGlobals = {
   AbortController: 'readonly',
   Blob: 'readonly',
@@ -200,4 +203,6 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': ['error', { ignoreRestSiblings: true }],
     },
   },
+  // One rule per entry in architecture-bans.mjs, each limited to that entry's files.
+  ...architectureBans(bans),
 )
