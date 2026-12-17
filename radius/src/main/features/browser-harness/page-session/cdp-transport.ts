@@ -63,6 +63,8 @@ export type CdpTransportHooks = {
  */
 export class CdpTransport {
   private domainsEnabled = false
+  private enableDomainsPromise: Promise<void> | null = null
+  private transportEpoch = 0
   // Sessions ('' = top-level) on which the Network domain has been enabled.
   private readonly networkDomainSessions = new Set<string>()
   /** Data responses this tab loaded; null unless RADIUS_BROWSER_NETWORK_BUFFER=1. */
@@ -135,8 +137,24 @@ export class CdpTransport {
     }
     this.installDebuggerListeners()
     if (!this.domainsEnabled) {
-      await this.enableDomains()
+      await this.ensureDomainsEnabled()
     }
+  }
+
+  private async ensureDomainsEnabled(): Promise<void> {
+    if (this.domainsEnabled) return
+    if (this.enableDomainsPromise) {
+      await this.enableDomainsPromise
+      return
+    }
+    const epoch = this.transportEpoch
+    const run = this.enableDomains(epoch).finally(() => {
+      if (this.enableDomainsPromise === run) {
+        this.enableDomainsPromise = null
+      }
+    })
+    this.enableDomainsPromise = run
+    await run
   }
 
   async detach(): Promise<void> {
@@ -241,13 +259,21 @@ export class CdpTransport {
     while (true) {
       const known = this.frameSessions.get(frameId)
       if (known) return known
+      if (!this.debugger.isAttached()) return undefined
       const remaining = deadline - Date.now()
       if (remaining <= 0) return undefined
       const pending = Array.from(this.pendingAttachInits)
-      await Promise.race([
-        pending.length ? Promise.allSettled(pending) : new Promise<void>(() => undefined),
-        new Promise<void>((resolve) => setTimeout(resolve, Math.min(100, remaining))),
-      ])
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          pending.length ? Promise.allSettled(pending) : new Promise<void>(() => undefined),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, Math.min(100, remaining))
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
     }
   }
 
@@ -296,9 +322,11 @@ export class CdpTransport {
   }
 
   private resetTransportState(): void {
+    this.transportEpoch += 1
     javaScriptDialogs.cancelTarget(this.wc.id, 'cdp')
     this.dragInput.reset()
     this.domainsEnabled = false
+    this.enableDomainsPromise = null
     this.networkDomainSessions.clear()
     this.networkBuffer?.clear()
     this.mainFrameId = null
@@ -351,7 +379,8 @@ export class CdpTransport {
       const targetId = typeof targetInfo.targetId === 'string' ? targetInfo.targetId : null
       if (attachedSessionId && targetId) {
         this.oopifSessions.set(targetId, attachedSessionId)
-        const init = this.initializeAttachedTarget(attachedSessionId).catch(() => undefined)
+        const epoch = this.transportEpoch
+        const init = this.initializeAttachedTarget(attachedSessionId, epoch).catch(() => undefined)
         this.pendingAttachInits.add(init)
         void init.finally(() => this.pendingAttachInits.delete(init))
       }
@@ -442,7 +471,15 @@ export class CdpTransport {
     }
   }
 
-  private async enableDomains(): Promise<void> {
+  private isAttachedSession(sessionId: string): boolean {
+    if (!this.debugger.isAttached()) return false
+    for (const activeSessionId of this.oopifSessions.values()) {
+      if (activeSessionId === sessionId) return true
+    }
+    return false
+  }
+
+  private async enableDomains(epoch: number): Promise<void> {
     // Network is not enabled by default: it streams every request/response of
     // every page and frame into the main process. The network buffer is its one
     // consumer and turns it on (see ensureNetworkDomain).
@@ -451,17 +488,23 @@ export class CdpTransport {
       'Runtime.enable',
       'DOM.enable',
     ]) {
+      if (epoch !== this.transportEpoch || !this.debugger.isAttached()) return
       await this.sendBestEffort(method)
     }
+    if (epoch !== this.transportEpoch || !this.debugger.isAttached()) return
     // Before any navigation the agent starts, so the first data load is seen.
     if (this.networkBuffer && this.networkCollectors > 0) await this.ensureNetworkDomain()
+    if (epoch !== this.transportEpoch || !this.debugger.isAttached()) return
     await this.sendBestEffort('Target.setAutoAttach', {
       autoAttach: true,
       waitForDebuggerOnStart: false,
       flatten: true,
     })
+    if (epoch !== this.transportEpoch || !this.debugger.isAttached()) return
     await this.sendBestEffort('Page.setLifecycleEventsEnabled', { enabled: true })
-    this.domainsEnabled = true
+    if (epoch === this.transportEpoch && this.debugger.isAttached()) {
+      this.domainsEnabled = true
+    }
   }
 
   /**
@@ -475,7 +518,10 @@ export class CdpTransport {
     this.networkCollectors += 1
     if (this.networkCollectors === 1 && this.debugger.isAttached() && this.domainsEnabled) {
       await this.ensureNetworkDomain()
-      for (const sessionId of new Set(this.oopifSessions.values())) await this.ensureNetworkDomain(sessionId)
+      for (const sessionId of new Set(this.oopifSessions.values())) {
+        if (this.networkCollectors <= 0 || !this.debugger.isAttached()) break
+        await this.ensureNetworkDomain(sessionId)
+      }
     }
     let released = false
     return async () => {
@@ -487,7 +533,10 @@ export class CdpTransport {
       this.networkDomainSessions.clear()
       this.networkBuffer?.clear()
       if (!this.debugger.isAttached()) return
-      for (const sessionId of sessions) await this.sendBestEffort('Network.disable', {}, sessionId || undefined)
+      for (const sessionId of sessions) {
+        if (this.networkCollectors > 0 || !this.debugger.isAttached()) break
+        await this.sendBestEffort('Network.disable', {}, sessionId || undefined)
+      }
     }
   }
 
@@ -501,9 +550,18 @@ export class CdpTransport {
    * fetch/XHR in the page.
    */
   async ensureNetworkDomain(sessionId = ''): Promise<void> {
+    if (this.networkCollectors <= 0 || !this.debugger.isAttached()) return
+    if (sessionId && !this.isAttachedSession(sessionId)) return
     if (this.networkDomainSessions.has(sessionId)) return
     this.networkDomainSessions.add(sessionId)
     await this.sendBestEffort('Network.enable', { ...NETWORK_ENABLE_PARAMS }, sessionId || undefined)
+    // If all collectors released while Network.enable was in flight, turn it back off.
+    if (this.networkCollectors <= 0) {
+      this.networkDomainSessions.delete(sessionId)
+      if (this.debugger.isAttached()) {
+        await this.sendBestEffort('Network.disable', {}, sessionId || undefined)
+      }
+    }
   }
 
   /**
@@ -512,17 +570,21 @@ export class CdpTransport {
    * session, then defers to the consumer hook for any additional install
    * (e.g. the RadiusBrowserHarness helper).
    */
-  private async initializeAttachedTarget(sessionId: string): Promise<void> {
+  private async initializeAttachedTarget(sessionId: string, epoch: number): Promise<void> {
     for (const method of [
       'Page.enable',
       'Runtime.enable',
       'DOM.enable',
     ]) {
+      if (epoch !== this.transportEpoch || !this.isAttachedSession(sessionId)) return
       await this.sendBestEffort(method, {}, sessionId)
     }
+    if (epoch !== this.transportEpoch || !this.isAttachedSession(sessionId)) return
     if (this.networkCollectors > 0 && this.networkDomainSessions.has('')) await this.ensureNetworkDomain(sessionId)
+    if (epoch !== this.transportEpoch || !this.isAttachedSession(sessionId)) return
     await this.sendBestEffort('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId)
-    await this.recordSessionFrames(sessionId)
+    await this.recordSessionFrames(sessionId, epoch)
+    if (epoch !== this.transportEpoch || !this.isAttachedSession(sessionId)) return
     if (this.hooks.onAttachedTarget) {
       await this.hooks.onAttachedTarget(sessionId).catch(() => undefined)
     }
@@ -533,8 +595,9 @@ export class CdpTransport {
    * `getSessionForFrame` can route into an OOPIF. The session's frame tree root
    * is the OOPIF content frame; same-process descendants share the session.
    */
-  private async recordSessionFrames(sessionId: string): Promise<void> {
+  private async recordSessionFrames(sessionId: string, epoch: number): Promise<void> {
     const result = await this.sendBestEffort('Page.getFrameTree', {}, sessionId)
+    if (epoch !== this.transportEpoch || !this.isAttachedSession(sessionId)) return
     const collect = (node: Record<string, unknown>): void => {
       const frame = valueRecord(node.frame)
       const frameId = typeof frame.id === 'string' ? frame.id : null
