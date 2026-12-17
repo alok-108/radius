@@ -61,18 +61,45 @@ function callBrowserHarnessRpc(
   payload: RpcPayload,
   timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
 ): Promise<unknown> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve, settleReject) => {
     let endpoint: URL
     try {
       endpoint = new URL(endpointConfig.url)
     } catch {
-      reject(new Error('Browser harness RPC URL is invalid.'))
+      settleReject(new Error('Browser harness RPC URL is invalid.'))
       return
+    }
+
+    let settled = false
+    let overallTimer: ReturnType<typeof setTimeout> | null = null
+    let request: http.ClientRequest | undefined
+    const reject = (error: unknown) => {
+      if (settled) return
+      settled = true
+      if (overallTimer) {
+        clearTimeout(overallTimer)
+        overallTimer = null
+      }
+      settleReject(error instanceof Error ? error : new Error(String(error)))
+    }
+    const succeed = (value: unknown) => {
+      if (settled) return
+      settled = true
+      if (overallTimer) {
+        clearTimeout(overallTimer)
+        overallTimer = null
+      }
+      resolve(value)
     }
 
     const body = JSON.stringify(payload)
     const transport = endpoint.protocol === 'https:' ? https : http
-    const request = transport.request(
+    overallTimer = setTimeout(() => {
+      request?.destroy(new Error('Browser harness RPC request timed out.'))
+      reject(new Error('Browser harness RPC request timed out.'))
+    }, timeoutMs)
+
+    request = transport.request(
       {
         protocol: endpoint.protocol,
         hostname: endpoint.hostname,
@@ -87,10 +114,19 @@ function callBrowserHarnessRpc(
         timeout: timeoutMs,
       },
       (response) => {
-        let responseBody = ''
+        const chunks: string[] = []
         response.setEncoding('utf8')
-        response.on('data', (chunk) => {
-          responseBody += chunk
+        response.on('data', (chunk: string) => {
+          chunks.push(chunk)
+        })
+        response.on('error', reject)
+        response.on('aborted', () => {
+          reject(new Error('Browser harness RPC response aborted.'))
+        })
+        response.on('close', () => {
+          if (!response.complete) {
+            reject(new Error('Browser harness RPC response closed prematurely.'))
+          }
         })
         response.on('end', () => {
           const statusCode = response.statusCode ?? 0
@@ -101,7 +137,7 @@ function callBrowserHarnessRpc(
 
           let parsed: RpcResponse
           try {
-            parsed = JSON.parse(responseBody || '{}') as RpcResponse
+            parsed = JSON.parse(chunks.join('') || '{}') as RpcResponse
           } catch {
             reject(new Error('Browser harness RPC returned invalid JSON.'))
             return
@@ -110,12 +146,13 @@ function callBrowserHarnessRpc(
             reject(new Error(parsed.error.message || 'Browser harness RPC failed.'))
             return
           }
-          resolve(parsed ? parsed.result : undefined)
+          succeed(parsed ? parsed.result : undefined)
         })
       },
     )
     request.on('timeout', () => {
       request.destroy(new Error('Browser harness RPC request timed out.'))
+      reject(new Error('Browser harness RPC request timed out.'))
     })
     request.on('error', reject)
     request.end(body)

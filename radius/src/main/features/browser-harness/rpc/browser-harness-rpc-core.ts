@@ -23,30 +23,62 @@ type JsonRpcRequest = {
 
 function readRequestBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
-    let body = ''
+    const chunks: string[] = []
+    let bodyLength = 0
+    let settled = false
+    const finishError = (err: Error) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
+    const finishSuccess = () => {
+      if (settled) return
+      settled = true
+      resolve(chunks.join(''))
+    }
     req.setEncoding('utf8')
-    req.on('data', (chunk) => {
-      body += chunk
-      if (body.length > 1_000_000) {
-        reject(new Error('Browser harness RPC payload is too large.'))
+    req.on('data', (chunk: string) => {
+      if (settled) return
+      bodyLength += chunk.length
+      if (bodyLength > 1_000_000) {
+        finishError(new Error('Browser harness RPC payload is too large.'))
         req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', finishSuccess)
+    req.on('aborted', () => finishError(new Error('Browser harness RPC request aborted.')))
+    req.on('close', () => {
+      if (!req.complete) {
+        finishError(new Error('Browser harness RPC request closed before completion.'))
       }
     })
-    req.on('end', () => resolve(body))
-    req.on('error', reject)
+    req.on('error', finishError)
   })
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.statusCode = status
-  res.setHeader('content-type', 'application/json')
-  res.end(JSON.stringify(payload))
+  if (res.destroyed || res.writableEnded) return
+  if (res.headersSent) {
+    res.destroy()
+    return
+  }
+  try {
+    res.statusCode = status
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify(payload))
+  } catch {
+    res.destroy()
+  }
 }
 
 export class BrowserHarnessRpcServer {
   private server: Server | null = null
+  private startingServer: Server | null = null
   private config: BrowserHarnessRpcConfig | null = null
   private starting: Promise<BrowserHarnessRpcConfig> | null = null
+  private epoch = 0
   private readonly handleRpc: BrowserHarnessRpcHandler
   private readonly streams = new Set<ServerResponse>()
   private readonly subscribeGeometry?: RecordingGeometrySubscription
@@ -60,18 +92,41 @@ export class BrowserHarnessRpcServer {
     if (this.config) return this.config
     if (this.starting) return this.starting
 
+    const startEpoch = this.epoch
     this.starting = new Promise<BrowserHarnessRpcConfig>((resolve, reject) => {
       const token = `${randomUUID()}-${randomBytes(16).toString('hex')}`
       const server = createServer((req, res) => {
         void this.handleRequest(req, res, token)
       })
-      server.once('error', reject)
+      this.startingServer = server
+      let settled = false
+      const failStart = (err: Error) => {
+        if (settled) return
+        settled = true
+        if (this.startingServer === server) this.startingServer = null
+        try { server.close() } catch { /* ignore */ }
+        reject(err)
+      }
+      server.once('error', failStart)
+      server.once('close', () => {
+        if (!settled) {
+          failStart(new Error('Browser harness RPC server closed before listening.'))
+        }
+      })
       server.listen(0, '127.0.0.1', () => {
-        const address = server.address()
-        if (!address || typeof address === 'string') {
-          reject(new Error('Browser harness RPC server did not bind to a TCP port.'))
+        if (startEpoch !== this.epoch) {
+          failStart(new Error('Browser harness RPC server closed before listening.'))
           return
         }
+        const address = server.address()
+        if (!address || typeof address === 'string') {
+          failStart(new Error('Browser harness RPC server did not bind to a TCP port.'))
+          return
+        }
+        settled = true
+        if (this.startingServer === server) this.startingServer = null
+        server.off('error', failStart)
+        server.on('error', () => { /* prevent unhandled post-bind server error events */ })
         this.server = server
         this.config = {
           url: `http://127.0.0.1:${address.port}/rpc`,
@@ -157,10 +212,16 @@ export class BrowserHarnessRpcServer {
   }
 
   close(): void {
+    this.epoch += 1
     for (const stream of this.streams) stream.destroy()
     this.streams.clear()
-    this.server?.close()
+    const active = this.server ?? this.startingServer
     this.server = null
+    this.startingServer = null
     this.config = null
+    if (active) {
+      try { active.closeAllConnections?.() } catch { /* ignore */ }
+      try { active.close() } catch { /* ignore */ }
+    }
   }
 }
