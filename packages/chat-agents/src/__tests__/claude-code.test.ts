@@ -3,8 +3,8 @@ import { claudeCodeAdapter } from '../claude-code'
 
 describe('ClaudeCodeAdapter — Skill tool mappings', () => {
   describe('getToolKind', () => {
-    it('maps "Skill" to "read"', () => {
-      expect(claudeCodeAdapter.getToolKind('Skill')).toBe('read')
+    it('maps "Skill" to "skill"', () => {
+      expect(claudeCodeAdapter.getToolKind('Skill')).toBe('skill')
     })
 
     it('maps "Read" to "read"', () => {
@@ -23,8 +23,8 @@ describe('ClaudeCodeAdapter — Skill tool mappings', () => {
       expect(claudeCodeAdapter.getToolKind('Grep')).toBe('grep')
     })
 
-    it('maps "Task" to "terminal"', () => {
-      expect(claudeCodeAdapter.getToolKind('Task')).toBe('terminal')
+    it('maps "Task" to "subagent"', () => {
+      expect(claudeCodeAdapter.getToolKind('Task')).toBe('subagent')
     })
 
     it('maps "Bash" to "terminal"', () => {
@@ -43,12 +43,12 @@ describe('ClaudeCodeAdapter — Skill tool mappings', () => {
       expect(claudeCodeAdapter.getToolKind('Glob')).toBe('ls')
     })
 
-    it('maps "EnterPlanMode" to "unknown"', () => {
-      expect(claudeCodeAdapter.getToolKind('EnterPlanMode')).toBe('unknown')
+    it('maps "EnterPlanMode" to "plan"', () => {
+      expect(claudeCodeAdapter.getToolKind('EnterPlanMode')).toBe('plan')
     })
 
-    it('maps "ExitPlanMode" to "unknown"', () => {
-      expect(claudeCodeAdapter.getToolKind('ExitPlanMode')).toBe('unknown')
+    it('maps "ExitPlanMode" to "plan"', () => {
+      expect(claudeCodeAdapter.getToolKind('ExitPlanMode')).toBe('plan')
     })
   })
 

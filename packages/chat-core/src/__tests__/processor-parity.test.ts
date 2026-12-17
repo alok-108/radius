@@ -492,7 +492,7 @@ describe('processor parity (buildAgentItemsOnce vs IncrementalAgentProcessor)', 
     // Bash tool rendering: hidden until command is known (flash fix)
     // ========================================================================
 
-    it('Bash tool with no command is not rendered (claude-code)', () => {
+    it('Bash tool with no command is not rendered (explore-and-edits grouping)', () => {
       const events: AgentEvent[] = [
         {
           type: 'tool_call',
@@ -505,7 +505,7 @@ describe('processor parity (buildAgentItemsOnce vs IncrementalAgentProcessor)', 
         } as AgentToolCallEvent,
       ]
 
-      const items = buildAgentItems(events, { isStreaming: true, adapterId: 'claude-code' })
+      const items = buildAgentItems(events, { isStreaming: true, interleavedToolGrouping: 'explore-and-edits' })
 
       const hasBashTool = items.some(
         i => i.kind === 'tool' && i.toolName === 'Bash'
@@ -566,7 +566,54 @@ describe('processor parity (buildAgentItemsOnce vs IncrementalAgentProcessor)', 
       expect(standaloneBash).toBe(false)
     })
 
-    it('non-explore Bash command renders as standalone terminal (claude-code)', () => {
+    it('non-explore Bash command renders as standalone terminal (explore-and-edits grouping)', () => {
+      const events: AgentEvent[] = [
+        {
+          type: 'tool_call',
+          subtype: 'started',
+          runId: 'run-1',
+          callId: 'bash-1',
+          toolName: 'Bash',
+          toolLabel: 'Running command',
+          args: {},
+        } as AgentToolCallEvent,
+        {
+          type: 'tool_call',
+          subtype: 'started',
+          runId: 'run-1',
+          callId: 'bash-1',
+          toolName: 'Bash',
+          toolLabel: 'Running command',
+          args: { command: 'npm run build' },
+        } as AgentToolCallEvent,
+        {
+          type: 'tool_call',
+          subtype: 'completed',
+          runId: 'run-1',
+          callId: 'bash-1',
+          toolName: 'Bash',
+          toolLabel: 'Running command',
+          result: { success: { output: 'built' } },
+        } as AgentToolCallEvent,
+      ]
+
+      const items = buildAgentItems(events, { isStreaming: true, interleavedToolGrouping: 'explore-and-edits' })
+
+      const standaloneBash = items.filter(
+        i => i.kind === 'tool' && i.toolName === 'Bash'
+      )
+      expect(standaloneBash).toHaveLength(1)
+
+      const hasBashInInterleaved = items
+        .filter(i => i.kind === 'interleaved-explore')
+        .some(i => {
+          const ie = i as InterleavedExploreItem
+          return ie.items.some(sub => sub.kind === 'tool' && sub.toolName === 'Bash')
+        })
+      expect(hasBashInInterleaved).toBe(false)
+    })
+
+    it('non-explore Bash command joins the interleaved batch (claude-code)', () => {
       const events: AgentEvent[] = [
         {
           type: 'tool_call',
@@ -599,18 +646,16 @@ describe('processor parity (buildAgentItemsOnce vs IncrementalAgentProcessor)', 
 
       const items = buildAgentItems(events, { isStreaming: true, adapterId: 'claude-code' })
 
-      const standaloneBash = items.filter(
+      const interleavedItems = items.filter(i => i.kind === 'interleaved-explore') as InterleavedExploreItem[]
+      const hasBashInInterleaved = interleavedItems.some(ie =>
+        ie.items.some(sub => sub.kind === 'tool' && sub.toolName === 'Bash')
+      )
+      expect(hasBashInInterleaved).toBe(true)
+
+      const standaloneBash = items.some(
         i => i.kind === 'tool' && i.toolName === 'Bash'
       )
-      expect(standaloneBash).toHaveLength(1)
-
-      const hasBashInInterleaved = items
-        .filter(i => i.kind === 'interleaved-explore')
-        .some(i => {
-          const ie = i as InterleavedExploreItem
-          return ie.items.some(sub => sub.kind === 'tool' && sub.toolName === 'Bash')
-        })
-      expect(hasBashInInterleaved).toBe(false)
+      expect(standaloneBash).toBe(false)
     })
 
     it('Bash explore command alongside Read tools shares the same batch (claude-code)', () => {

@@ -13,7 +13,7 @@ vi.mock('../t3-picker/ModelPickerPopoverContent', async () => {
   return vi.importActual('../t3-picker/ModelPickerPopoverContent')
 })
 
-import { T3RuntimePicker } from '../t3-picker/T3RuntimePicker'
+import { T3RuntimePicker, preloadModelPickerPopoverContent } from '../t3-picker/T3RuntimePicker'
 
 const groups = [{ id: 'codex', label: 'Codex', options: [
   { id: 'astra', label: '6 Astra', credentialSource: 'native' }, { id: 'sol', label: '6 Sol', description: 'General purpose model' },
@@ -44,7 +44,7 @@ describe('T3 runtime picker cold open', () => {
     expect(document.querySelector('input[aria-label="Search models"]')).toBeNull()
 
     releaseContent()
-    await act(async () => { await contentGate; await new Promise((resolve) => setTimeout(resolve, 0)) })
+    await act(async () => { await preloadModelPickerPopoverContent() })
     // Let the popover's queued fallback focus and the body's frame focus both run.
     await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))) })
 

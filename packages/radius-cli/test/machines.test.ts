@@ -952,7 +952,7 @@ test('the app adds a Mac without asking: success, what needs a terminal, and wha
       'Host github.com', '  User git', '',
       'Host *.internal', '  User ops', '',
       // What Amika writes for a rig: for its own connections, not a Mac to add by this name.
-      'Host demo-mac.00000000-0000-4000-8000-000000000001.example.test', '  User admin', '',
+      'Host demo-mac.00000000-0000-4000-8000-000000000001.amika', '  User admin', '',
     ].join('\n'))
     for (const name of names) process.env[name] = name === 'HOME' ? home : env[name]
     try {

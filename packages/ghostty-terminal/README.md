@@ -166,7 +166,7 @@ decompression are bounded before large pixel allocations. The reactor reserves
 a 1 MiB stack; ordinary terminals retain the existing memory-reuse checks.
 The Wuffs MIT notice ships in `radius/resources/licenses/wuffs.txt`.
 
-Run `pnpm test:terminal-engine` from `radius/` for real-WASM regressions. The
+Run `pnpm test terminal` from `radius/` for real-WASM regressions. The
 `ghostty-graphics-electron.test.mjs` suite additionally checks actual pixels when
 `RADIUS_ELECTRON_EXEC_PATH` and a leased `CODEX_VIRTUAL_DISPLAY_ID` are provided.
 It covers query routing, PNG presentation, text redraws, deletion, alternate
