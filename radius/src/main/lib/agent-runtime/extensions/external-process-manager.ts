@@ -47,6 +47,11 @@ import {
 
 /** A worker that does not answer a shutdown in this time is killed. */
 const SHUTDOWN_REPLY_TIMEOUT_MS = 2_000
+/**
+ * Wait briefly after unexpected process exit so buffered stdout JSONL frames
+ * and stderr diagnostics finish draining before failing pending work.
+ */
+const STDOUT_CLOSE_GRACE_MS = 100
 
 type PendingRpcRequest = {
   method: string
@@ -259,6 +264,9 @@ export class ExternalAgentHarnessProcessManager {
   private nextRpcId = 1
   private nextSettingsOperationId = 1
   private initializePromise: Promise<void> | null = null
+  private shutdownPromise: Promise<void> | null = null
+  private drainPromise: Promise<void> | null = null
+  private cancelExitDrain: (() => void) | null = null
   private restartAfter = 0
   private generation = 0
   private readonly pendingRpc = new Map<string | number, PendingRpcRequest>()
@@ -291,13 +299,17 @@ export class ExternalAgentHarnessProcessManager {
   }
 
   async initialize(): Promise<void> {
+    while (this.shutdownPromise || this.drainPromise) {
+      await (this.shutdownPromise ?? this.drainPromise)
+    }
     if (this.isChildAlive(this.child) && !this.initializePromise) return
     if (this.initializePromise) return this.initializePromise
     const startGeneration = this.generation
-    this.initializePromise = this.startAndInitialize(startGeneration).finally(() => {
-      this.initializePromise = null
+    const init = this.startAndInitialize(startGeneration).finally(() => {
+      if (this.initializePromise === init) this.initializePromise = null
     })
-    return this.initializePromise
+    this.initializePromise = init
+    return init
   }
 
   async listModels(
@@ -391,27 +403,43 @@ export class ExternalAgentHarnessProcessManager {
 
   async shutdown(): Promise<void> {
     this.generation += 1
-    const activeInit = this.initializePromise
-    const child = this.child
-    if (!this.isChildAlive(child)) {
-      this.kill()
-      if (activeInit) await activeInit.catch(() => {})
+    if (this.shutdownPromise) {
+      await this.shutdownPromise
       return
     }
-    if (!activeInit) {
-      let timer: NodeJS.Timeout | undefined
-      await Promise.race([
-        this.request('shutdown', undefined).catch(() => {}),
-        new Promise<void>(resolve => { timer = setTimeout(resolve, SHUTDOWN_REPLY_TIMEOUT_MS) }),
-      ])
-      clearTimeout(timer)
-    }
-    this.kill()
-    if (activeInit) await activeInit.catch(() => {})
+    const run = (async () => {
+      const activeInit = this.initializePromise
+      const child = this.child
+      if (!this.isChildAlive(child)) {
+        this.kill()
+        if (activeInit) await activeInit.catch(() => {})
+        return
+      }
+      if (!activeInit) {
+        let timer: NodeJS.Timeout | undefined
+        await Promise.race([
+          this.request('shutdown', undefined).catch(() => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, SHUTDOWN_REPLY_TIMEOUT_MS)
+            timer.unref?.()
+          }),
+        ])
+        clearTimeout(timer)
+      }
+      this.kill()
+      if (activeInit) await activeInit.catch(() => {})
+    })().finally(() => {
+      if (this.shutdownPromise === run) this.shutdownPromise = null
+    })
+    this.shutdownPromise = run
+    await run
   }
 
   kill(): void {
     this.generation += 1
+    this.cancelExitDrain?.()
+    this.cancelExitDrain = null
+    this.drainPromise = null
     const child = this.child
     this.child = null
     this.terminateChild(child)
@@ -470,9 +498,17 @@ export class ExternalAgentHarnessProcessManager {
     this.stdoutBuffer = ''
     mark('spawned', { childPid: child.pid ?? null })
 
-    child.stdout.on('data', (chunk) => {
-      if (this.child === child) this.handleStdout(chunk.toString('utf8'))
+    // Preserve multi-byte UTF-8 sequences split across pipe read chunks.
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      if (this.child === child) this.handleStdout(chunk)
     })
+    const onStreamError = (error: unknown) => {
+      this.handleTerminated(error instanceof Error ? error : new Error(String(error)), child)
+    }
+    child.stdin.on('error', onStreamError)
+    child.stdout.on('error', onStreamError)
+    child.stderr.on('error', onStreamError)
     // Buffer complete UTF-8 lines before redaction, dropping oversized lines
     // without ever logging their potentially sensitive prefixes or suffixes.
     readHarnessStderrLines(child.stderr, (line) => {
@@ -491,18 +527,54 @@ export class ExternalAgentHarnessProcessManager {
     }, () => {
       console.warn(`[agent-harness:${this.descriptor.manifest.id}] stderr:`, `Discarded stderr line exceeding ${MAX_HARNESS_STDERR_LINE_BYTES} bytes.`)
     })
+    let exitError: Error | null = null
+    let exitDrainTimer: NodeJS.Timeout | undefined
+    let resolveDrain: (() => void) | null = null
+    const cancelDrain = () => {
+      if (exitDrainTimer) {
+        clearTimeout(exitDrainTimer)
+        exitDrainTimer = undefined
+      }
+      const done = resolveDrain
+      resolveDrain = null
+      done?.()
+    }
+    const finishExit = (error: Error) => {
+      if (this.cancelExitDrain === cancelDrain) this.cancelExitDrain = null
+      cancelDrain()
+      this.handleTerminated(error, child)
+    }
     child.once('error', (error) => {
-      this.handleTerminated(error instanceof Error ? error : new Error(String(error)), child)
+      finishExit(error instanceof Error ? error : new Error(String(error)))
     })
     child.once('exit', (code, signal) => {
       const exitDescription = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`
-      if (signal !== null || (code !== null && code !== 0)) {
+      if (!this.shutdownPromise && this.child === child && (signal !== null || (code !== null && code !== 0))) {
         reportHarnessEvent({
           type: 'exit', extensionId: this.descriptor.manifest.id,
           provider: this.descriptor.manifest.runtime.provider, code, signal,
         })
       }
-      this.handleTerminated(new Error(`External agent harness ${this.descriptor.manifest.id} exited with ${exitDescription}.`), child)
+      exitError = new Error(`External agent harness ${this.descriptor.manifest.id} exited with ${exitDescription}.`)
+      if (this.child !== child) return
+      // Exit can precede buffered stdout JSONL frames or stderr diagnostics; wait
+      // briefly for stdio close so final replies and turn/end are not dropped.
+      const draining = new Promise<void>((resolve) => {
+        resolveDrain = resolve
+      }).finally(() => {
+        if (this.drainPromise === draining) this.drainPromise = null
+        if (this.cancelExitDrain === cancelDrain) this.cancelExitDrain = null
+      })
+      this.cancelExitDrain = cancelDrain
+      this.drainPromise = draining
+      exitDrainTimer = setTimeout(() => {
+        if (exitError) finishExit(exitError)
+      }, STDOUT_CLOSE_GRACE_MS)
+      exitDrainTimer.unref?.()
+    })
+    child.once('close', (code, signal) => {
+      const exitDescription = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`
+      finishExit(exitError ?? new Error(`External agent harness ${this.descriptor.manifest.id} exited with ${exitDescription}.`))
     })
 
     const timeout = setTimeout(() => {
@@ -679,9 +751,14 @@ export class ExternalAgentHarnessProcessManager {
 
   private handleTerminated(error: Error, expectedChild?: ChildProcessWithoutNullStreams): void {
     if (expectedChild && this.child !== expectedChild) return
+    this.cancelExitDrain?.()
+    this.cancelExitDrain = null
+    this.drainPromise = null
     const message = redactHarnessLogText(error.message)
-    this.onProcessError?.(message)
-    this.restartAfter = Date.now() + RESTART_BACKOFF_MS
+    if (!this.shutdownPromise) {
+      this.onProcessError?.(message)
+      this.restartAfter = Date.now() + RESTART_BACKOFF_MS
+    }
     const activeChild = this.child
     this.child = null
     this.terminateChild(activeChild)

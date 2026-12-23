@@ -246,3 +246,209 @@ setInterval(() => {}, 1000)
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+test('stdout JSONL preserves multi-byte UTF-8 characters split across chunks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'radius-harness-utf8-'))
+  const scriptPath = join(root, 'harness.mjs')
+  const expectedLabel = '🚀 café 日本語 😀'
+  await writeFile(scriptPath, `
+let buffer = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buffer += chunk
+  let idx = buffer.indexOf('\\n')
+  while (idx >= 0) {
+    const line = buffer.slice(0, idx).trim()
+    buffer = buffer.slice(idx + 1)
+    if (line) {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, extensionId: 'fake-lifecycle', provider: 'fake-lifecycle', protocolVersion: 1 } }) + '\\n')
+      } else if (msg.method === 'models/list') {
+        const payload = Buffer.from(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            provider: 'fake-lifecycle',
+            harnessId: 'fake-lifecycle',
+            label: ${JSON.stringify(expectedLabel)},
+            shortLabel: 'Fake',
+            defaultModel: 'm1',
+            models: [{ id: 'm1', label: ${JSON.stringify(expectedLabel)} }],
+          },
+        }) + '\\n', 'utf8')
+        const splitAt = payload.indexOf(Buffer.from('🚀', 'utf8')) + 2
+        const splitSecond = payload.indexOf(Buffer.from('😀', 'utf8')) + 1
+        process.stdout.write(payload.subarray(0, splitAt))
+        setTimeout(() => {
+          process.stdout.write(payload.subarray(splitAt, splitSecond))
+          setTimeout(() => process.stdout.write(payload.subarray(splitSecond)), 15)
+        }, 15)
+      }
+    }
+    idx = buffer.indexOf('\\n')
+  }
+})
+`)
+  const manager = new ExternalAgentHarnessProcessManager({ descriptor: descriptorFor(scriptPath) })
+  try {
+    const catalog = await manager.listModels({})
+    assert.equal(catalog?.label, expectedLabel)
+    assert.equal(catalog?.models[0]?.label, expectedLabel)
+  } finally {
+    await manager.shutdown()
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('stdin stream error when worker closes its pipe rejects pending request without crashing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'radius-harness-epipe-'))
+  const scriptPath = join(root, 'harness.mjs')
+  await writeFile(scriptPath, `
+let buffer = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buffer += chunk
+  let idx = buffer.indexOf('\\n')
+  while (idx >= 0) {
+    const line = buffer.slice(0, idx).trim()
+    buffer = buffer.slice(idx + 1)
+    if (line) {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, extensionId: 'fake-lifecycle', provider: 'fake-lifecycle', protocolVersion: 1 } }) + '\\n')
+      } else if (msg.method === 'settings/clear') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n')
+        process.stdin.destroy()
+      }
+    }
+    idx = buffer.indexOf('\\n')
+  }
+})
+const keepAlive = setInterval(() => {}, 1000)
+setTimeout(() => clearInterval(keepAlive), 500)
+`)
+  const manager = new ExternalAgentHarnessProcessManager({ descriptor: descriptorFor(scriptPath) })
+  try {
+    await manager.initialize()
+    await manager.clearSettings({ setupLaneId: 'fake-api-key' })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    await assert.rejects(() => manager.listModels({}), /exited|stopped|not running|EPIPE|destroyed/i)
+  } finally {
+    await manager.shutdown()
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('final stdout turn/end is processed before exit terminates the turn', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'radius-harness-exit-drain-'))
+  const scriptPath = join(root, 'harness.mjs')
+  await writeFile(scriptPath, `
+let buffer = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buffer += chunk
+  let idx = buffer.indexOf('\\n')
+  while (idx >= 0) {
+    const line = buffer.slice(0, idx).trim()
+    buffer = buffer.slice(idx + 1)
+    if (line) {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, extensionId: 'fake-lifecycle', provider: 'fake-lifecycle', protocolVersion: 1 } }) + '\\n')
+      } else if (msg.method === 'turn/start') {
+        process.stdout.write(
+          JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n' +
+          JSON.stringify({ jsonrpc: '2.0', method: 'turn/end', params: { requestId: msg.params.requestId, payload: { ok: true, reason: 'completed' } } }) + '\\n'
+        )
+        process.exit(0)
+      }
+    }
+    idx = buffer.indexOf('\\n')
+  }
+})
+`)
+  const manager = new ExternalAgentHarnessProcessManager({ descriptor: descriptorFor(scriptPath) })
+  const endPayloads: Array<{ ok: boolean; reason?: string }> = []
+  try {
+    await manager.startTurn({
+      requestId: 'req-drain-1',
+      chatId: 'chat-1',
+      cwd: root,
+      request: {
+        requestId: 'req-drain-1',
+        conversationId: 'conv-1',
+        sessionId: 'chat-1',
+        context: {
+          identity: { scopeId: 's1', sessionId: 'chat-1', persistenceRootPath: root },
+          runtime: { provider: 'fake-lifecycle', model: 'm1' },
+        },
+        request: { model: 'm1', messages: [] },
+      },
+    } as never, {
+      emitEvent: () => {},
+      authFallback: () => {},
+      end: (payload) => { endPayloads.push(payload) },
+    })
+    assert.deepEqual(endPayloads, [{ ok: true, reason: 'completed' }])
+  } finally {
+    await manager.shutdown()
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('graceful shutdown deduplicates shutdown RPCs and queues concurrent callers for the fresh worker', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'radius-harness-shutdown-queue-'))
+  const logFile = join(root, 'rpc.log')
+  const countFile = join(root, 'spawn-count.txt')
+  const scriptPath = join(root, 'harness.mjs')
+  await writeFile(scriptPath, `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+const prev = existsSync(${JSON.stringify(countFile)}) ? Number(readFileSync(${JSON.stringify(countFile)}, 'utf8').trim()) : 0
+const gen = prev + 1
+writeFileSync(${JSON.stringify(countFile)}, String(gen))
+let buffer = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buffer += chunk
+  let idx = buffer.indexOf('\\n')
+  while (idx >= 0) {
+    const line = buffer.slice(0, idx).trim()
+    buffer = buffer.slice(idx + 1)
+    if (line) {
+      const msg = JSON.parse(line)
+      appendFileSync(${JSON.stringify(logFile)}, gen + ':' + msg.method + '\\n')
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, extensionId: 'fake-lifecycle', provider: 'fake-lifecycle', protocolVersion: 1 } }) + '\\n')
+      } else if (msg.method === 'shutdown') {
+        setTimeout(() => {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n')
+          process.exit(0)
+        }, 180)
+      } else if (msg.method === 'models/list') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { provider: 'fake-lifecycle', harnessId: 'fake-lifecycle', label: 'Fake', shortLabel: 'Fake', defaultModel: 'gen-' + gen, models: [{ id: 'gen-' + gen, label: 'Gen ' + gen }] } }) + '\\n')
+      }
+    }
+    idx = buffer.indexOf('\\n')
+  }
+})
+`)
+  const manager = new ExternalAgentHarnessProcessManager({ descriptor: descriptorFor(scriptPath) })
+  try {
+    await manager.initialize()
+    const shutdownOne = manager.shutdown()
+    const shutdownTwo = manager.shutdown()
+    await new Promise((resolve) => setTimeout(resolve, 35))
+    const catalogPromise = manager.listModels({})
+
+    await Promise.all([shutdownOne, shutdownTwo])
+    const catalog = await catalogPromise
+    assert.equal(catalog?.defaultModel, 'gen-2')
+
+    const entries = (await readFile(logFile, 'utf8')).trim().split(/\r?\n/)
+    assert.deepEqual(entries, ['1:initialize', '1:shutdown', '2:initialize', '2:models/list'])
+  } finally {
+    await manager.shutdown()
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
