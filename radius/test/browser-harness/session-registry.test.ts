@@ -123,3 +123,13 @@ test('disposeAll empties the registry', async () => {
   assert.equal(b.isDisposed(), true)
   assert.equal(registry.sessionCount(), 0)
 })
+
+test('disposeByConversation stops the idle sweep timer once no sessions remain', async () => {
+  const { registry } = makeRegistry()
+  registry.for(makeHarnessContext({ scopeId: 's', conversationId: 'c1' }))
+  assert.notEqual((registry as unknown as { sweepTimer: unknown }).sweepTimer, null)
+
+  await registry.disposeByConversation('s', 'c1', 'conversation-closed')
+  assert.equal(registry.sessionCount(), 0)
+  assert.equal((registry as unknown as { sweepTimer: unknown }).sweepTimer, null)
+})

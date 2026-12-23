@@ -362,6 +362,9 @@ export class AgentBrowserSession {
     wc: WebContents,
     options: { rendererManaged?: boolean; claimControl?: boolean; context?: RadiusAgentHostBrowserHarnessContext } = {},
   ): AgentPage {
+    if (this.disposed) {
+      throw new Error('Browser session has been disposed; start a new conversation turn to browse.')
+    }
     this.touch()
     this.deps.noteShell(options.context)
     const existing = this.pages.get(wc.id)
@@ -377,8 +380,10 @@ export class AgentBrowserSession {
     }
     const page = this.deps.wrapBorrowedPage(wc)
     if (options.claimControl) this.deps.claimControl?.(page, options.context)
-    if (options.rendererManaged) page.rendererManaged = true
-    if (options.rendererManaged) page.rendererOwnerId = agentTabOwnerId(options.context?.controlLease)
+    if (options.rendererManaged) {
+      page.rendererManaged = true
+      page.rendererOwnerId = agentTabOwnerId(options.context?.controlLease)
+    }
     this.lostActivePage = null
     this.adoptPage(page)
     this.bind(page)
@@ -431,16 +436,24 @@ export class AgentBrowserSession {
         emulateBackground: options.emulateBackground,
       })
       if (this.disposed) {
+        await existing.clearDesktopViewport().catch(() => undefined)
+        await existing.releaseBackgroundControl().catch(() => undefined)
         throw new Error('Browser session was disposed while preparing the claim target.')
       }
-      if (options.rendererManaged) existing.rendererManaged = true
+      if (options.rendererManaged) {
+        existing.rendererManaged = true
+        existing.rendererOwnerId = agentTabOwnerId(options.context?.controlLease)
+      }
       this.lostActivePage = null
       this.bind(existing)
       return existing
     }
 
     const page = this.deps.wrapBorrowedPage(wc)
-    if (options.rendererManaged) page.rendererManaged = true
+    if (options.rendererManaged) {
+      page.rendererManaged = true
+      page.rendererOwnerId = agentTabOwnerId(options.context?.controlLease)
+    }
     try {
       await page.prepareForControl({
         expectedUrl: options.expectedUrl,
@@ -545,7 +558,7 @@ export class AgentBrowserSession {
 
     for (const page of pages) {
       if (reason === 'quit') {
-        await page.detachCdp()
+        await page.detachCdp().catch(() => undefined)
         continue
       }
       await page.clearDesktopViewport()

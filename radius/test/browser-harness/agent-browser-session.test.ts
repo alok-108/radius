@@ -1074,3 +1074,38 @@ test('a side chat can read a busy tab without acquiring control or changing its 
   assert.equal(ownership.get(42, 'side-chat')?.controlState, 'active')
   assert.equal(page.hasBackgroundControl(), true)
 })
+
+test('bindWebContents refuses disposed sessions and bindWebContentsForControl populates rendererOwnerId and releases background control on mid-prepare disposal', async () => {
+  const harness = makeHarness()
+  const context = makeHarnessContext({})
+  const tab = new FakeWebContents(55, 'https://example.com/')
+  harness.addTracked(tab)
+
+  const bound = await harness.session.bindWebContentsForControl(tab.asWebContents(), {
+    rendererManaged: true,
+    context,
+    expectedUrl: 'https://example.com/',
+  })
+  assert.equal(
+    bound.rendererOwnerId,
+    `${context.controlLease?.requestId}:${context.controlLease?.turnId}:${context.controlLease?.token}`,
+  )
+
+  const existing = harness.session.bindWebContents(tab.asWebContents(), { rendererManaged: false })
+  let finishPrep!: () => void
+  existing.prepareForControl = async () => {
+    existing.ensureBackgroundRendering()
+    await new Promise<void>((resolve) => { finishPrep = resolve })
+  }
+  const pendingBind = harness.session.bindWebContentsForControl(tab.asWebContents(), {
+    rendererManaged: true,
+    context,
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  await harness.session.dispose('conversation-closed')
+  finishPrep()
+  await assert.rejects(pendingBind, /disposed while preparing/)
+  assert.equal(existing.hasBackgroundControl(), false)
+  assert.throws(() => harness.session.bindWebContents(tab.asWebContents()), /Session has been disposed|session has been disposed/i)
+})

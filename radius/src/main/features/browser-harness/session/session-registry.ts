@@ -120,6 +120,7 @@ export class AgentBrowserSessionRegistry {
       this.entries.delete(key)
       await entry.session.dispose(reason).catch(() => undefined)
     }
+    if (this.entries.size === 0) this.stopSweepTimer()
   }
 
   async disposeAll(reason: AgentBrowserSessionDisposeReason): Promise<void> {
