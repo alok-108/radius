@@ -262,6 +262,7 @@ export class AgentPage {
   // the apply it follows, pane refreshes never interleave, and a refresh
   // applies the latest reported pane.
   private viewportQueue: Promise<unknown> = Promise.resolve()
+  private presentationQueue: Promise<unknown> = Promise.resolve()
   private readonly onPaneResize: ((listener: (pane?: PaneSize) => void) => () => void) | null
   private paneResizeUnsubscribe: (() => void) | null = null
   private paneResizeTimer: ReturnType<typeof setTimeout> | null = null
@@ -323,6 +324,10 @@ export class AgentPage {
 
   isLive(): boolean {
     return this.state === 'ready'
+  }
+
+  private isDestroyed(): boolean {
+    return this.state === 'destroyed'
   }
 
   markReady(): void {
@@ -555,12 +560,14 @@ export class AgentPage {
         AGENT_PAGE_BACKGROUND_EMULATION_TIMEOUT_MS,
         'browser_claim_tab background viewport emulation',
       )
+      this.emulationApplied = true
+      if (this.isDestroyed()) return
       await withTimeout(
         this.cdp.sendJson('Emulation.setFocusEmulationEnabled', { enabled: true }),
         AGENT_PAGE_BACKGROUND_EMULATION_TIMEOUT_MS,
         'browser_claim_tab background focus emulation',
       )
-      this.emulationApplied = true
+      this.inputEmulationApplied = true
     } catch {
       // Offscreen emulation is an enhancement, not a precondition.
     }
@@ -627,21 +634,26 @@ export class AgentPage {
           this.cdp.waitForLoadState('domcontentloaded', remainingMs),
           remainingMs,
           'browser_claim_tab restored document readiness',
-        ).then(() => true))
+        ).then(() => true, () => false))
         if (ready === undefined) return
-        const settledProbeTimeoutMs = Math.max(
-          1,
-          Math.min(AGENT_PAGE_CLAIM_PROBE_TIMEOUT_MS, deadline - Date.now()),
-        )
-        const settledDocumentUrl = await untilDialog(() => withTimeout(
-          this.cdp.evaluatePageFunction('location.href', [], { world: 'main', readonly: false }),
-          settledProbeTimeoutMs,
-          'browser_claim_tab settled document probe',
-        )
-          .then((value) => typeof value === 'string' ? value : '')
-          .catch(() => ''))
-        if (settledDocumentUrl === undefined) return
-        if (isUsableClaimDocumentUrl(settledDocumentUrl, expectedUrl)) return
+        if (this.wc.isDestroyed()) {
+          throw new Error('browser_claim_tab target page was destroyed while materializing.')
+        }
+        if (ready) {
+          const settledProbeTimeoutMs = Math.max(
+            1,
+            Math.min(AGENT_PAGE_CLAIM_PROBE_TIMEOUT_MS, deadline - Date.now()),
+          )
+          const settledDocumentUrl = await untilDialog(() => withTimeout(
+            this.cdp.evaluatePageFunction('location.href', [], { world: 'main', readonly: false }),
+            settledProbeTimeoutMs,
+            'browser_claim_tab settled document probe',
+          )
+            .then((value) => typeof value === 'string' ? value : '')
+            .catch(() => ''))
+          if (settledDocumentUrl === undefined) return
+          if (isUsableClaimDocumentUrl(settledDocumentUrl, expectedUrl)) return
+        }
       }
 
       const remainingMs = deadline - Date.now()
@@ -934,20 +946,30 @@ export class AgentPage {
     await this.applyDesktopViewport()
   }
 
+  private runPresentationOp(op: () => Promise<void>): Promise<void> {
+    const run = this.presentationQueue.then(op, op)
+    this.presentationQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+
   /** headless → projected. No-ops when already projected or no presenter is wired. */
   async promote(): Promise<void> {
-    if (this.presentation === 'projected' || this.state === 'destroyed') return
-    if (!this.presenter) return
-    const projected = await this.presenter.project(this)
-    if (projected) this.presentation = 'projected'
+    return this.runPresentationOp(async () => {
+      if (this.presentation === 'projected' || this.isDestroyed()) return
+      if (!this.presenter) return
+      const projected = await this.presenter.project(this)
+      if (projected && !this.isDestroyed()) this.presentation = 'projected'
+    })
   }
 
   /** projected → headless. The WebContents stays alive. */
   async demote(): Promise<void> {
-    if (this.presentation === 'headless' || this.state === 'destroyed') return
-    if (!this.presenter) return
-    await this.presenter.conceal(this)
-    this.presentation = 'headless'
+    return this.runPresentationOp(async () => {
+      if (this.presentation === 'headless' || this.isDestroyed()) return
+      if (!this.presenter) return
+      await this.presenter.conceal(this)
+      if (!this.isDestroyed()) this.presentation = 'headless'
+    })
   }
 
   onDestroyed(listener: () => void): () => void {

@@ -791,3 +791,91 @@ test('clearDesktopViewport during an in-flight apply undoes the override', async
     'Emulation.clearDeviceMetricsOverride',
   ])
 })
+
+test('a committed restored document whose domcontentloaded wait times out binds as pending instead of throwing', async () => {
+  const { cdp, page } = makePage({ kind: 'borrowed' })
+  page.markReady()
+  cdp.evaluatePageFunctionImpl = async () => 'https://slow.example/app'
+  cdp.waitForLoadStateImpl = async () => new Promise<void>(() => undefined)
+
+  await page.prepareForControl({
+    expectedUrl: 'https://slow.example/',
+    timeoutMs: 60,
+    pollIntervalMs: 0,
+  })
+
+  assert.equal(page.restoredDocumentPending, true)
+})
+
+test('prepareForControl throws when a waiting restored target is destroyed mid-load', async () => {
+  const { wc, cdp, page } = makePage({ kind: 'borrowed' })
+  page.markReady()
+  cdp.evaluatePageFunctionImpl = async () => 'https://slow.example/app'
+  cdp.waitForLoadStateImpl = async () => {
+    wc.destroy()
+    throw new Error('target closed')
+  }
+
+  await assert.rejects(
+    page.prepareForControl({ expectedUrl: 'https://slow.example/', timeoutMs: 200, pollIntervalMs: 0 }),
+    /destroyed while materializing/,
+  )
+})
+
+test('clearBackgroundEmulation restores viewport override even if focus emulation failed during apply', async () => {
+  const { cdp, page } = makePage({ kind: 'owned', presentation: 'headless' })
+  page.markReady()
+  const originalSendJson = cdp.sendJson.bind(cdp)
+  let failFocus = true
+  cdp.sendJson = async (method, params) => {
+    if (method === 'Emulation.setFocusEmulationEnabled' && failFocus) {
+      throw new Error('focus emulation unavailable')
+    }
+    return originalSendJson(method, params)
+  }
+
+  await page.applyBackgroundEmulation()
+  assert.equal(page.hasBackgroundEmulation(), true)
+  assert.equal(page.hasBackgroundInputEmulation(), false)
+
+  failFocus = false
+  await page.clearBackgroundEmulation()
+  assert.equal(page.hasBackgroundEmulation(), false)
+  assert.ok(cdp.sent.some((entry) => entry.method === 'Emulation.clearDeviceMetricsOverride'))
+})
+
+test('demote requested during an in-flight promote conceals cleanly and ends headless', async () => {
+  const wc = new FakeWebContents(25)
+  const calls: string[] = []
+  let markStarted!: () => void
+  const projectStarted = new Promise<void>((resolve) => { markStarted = resolve })
+  let finishProject!: () => void
+  const page = new AgentPage({
+    wc: wc.asWebContents(),
+    kind: 'owned',
+    presentation: 'headless',
+    cdp: new FakeCdp(),
+    presenter: {
+      project: async () => {
+        calls.push('project:start')
+        markStarted()
+        await new Promise<void>((resolve) => { finishProject = resolve })
+        calls.push('project:done')
+        return true
+      },
+      conceal: async () => {
+        calls.push('conceal')
+      },
+    },
+  })
+  page.markReady()
+
+  const promoting = page.promote()
+  await projectStarted
+  const demoting = page.demote()
+  finishProject()
+  await Promise.all([promoting, demoting])
+
+  assert.equal(page.presentation, 'headless')
+  assert.deepEqual(calls, ['project:start', 'project:done', 'conceal'])
+})
