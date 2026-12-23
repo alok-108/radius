@@ -10,7 +10,7 @@ class FakeDebugger extends EventEmitter {
   isAttached(): boolean { return this.attached }
   attach(): void { this.attached = true }
   detach(): void { this.attached = false }
-  async sendCommand(): Promise<Record<string, unknown>> { return {} }
+  async sendCommand(_method?: string): Promise<Record<string, unknown>> { return {} }
 }
 
 function makeTransport() {
@@ -78,4 +78,79 @@ test('main-frame navigation still keeps waiters pending until the lifecycle even
   dbg.emit('message', {}, 'Page.loadEventFired', {})
   assert.equal(await settlesQuickly(loadWait), true)
   assert.equal(pendingWaiters(transport), 0)
+})
+
+test('concurrent attach() calls share one domain-enablement pass', async () => {
+  const dbg = new FakeDebugger()
+  const commands: string[] = []
+  let releasePageEnable!: () => void
+  const pageEnableBlocked = new Promise<void>(resolve => { releasePageEnable = resolve })
+  dbg.sendCommand = async (method: string) => {
+    commands.push(method)
+    if (method === 'Page.enable') await pageEnableBlocked
+    return {}
+  }
+  const wc = { id: 1, debugger: dbg, isDestroyed: () => false } as unknown as WebContents
+  const transport = new CdpTransport(wc)
+
+  const first = transport.attach()
+  const second = transport.attach()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.deepEqual(commands, ['Page.enable'])
+  releasePageEnable()
+  await Promise.all([first, second])
+
+  assert.deepEqual(commands, [
+    'Page.enable',
+    'Runtime.enable',
+    'DOM.enable',
+    'Target.setAutoAttach',
+    'Page.setLifecycleEventsEnabled',
+  ])
+})
+
+test('detach during domain enablement does not poison domainsEnabled for future re-attach', async () => {
+  const dbg = new FakeDebugger()
+  const commands: string[] = []
+  let releaseFirstEnable!: () => void
+  let blockFirst = true
+  const firstEnableBlocked = new Promise<void>(resolve => { releaseFirstEnable = resolve })
+  dbg.sendCommand = async (method: string) => {
+    commands.push(method)
+    if (method === 'Page.enable' && blockFirst) {
+      blockFirst = false
+      await firstEnableBlocked
+    }
+    return {}
+  }
+  const wc = { id: 1, debugger: dbg, isDestroyed: () => false } as unknown as WebContents
+  const transport = new CdpTransport(wc)
+
+  const staleAttach = transport.attach()
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Detach while Page.enable is in flight, then immediately re-attach.
+  await transport.detach()
+  assert.equal(dbg.isAttached(), false)
+
+  const freshAttach = transport.attach()
+  assert.equal(dbg.isAttached(), true)
+
+  // Now let the first (stale) Page.enable resolve; it must neither mark
+  // domainsEnabled prematurely nor clobber the fresh attach's promise.
+  releaseFirstEnable()
+  await Promise.all([staleAttach, freshAttach])
+
+  const domainEnableCount = commands.filter(method => method === 'Page.setLifecycleEventsEnabled').length
+  assert.equal(domainEnableCount, 1, 'only the active generation should complete domain setup')
+
+  commands.length = 0
+  await transport.attach()
+  assert.equal(commands.length, 0, 'subsequent attach reuses the cleanly enabled session')
+
+  // If detach fires again before another attach, domains must be re-enabled.
+  await transport.detach()
+  await transport.attach()
+  assert.equal(commands.includes('Page.enable'), true)
 })

@@ -62,7 +62,11 @@ export type CdpTransportHooks = {
  */
 export class CdpTransport {
   private domainsEnabled = false
+  private attachGeneration = 0
+  private enableDomainsPromise: Promise<void> | null = null
   private listenersInstalled = false
+  private nextTargetToken = 0
+  private readonly attachedTargetTokens = new Map<string, number>()
   // Tracks attached out-of-process iframe sessions (targetId -> sessionId).
   // The map is populated on Target.attachedToTarget and cleared on
   // Target.detachedFromTarget so the lifecycle stays consistent, but no
@@ -121,7 +125,8 @@ export class CdpTransport {
     }
     this.installDebuggerListeners()
     if (!this.domainsEnabled) {
-      await this.enableDomains()
+      const generation = this.attachGeneration
+      await (this.enableDomainsPromise ??= this.enableDomains(generation))
     }
   }
 
@@ -284,10 +289,14 @@ export class CdpTransport {
   private resetTransportState(): void {
     javaScriptDialogs.cancelTarget(this.wc.id, 'cdp')
     this.dragInput.reset()
+    this.attachGeneration += 1
+    this.enableDomainsPromise = null
     this.domainsEnabled = false
     this.mainFrameId = null
+    this.attachedTargetTokens.clear()
     this.oopifSessions.clear()
     this.frameSessions.clear()
+    this.pendingAttachInits.clear()
     this.lifecycleEvents.clear()
     // The target is gone, so no lifecycle event will arrive for these waiters.
     // Release them now instead of leaving them to their timeouts.
@@ -330,8 +339,11 @@ export class CdpTransport {
       const targetInfo = valueRecord(params.targetInfo)
       const targetId = typeof targetInfo.targetId === 'string' ? targetInfo.targetId : null
       if (attachedSessionId && targetId) {
+        const generation = this.attachGeneration
+        const targetToken = ++this.nextTargetToken
         this.oopifSessions.set(targetId, attachedSessionId)
-        const init = this.initializeAttachedTarget(attachedSessionId).catch(() => undefined)
+        this.attachedTargetTokens.set(attachedSessionId, targetToken)
+        const init = this.initializeAttachedTarget(attachedSessionId, generation, targetToken).catch(() => undefined)
         this.pendingAttachInits.add(init)
         void init.finally(() => this.pendingAttachInits.delete(init))
       }
@@ -339,12 +351,27 @@ export class CdpTransport {
     }
 
     if (method === 'Target.detachedFromTarget') {
-      const detachedSessionId = typeof params.sessionId === 'string' ? params.sessionId : null
+      const targetInfo = valueRecord(params.targetInfo)
+      const targetIdParam = typeof params.targetId === 'string'
+        ? params.targetId
+        : typeof targetInfo.targetId === 'string'
+          ? targetInfo.targetId
+          : null
+      const detachedSessionId = typeof params.sessionId === 'string'
+        ? params.sessionId
+        : targetIdParam
+          ? this.oopifSessions.get(targetIdParam) ?? null
+          : null
+      if (detachedSessionId) this.attachedTargetTokens.delete(detachedSessionId)
       for (const [targetId, mappedSessionId] of this.oopifSessions) {
-        if (mappedSessionId === detachedSessionId) this.oopifSessions.delete(targetId)
+        if ((detachedSessionId && mappedSessionId === detachedSessionId) || (targetIdParam && targetId === targetIdParam)) {
+          this.oopifSessions.delete(targetId)
+        }
       }
-      for (const [frameId, mappedSessionId] of this.frameSessions) {
-        if (mappedSessionId === detachedSessionId) this.frameSessions.delete(frameId)
+      if (detachedSessionId) {
+        for (const [frameId, mappedSessionId] of this.frameSessions) {
+          if (mappedSessionId === detachedSessionId) this.frameSessions.delete(frameId)
+        }
       }
       return
     }
@@ -421,23 +448,38 @@ export class CdpTransport {
     }
   }
 
-  private async enableDomains(): Promise<void> {
-    // Network is not enabled by default: it streams every request/response of
-    // every page and frame into the main process.
-    for (const method of [
-      'Page.enable',
-      'Runtime.enable',
-      'DOM.enable',
-    ]) {
-      await this.sendBestEffort(method)
+  private isAttachedTargetActive(sessionId: string, generation: number, targetToken: number): boolean {
+    return generation === this.attachGeneration && this.attachedTargetTokens.get(sessionId) === targetToken
+  }
+
+  private async enableDomains(generation: number): Promise<void> {
+    try {
+      // Network is not enabled by default: it streams every request/response of
+      // every page and frame into the main process.
+      for (const method of [
+        'Page.enable',
+        'Runtime.enable',
+        'DOM.enable',
+      ]) {
+        if (generation !== this.attachGeneration || !this.debugger.isAttached()) return
+        await this.sendBestEffort(method)
+      }
+      if (generation !== this.attachGeneration || !this.debugger.isAttached()) return
+      await this.sendBestEffort('Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: true,
+      })
+      if (generation !== this.attachGeneration || !this.debugger.isAttached()) return
+      await this.sendBestEffort('Page.setLifecycleEventsEnabled', { enabled: true })
+      if (generation === this.attachGeneration && this.debugger.isAttached() && !this.wc.isDestroyed()) {
+        this.domainsEnabled = true
+      }
+    } finally {
+      if (generation === this.attachGeneration) {
+        this.enableDomainsPromise = null
+      }
     }
-    await this.sendBestEffort('Target.setAutoAttach', {
-      autoAttach: true,
-      waitForDebuggerOnStart: false,
-      flatten: true,
-    })
-    await this.sendBestEffort('Page.setLifecycleEventsEnabled', { enabled: true })
-    this.domainsEnabled = true
   }
 
   /**
@@ -446,17 +488,20 @@ export class CdpTransport {
    * session, then defers to the consumer hook for any additional install
    * (e.g. the RadiusBrowserHarness helper).
    */
-  private async initializeAttachedTarget(sessionId: string): Promise<void> {
+  private async initializeAttachedTarget(sessionId: string, generation: number, targetToken: number): Promise<void> {
     for (const method of [
       'Page.enable',
       'Runtime.enable',
       'DOM.enable',
     ]) {
+      if (!this.isAttachedTargetActive(sessionId, generation, targetToken)) return
       await this.sendBestEffort(method, {}, sessionId)
     }
+    if (!this.isAttachedTargetActive(sessionId, generation, targetToken)) return
     await this.sendBestEffort('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId)
-    await this.recordSessionFrames(sessionId)
-    if (this.hooks.onAttachedTarget) {
+    if (!this.isAttachedTargetActive(sessionId, generation, targetToken)) return
+    await this.recordSessionFrames(sessionId, generation, targetToken)
+    if (this.hooks.onAttachedTarget && this.isAttachedTargetActive(sessionId, generation, targetToken)) {
       await this.hooks.onAttachedTarget(sessionId).catch(() => undefined)
     }
   }
@@ -466,8 +511,9 @@ export class CdpTransport {
    * `getSessionForFrame` can route into an OOPIF. The session's frame tree root
    * is the OOPIF content frame; same-process descendants share the session.
    */
-  private async recordSessionFrames(sessionId: string): Promise<void> {
+  private async recordSessionFrames(sessionId: string, generation: number, targetToken: number): Promise<void> {
     const result = await this.sendBestEffort('Page.getFrameTree', {}, sessionId)
+    if (!this.isAttachedTargetActive(sessionId, generation, targetToken)) return
     const collect = (node: Record<string, unknown>): void => {
       const frame = valueRecord(node.frame)
       const frameId = typeof frame.id === 'string' ? frame.id : null
