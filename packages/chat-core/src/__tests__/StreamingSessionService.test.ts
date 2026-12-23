@@ -478,6 +478,173 @@ describe('StreamingSessionServiceImpl', () => {
     ])
   })
 
+  it('stop() during async preflight prevents transport execution and does not leave streaming stuck', async () => {
+    let resolvePreflight!: () => void
+    let markPreflightEntered!: () => void
+    const preflightStarted = new Promise<void>((resolve) => { markPreflightEntered = resolve })
+    let transportCalled = false
+    let accepted = false
+    let checkpointCalls = 0
+    const transport: ChatTransport<ChatRequest<ChatMessage>, ChatMessage, ChatMessageMetadata> = {
+      async send() {
+        throw new Error('send should not be used')
+      },
+      async sendEvents() {
+        transportCalled = true
+        return (async function* () {
+          yield { type: 'finish' } satisfies UIMessageChunk<ChatMessage>
+        })()
+      },
+    }
+    const service = new StreamingSessionServiceImpl<ChatMessage, ChatMessageMetadata>({
+      transport,
+      hostCapabilities: {
+        createCheckpoint: async () => {
+          checkpointCalls += 1
+          return 'cp-1'
+        },
+      },
+      messageBuilder: createMessageBuilder(),
+    })
+
+    const pending = service.sendMessageWithPreflight('scope', 'stop-preflight', { text: 'hello' }, {
+      preflight: () => {
+        markPreflightEntered()
+        return new Promise<void>((resolve) => { resolvePreflight = resolve })
+      },
+      onAccepted: () => { accepted = true },
+    })
+
+    await preflightStarted
+    const session = service.getSession('scope', 'stop-preflight')!
+    expect(session.state.isStreaming).toBe(true)
+    expect(session.state.status).toBe('preflighting')
+
+    service.stop('scope', 'stop-preflight')
+    expect(session.state.isStreaming).toBe(false)
+    expect(session.state.status).toBe('ready')
+
+    resolvePreflight()
+    await pending
+
+    expect(transportCalled).toBe(false)
+    expect(accepted).toBe(false)
+    expect(checkpointCalls).toBe(0)
+    expect(session.state.isStreaming).toBe(false)
+    expect(session.state.status).toBe('ready')
+    expect(session.state.lifecycle.phase).toBe('idle')
+  })
+
+  it('a second send started before preflight resolves aborts the first send instead of racing two transports', async () => {
+    let resolveFirstPreflight!: () => void
+    let markFirstEntered!: () => void
+    const firstEntered = new Promise<void>((resolve) => { markFirstEntered = resolve })
+    const sentPrompts: string[] = []
+    let finishSecond!: () => void
+    const transport: ChatTransport<ChatRequest<ChatMessage>, ChatMessage, ChatMessageMetadata> = {
+      async send() {
+        throw new Error('send should not be used')
+      },
+      async sendEvents(request) {
+        sentPrompts.push(getText(request.messages[request.messages.length - 1]))
+        return (async function* () {
+          await new Promise<void>((resolve) => { finishSecond = resolve })
+          yield { type: 'text-start', id: 'ans-2' } satisfies UIMessageChunk<ChatMessage>
+          yield { type: 'text-delta', id: 'ans-2', delta: 'second answer' } satisfies UIMessageChunk<ChatMessage>
+          yield { type: 'finish' } satisfies UIMessageChunk<ChatMessage>
+        })()
+      },
+    }
+    const service = new StreamingSessionServiceImpl<ChatMessage, ChatMessageMetadata>({
+      transport,
+      hostCapabilities: {},
+      messageBuilder: createMessageBuilder(),
+    })
+
+    const first = service.sendMessageWithPreflight('scope', 'supersede-preflight', { text: 'first' }, {
+      preflight: () => {
+        markFirstEntered()
+        return new Promise<void>((resolve) => { resolveFirstPreflight = resolve })
+      },
+    })
+    await firstEntered
+
+    const second = service.sendMessage('scope', 'supersede-preflight', { text: 'second' })
+    await waitFor(() => sentPrompts.length === 1, 'second transport start')
+
+    resolveFirstPreflight()
+    await first
+
+    expect(sentPrompts).toEqual(['second'])
+    expect(service.getSession('scope', 'supersede-preflight')?.state.isStreaming).toBe(true)
+
+    finishSecond()
+    await second
+
+    expect(service.getMessages('scope', 'supersede-preflight').map(getText)).toEqual([
+      'first',
+      'second',
+      'second answer',
+    ])
+  })
+
+  it('same-tick back-to-back sends abort the earlier run cleanly', async () => {
+    const signals: Array<{ prompt: string; signal?: AbortSignal }> = []
+    const streams: Array<ControlledChunks<UIMessageChunk<ChatMessage>>> = []
+    const transport: ChatTransport<ChatRequest<ChatMessage>, ChatMessage, ChatMessageMetadata> = {
+      async send() {
+        throw new Error('send should not be used')
+      },
+      async sendEvents(request, options) {
+        const chunks = createControlledChunks<UIMessageChunk<ChatMessage>>()
+        signals.push({ prompt: getText(request.messages[request.messages.length - 1]), signal: options?.signal })
+        streams.push(chunks)
+        return chunks.iterable
+      },
+    }
+    const service = new StreamingSessionServiceImpl<ChatMessage, ChatMessageMetadata>({
+      transport,
+      hostCapabilities: {},
+      messageBuilder: createMessageBuilder(),
+    })
+
+    const p1 = service.sendMessage('scope', 'back-to-back', { text: 'first' })
+    const p2 = service.sendMessage('scope', 'back-to-back', { text: 'second' })
+
+    await waitFor(() => signals.some((entry) => entry.prompt === 'second'), 'second transport start')
+    for (const entry of signals) {
+      if (entry.prompt === 'first') expect(entry.signal?.aborted).toBe(true)
+    }
+
+    streams.forEach((stream) => {
+      stream.push({ type: 'finish' })
+      stream.finish()
+    })
+    await Promise.all([p1, p2])
+  })
+
+  it('unexpected AbortError on an active run transitions to error instead of leaving isStreaming stuck true', async () => {
+    const abortError = Object.assign(new Error('Request aborted upstream'), { name: 'AbortError' })
+    const transport: ChatTransport<ChatRequest<ChatMessage>, ChatMessage, ChatMessageMetadata> = {
+      async send() {
+        throw abortError
+      },
+    }
+    const service = new StreamingSessionServiceImpl<ChatMessage, ChatMessageMetadata>({
+      transport,
+      hostCapabilities: {},
+      messageBuilder: createMessageBuilder(),
+    })
+
+    await service.sendMessage('scope', 'unexpected-abort', { text: 'hello' })
+
+    const session = service.getSession('scope', 'unexpected-abort')!
+    expect(session.state.isStreaming).toBe(false)
+    expect(session.state.status).toBe('error')
+    expect(session.state.lifecycle.phase).toBe('error')
+    expect(session.state.error).toBe(abortError)
+  })
+
   it('marks resubmits as active-turn replacements over the truncated transcript', async () => {
     const requests: ChatRequest<ChatMessage, ChatMessageMetadata>[] = []
     const transport: ChatTransport<ChatRequest<ChatMessage>, ChatMessage, ChatMessageMetadata> = {

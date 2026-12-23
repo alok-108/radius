@@ -895,11 +895,15 @@ class StreamingSessionServiceImpl<
       : undefined
     const replacesMessageId = replacedMessage?.id
 
-    await this.stopActiveRunForRestart(scopeId, sessionId, session)
+    while (session.abortController) {
+      await this.stopActiveRunForRestart(scopeId, sessionId, session)
+    }
 
     // Create abort controller for this request
     const abortController = new AbortController()
     session.abortController = abortController
+    const isCurrentRun = () =>
+      session.abortController === abortController && !abortController.signal.aborted
 
     // Add user message immediately for instant UI feedback
     const userMessage = this.messageBuilder.createUserMessage({
@@ -922,6 +926,7 @@ class StreamingSessionServiceImpl<
     session.providerContextState = null
     this.updateContextState(session, messagesWithUser, { skipCompaction: true })
     const setLifecyclePhase = (phase: Exclude<StreamingSessionLifecyclePhase, 'idle'>) => {
+      if (!isCurrentRun()) return
       const statusByPhase: Record<Exclude<StreamingSessionLifecyclePhase, 'idle'>, StreamingSessionStatus> = {
         preflighting: 'preflighting',
         submitted: 'submitted',
@@ -957,6 +962,7 @@ class StreamingSessionServiceImpl<
       model: options?.body?.model,
       provider: options?.body?.provider,
     })
+    if (!isCurrentRun()) return
 
     const sendTimestamp =
       typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -986,6 +992,7 @@ class StreamingSessionServiceImpl<
     try {
       if (options?.preflight) {
         await options.preflight()
+        if (!isCurrentRun()) return
         setLifecyclePhase('submitted')
       }
 
@@ -994,10 +1001,12 @@ class StreamingSessionServiceImpl<
       // is no mutation race with processStream's batched flushes.
       // After storing, updateState({}) triggers a React re-render so the undo button appears.
       const resolvedCwdPath = await this.ensureSessionCwdPath(session)
+      if (!isCurrentRun()) return
       if (resolvedCwdPath && this.hostCapabilities.createCheckpoint) {
         const fallback = options?.fallbackCheckpointRef
         this.hostCapabilities.createCheckpoint(scopeId, resolvedCwdPath)
           .then((ref) => {
+            if (abortController.signal.aborted) return
             if (ref) {
               session.checkpointRefs.set(userMessage.id, ref)
               this.updateState(session, { checkpointRefsVersion: session.checkpointRefs.version })
@@ -1011,6 +1020,7 @@ class StreamingSessionServiceImpl<
             }
           })
           .catch((err) => {
+            if (abortController.signal.aborted) return
             if (fallback) {
               session.checkpointRefs.set(userMessage.id, fallback)
               this.updateState(session, { checkpointRefsVersion: session.checkpointRefs.version })
@@ -1065,7 +1075,7 @@ class StreamingSessionServiceImpl<
         const chunks = await this.transport.sendEvents(request, {
           signal: abortController.signal,
           onTurnAssigned: (id, turnId, index) => {
-            if (session.abortController !== abortController || userMessage.id !== id) return
+            if (!isCurrentRun() || userMessage.id !== id) return
             const position = session.state.messages.findIndex(message => message.id === id)
             if (position < 0) return
             activeTurnIndex = index
@@ -1081,15 +1091,17 @@ class StreamingSessionServiceImpl<
             }, position)
           },
         })
+        if (!isCurrentRun()) return
         options?.onAccepted?.()
         await this.processChunkStream(
           session,
           chunks,
           messagesWithUser,
-          () => session.abortController === abortController,
+          isCurrentRun,
         )
       } else {
         const response = await this.transport.send(request, { signal: abortController.signal })
+        if (!isCurrentRun()) return
 
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}: ${response.statusText}`)
@@ -1104,17 +1116,13 @@ class StreamingSessionServiceImpl<
           session,
           response.body.getReader(),
           messagesWithUser,
-          () => session.abortController === abortController,
+          isCurrentRun,
         )
       }
 
     } catch (error) {
-      // Don't report abort errors (already tracked in stop() or when new message aborts)
-      if (error instanceof Error && error.name === 'AbortError') {
-        return
-      }
-
-      if (session.abortController !== abortController) {
+      // Don't report abort errors after stop() or a superseding send already took over.
+      if (!isCurrentRun()) {
         return
       }
 
