@@ -41,13 +41,14 @@ const FALLBACK_CACHE_MS = 60_000
 function writeAtomic(file: string, value: unknown, durable = false): void {
   const temporary = `${file}.${randomUUID()}.tmp`
   try {
-    writeFileSync(temporary, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
-    if (durable) {
-      const fd = openSync(temporary, 'r')
-      try { fsyncSync(fd) } finally { closeSync(fd) }
-    }
+    const fd = openSync(temporary, 'wx', 0o600)
+    try {
+      writeFileSync(fd, JSON.stringify(value))
+      if (durable) fsyncSync(fd)
+    } finally { closeSync(fd) }
     renameSync(temporary, file)
-    if (durable) {
+    if (durable && process.platform !== 'win32') {
+      // Windows directories cannot be fsynced via FlushFileBuffers (EPERM).
       const directory = openSync(path.dirname(file), 'r')
       try { fsyncSync(directory) } finally { closeSync(directory) }
     }
@@ -250,7 +251,9 @@ export class SubagentStore {
         const child = saved.detail
         // A crashed worker cannot keep a persisted child spinning forever.
         if (child.status === 'running') {
-          try { process.kill(saved.ownerPid, 0) } catch { child.status = 'interrupted' }
+          try { process.kill(saved.ownerPid, 0) } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') child.status = 'interrupted'
+          }
         }
         if (saved.message) { followups.push(saved); continue }
         const prior = byThread.get(child.threadId)

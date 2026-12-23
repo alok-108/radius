@@ -139,3 +139,18 @@ test('simultaneous parent worker start and child send cannot both launch', async
     releaseChild?.(); worker.send('release'); await once(worker, 'exit'); await tick()
   }
 })
+
+test('read preserves running status when process.kill reports EPERM instead of ESRCH', t => {
+  const { store } = setup(t)
+  store.write('chat', 'running-req', { threadId: 'running-child', name: 'Running Child', agentPath: 'running-child', status: 'running', runs: [], updatedAt: 2 }, true)
+  const originalKill = process.kill
+  process.kill = ((_pid: number, _signal?: string | number) => {
+    const error = Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
+    throw error
+  }) as typeof process.kill
+  try {
+    assert.equal(store.read('chat', 'running-child').detail?.status, 'running')
+  } finally {
+    process.kill = originalKill
+  }
+})
