@@ -76,7 +76,11 @@ const STALE_CONTEXT_SETTLE_MS = 1500
 
 export class HelperWorld {
   private helperRegistered = false
+  private helperInstallPromise: Promise<void> | null = null
+  private detachGeneration = 0
+  private mainWorldGeneration = 0
   private mainWorldContextId: number | null = null
+  private mainWorldContextPromise: Promise<number> | null = null
   // Per-OOPIF isolated-world contexts, keyed by `${sessionId}:${frameId}`.
   // A cross-origin iframe's DOM lives in a separate CDP session, so the locator
   // engine needs its own isolated world there. The value is the in-flight
@@ -86,10 +90,17 @@ export class HelperWorld {
   // Tracks which subordinate sessions already had the helper bootstrap script
   // registered, so repeated `ensureFrameContext` calls don't re-register it.
   private readonly sessionsWithHelper = new Set<string>()
+  private readonly sessionHelperPromises = new Map<string, Promise<void>>()
   private readonly transport: CdpTransport
 
   constructor(transport: CdpTransport) {
     this.transport = transport
+  }
+
+  private invalidateMainWorldContext(): void {
+    this.mainWorldGeneration += 1
+    this.mainWorldContextId = null
+    this.mainWorldContextPromise = null
   }
 
   /**
@@ -98,18 +109,21 @@ export class HelperWorld {
    * the next call re-creates it against the new document.
    */
   onMainFrameReset(): void {
-    this.mainWorldContextId = null
+    this.invalidateMainWorldContext()
   }
 
   onMainExecutionContextDestroyed(): void {
-    this.mainWorldContextId = null
+    this.invalidateMainWorldContext()
   }
 
   onDetach(): void {
+    this.detachGeneration += 1
     this.helperRegistered = false
-    this.mainWorldContextId = null
+    this.helperInstallPromise = null
+    this.invalidateMainWorldContext()
     this.frameContexts.clear()
     this.sessionsWithHelper.clear()
+    this.sessionHelperPromises.clear()
   }
 
   /**
@@ -118,25 +132,57 @@ export class HelperWorld {
    * pattern is centralized here so callers don't repeat it.
    */
   async ensureHelperInstalled(sessionId?: string): Promise<void> {
+    if (sessionId !== undefined) {
+      await this.installHelperScript(sessionId, this.detachGeneration)
+      return
+    }
+    if (this.helperRegistered) {
+      await this.transport.attach()
+      return
+    }
+    const detachGeneration = this.detachGeneration
+    const install = (this.helperInstallPromise ??= this.installHelperScript(undefined, detachGeneration).finally(() => {
+      if (this.detachGeneration === detachGeneration && this.helperInstallPromise === install) {
+        this.helperInstallPromise = null
+      }
+    }))
+    await install
+  }
+
+  private async installHelperScript(sessionId: string | undefined, detachGeneration: number): Promise<void> {
     await this.transport.attach()
-    if (this.helperRegistered && sessionId === undefined) return
+    if (sessionId === undefined && (detachGeneration !== this.detachGeneration || this.helperRegistered)) return
     let result = await this.transport.sendBestEffort('Page.addScriptToEvaluateOnNewDocument', {
       source: HELPER_INSTALL_SOURCE,
       worldName: RADIUS_WORLD_NAME,
       runImmediately: true,
     }, sessionId)
+    if (detachGeneration !== this.detachGeneration) return
     if (!Object.keys(result).length) {
       result = await this.transport.sendBestEffort('Page.addScriptToEvaluateOnNewDocument', {
         source: HELPER_INSTALL_SOURCE,
         worldName: RADIUS_WORLD_NAME,
       }, sessionId)
     }
-    if (sessionId === undefined) this.helperRegistered = true
+    if (sessionId === undefined && detachGeneration === this.detachGeneration) {
+      this.helperRegistered = true
+    }
   }
 
   async ensureMainWorldContext(): Promise<number> {
     await this.ensureHelperInstalled()
     if (this.mainWorldContextId !== null) return this.mainWorldContextId
+    const worldGeneration = this.mainWorldGeneration
+    const detachGeneration = this.detachGeneration
+    const creation = (this.mainWorldContextPromise ??= this.createMainWorldContext(worldGeneration, detachGeneration).finally(() => {
+      if (this.mainWorldGeneration === worldGeneration && this.mainWorldContextPromise === creation) {
+        this.mainWorldContextPromise = null
+      }
+    }))
+    return creation
+  }
+
+  private async createMainWorldContext(worldGeneration: number, detachGeneration: number): Promise<number> {
     const frameId = await this.transport.getMainFrameId()
     const result = await this.transport.sendJson('Page.createIsolatedWorld', {
       frameId,
@@ -146,8 +192,10 @@ export class HelperWorld {
     if (contextId === null) {
       throw new Error('BrowserPageSession could not create an isolated world.')
     }
-    this.mainWorldContextId = contextId
-    await this.evaluate(HELPER_INSTALL_SOURCE, { world: 'isolated' })
+    await this.evaluateInContext(HELPER_INSTALL_SOURCE, contextId)
+    if (worldGeneration === this.mainWorldGeneration && detachGeneration === this.detachGeneration) {
+      this.mainWorldContextId = contextId
+    }
     return contextId
   }
 
@@ -202,22 +250,41 @@ export class HelperWorld {
     if (existing) return existing
     // Cache the promise before awaiting so a concurrent caller with the same key
     // joins this creation instead of starting its own (which would leak a world).
-    const creation = this.createFrameContext(sessionId, frameId)
+    const detachGeneration = this.detachGeneration
+    const creation = this.createFrameContext(sessionId, frameId, detachGeneration)
     this.frameContexts.set(key, creation)
     try {
       return await creation
     } catch (error) {
       // Never cache a failed creation; let the next call retry from scratch.
-      if (this.frameContexts.get(key) === creation) this.frameContexts.delete(key)
+      if (this.detachGeneration === detachGeneration && this.frameContexts.get(key) === creation) {
+        this.frameContexts.delete(key)
+      }
       throw error
     }
   }
 
-  private async createFrameContext(sessionId: string, frameId: string): Promise<number> {
-    if (!this.sessionsWithHelper.has(sessionId)) {
-      await this.ensureHelperInstalled(sessionId)
-      this.sessionsWithHelper.add(sessionId)
+  private async ensureSessionHelperInstalled(sessionId: string, detachGeneration: number): Promise<void> {
+    if (this.sessionsWithHelper.has(sessionId)) return
+    let pending = this.sessionHelperPromises.get(sessionId)
+    if (!pending) {
+      pending = (async () => {
+        await this.ensureHelperInstalled(sessionId)
+        if (this.detachGeneration === detachGeneration) {
+          this.sessionsWithHelper.add(sessionId)
+        }
+      })().finally(() => {
+        if (this.detachGeneration === detachGeneration && this.sessionHelperPromises.get(sessionId) === pending) {
+          this.sessionHelperPromises.delete(sessionId)
+        }
+      })
+      this.sessionHelperPromises.set(sessionId, pending)
     }
+    await pending
+  }
+
+  private async createFrameContext(sessionId: string, frameId: string, detachGeneration: number): Promise<number> {
+    await this.ensureSessionHelperInstalled(sessionId, detachGeneration)
     const result = await this.transport.sendJson('Page.createIsolatedWorld', {
       frameId,
       worldName: RADIUS_WORLD_NAME,
@@ -244,8 +311,11 @@ export class HelperWorld {
     const serializedArgs = serializeEvaluationArgs(args, `Helper ${method}`)
     const inputLabel = helperInputLabel(method, args)
     const key = `${sessionId}:${frameId}`
+    let contextEntry: Promise<number> | undefined
     const callInFrame = async (): Promise<unknown> => {
-      const contextId = await this.ensureFrameContext(sessionId, frameId)
+      const pending = this.ensureFrameContext(sessionId, frameId)
+      contextEntry = this.frameContexts.get(key)
+      const contextId = await pending
       const result = await this.evaluateInContext(helperCallExpression(method, serializedArgs, false), contextId, sessionId, inputLabel)
       if (!isHelperMissingSentinel(result)) return result
       return await this.evaluateInContext(helperCallExpression(method, serializedArgs, true), contextId, sessionId, inputLabel)
@@ -254,7 +324,9 @@ export class HelperWorld {
       return await callInFrame()
     } catch (error) {
       if (inputLabel || !isStaleContextError(error)) throw error
-      this.frameContexts.delete(key)
+      if (contextEntry !== undefined && this.frameContexts.get(key) === contextEntry) {
+        this.frameContexts.delete(key)
+      }
       return await callInFrame()
     }
   }
@@ -313,13 +385,16 @@ export class HelperWorld {
   private async evaluateIsolatedAcrossNavigation(expression: string): Promise<unknown> {
     let lastError: unknown
     for (let attempt = 0; attempt < STALE_CONTEXT_RETRIES; attempt += 1) {
+      const generation = this.mainWorldGeneration
       try {
         return await this.evaluate(expression, { world: 'isolated' })
       } catch (error) {
         if (!isStaleContextError(error)) throw error
         lastError = error
-        this.transport.invalidateMainFrameId()
-        this.mainWorldContextId = null
+        if (generation === this.mainWorldGeneration) {
+          this.transport.invalidateMainFrameId()
+          this.invalidateMainWorldContext()
+        }
         if (attempt + 1 < STALE_CONTEXT_RETRIES) {
           await this.transport.waitForLifecycleOrDelay('domcontentloaded', STALE_CONTEXT_SETTLE_MS)
         }
