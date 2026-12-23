@@ -158,3 +158,58 @@ test('an initial geometry history larger than the HTTP high-water mark remains r
     assert.deepEqual(JSON.parse(text), history)
   } finally { controller.abort(); server.close() }
 })
+
+test('close during ensureStarted aborts startup without leaking a bound server', async () => {
+  const server = new BrowserHarnessRpcServer(async () => null)
+  const starting = server.ensureStarted()
+  server.close()
+
+  await assert.rejects(starting, /closed before startup completed/)
+  assert.equal((server as unknown as { server: unknown }).server, null)
+  assert.equal((server as unknown as { config: unknown }).config, null)
+
+  // Server can cleanly start again afterwards.
+  const config = await server.ensureStarted()
+  assert.match(config.url, /^http:\/\/127\.0\.0\.1:\d+\/rpc$/)
+  server.close()
+})
+
+test('geometry subscription errors after sending headers close the stream cleanly instead of throwing ERR_HTTP_HEADERS_SENT', async () => {
+  const unhandled: unknown[] = []
+  const onUnhandled = (error: unknown) => { unhandled.push(error) }
+  process.on('unhandledRejection', onUnhandled)
+  const server = new BrowserHarnessRpcServer(async () => null, (_targetId, send) => {
+    send({ revisions: [{ revision: 1 }], throughMs: 10 })
+    throw new Error('late subscription error')
+  })
+  try {
+    const config = await server.ensureStarted()
+    await fetch(new URL('/recording-geometry?targetId=A', config.url), {
+      headers: { authorization: `Bearer ${config.token}` },
+    }).then((response) => response.text()).catch(() => undefined)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.deepEqual(unhandled, [])
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+    server.close()
+  }
+})
+
+test('non-object JSON-RPC payloads return a structured error response', async () => {
+  const server = new BrowserHarnessRpcServer(async () => null)
+  try {
+    const config = await server.ensureStarted()
+    const response = await postRpc(config.url, config.token, null)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      jsonrpc: '2.0',
+      id: null,
+      error: {
+        code: -32000,
+        message: 'Invalid JSON-RPC request.',
+      },
+    })
+  } finally {
+    server.close()
+  }
+})

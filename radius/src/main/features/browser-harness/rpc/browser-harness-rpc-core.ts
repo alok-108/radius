@@ -24,16 +24,34 @@ type JsonRpcRequest = {
 function readRequestBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     let body = ''
+    let settled = false
+    const fail = (error: Error) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
     req.setEncoding('utf8')
     req.on('data', (chunk) => {
+      if (settled) return
       body += chunk
       if (body.length > 1_000_000) {
-        reject(new Error('Browser harness RPC payload is too large.'))
+        fail(new Error('Browser harness RPC payload is too large.'))
         req.destroy()
       }
     })
-    req.on('end', () => resolve(body))
-    req.on('error', reject)
+    req.on('end', () => {
+      if (settled) return
+      settled = true
+      resolve(body)
+    })
+    req.on('close', () => {
+      if (!settled && !req.complete) {
+        fail(new Error('Browser harness RPC request closed before completion.'))
+      }
+    })
+    req.on('error', (error) => {
+      fail(error instanceof Error ? error : new Error(String(error)))
+    })
   })
 }
 
@@ -45,8 +63,10 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 
 export class BrowserHarnessRpcServer {
   private server: Server | null = null
+  private pendingServer: Server | null = null
   private config: BrowserHarnessRpcConfig | null = null
   private starting: Promise<BrowserHarnessRpcConfig> | null = null
+  private startGeneration = 0
   private readonly handleRpc: BrowserHarnessRpcHandler
   private readonly streams = new Set<ServerResponse>()
   private readonly subscribeGeometry?: RecordingGeometrySubscription
@@ -60,18 +80,43 @@ export class BrowserHarnessRpcServer {
     if (this.config) return this.config
     if (this.starting) return this.starting
 
+    const generation = this.startGeneration
     this.starting = new Promise<BrowserHarnessRpcConfig>((resolve, reject) => {
       const token = `${randomUUID()}-${randomBytes(16).toString('hex')}`
       const server = createServer((req, res) => {
         void this.handleRequest(req, res, token)
       })
-      server.once('error', reject)
+      this.pendingServer = server
+      let settled = false
+      const settleReject = (error: Error) => {
+        if (settled) return
+        settled = true
+        if (this.pendingServer === server) this.pendingServer = null
+        reject(error)
+      }
+      server.once('error', (error) => {
+        settleReject(error instanceof Error ? error : new Error(String(error)))
+      })
+      server.once('close', () => {
+        if (!settled && generation !== this.startGeneration) {
+          settleReject(new Error('Browser harness RPC server was closed before startup completed.'))
+        }
+      })
       server.listen(0, '127.0.0.1', () => {
-        const address = server.address()
-        if (!address || typeof address === 'string') {
-          reject(new Error('Browser harness RPC server did not bind to a TCP port.'))
+        if (settled) return
+        if (generation !== this.startGeneration) {
+          server.close()
+          settleReject(new Error('Browser harness RPC server was closed before startup completed.'))
           return
         }
+        const address = server.address()
+        if (!address || typeof address === 'string') {
+          server.close()
+          settleReject(new Error('Browser harness RPC server did not bind to a TCP port.'))
+          return
+        }
+        settled = true
+        this.pendingServer = null
         this.server = server
         this.config = {
           url: `http://127.0.0.1:${address.port}/rpc`,
@@ -110,7 +155,15 @@ export class BrowserHarnessRpcServer {
         const targetId = url.searchParams.get('targetId')
         if (!targetId || targetId.length > 256) throw new Error('Invalid recording target ID.')
         let dispose: (() => void) | undefined
-        const cleanup = () => { dispose?.(); this.streams.delete(res) }
+        let disposed = false
+        const cleanup = () => {
+          if (disposed) return
+          disposed = true
+          const fn = dispose
+          dispose = undefined
+          fn?.()
+          this.streams.delete(res)
+        }
         res.once('close', cleanup)
         this.streams.add(res)
         res.setHeader('content-type', 'application/x-ndjson')
@@ -134,7 +187,11 @@ export class BrowserHarnessRpcServer {
       }
 
       const body = await readRequestBody(req)
-      const request = JSON.parse(body) as JsonRpcRequest
+      const parsed: unknown = JSON.parse(body)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Invalid JSON-RPC request.')
+      }
+      const request = parsed as JsonRpcRequest
       const result = await this.handleRpc({
         method: request.method,
         params: request.params,
@@ -145,6 +202,10 @@ export class BrowserHarnessRpcServer {
         result,
       })
     } catch (error) {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.destroyed) res.destroy()
+        return
+      }
       sendJson(res, 200, {
         jsonrpc: '2.0',
         id: null,
@@ -157,8 +218,11 @@ export class BrowserHarnessRpcServer {
   }
 
   close(): void {
+    this.startGeneration += 1
     for (const stream of this.streams) stream.destroy()
     this.streams.clear()
+    this.pendingServer?.close()
+    this.pendingServer = null
     this.server?.close()
     this.server = null
     this.config = null
