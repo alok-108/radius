@@ -311,3 +311,123 @@ test('network page hook collect clears by default and stop disables capture', as
     restoreWindow()
   }
 })
+
+test('fetch skips clone and body read when stopped, unmatched, maxed, or event-stream', async () => {
+  let cloneCalls = 0
+  let textCalls = 0
+  const makeSpyResponse = (url: string, contentType: string, neverResolveText = false): MockResponse => ({
+    url,
+    status: 200,
+    ok: true,
+    headers: {
+      get(name: string) {
+        return name.toLowerCase() === 'content-type' ? contentType : null
+      },
+    },
+    clone() {
+      cloneCalls += 1
+      return {
+        ...this,
+        async text() {
+          textCalls += 1
+          if (neverResolveText) return new Promise<string>(() => {})
+          return '{"ok":true}'
+        },
+      }
+    },
+    async text() {
+      textCalls += 1
+      return '{"ok":true}'
+    },
+  })
+
+  let nextFetchImpl = async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : (input as { url: string }).url
+    if (url.endsWith('/sse')) return makeSpyResponse(url, 'text/event-stream', true) as unknown as Response
+    return makeSpyResponse(url, 'application/json') as unknown as Response
+  }
+  const mockWindow: MockWindow = {
+    fetch: (async (input: RequestInfo | URL) => nextFetchImpl(input)) as typeof fetch,
+  }
+  setMockWindow(mockWindow)
+
+  try {
+    installAndConfigureNetworkCapture(['/api'], 2)
+
+    // Unmatched URL should neither clone nor read body.
+    await mockWindow.fetch?.('https://example.test/assets/app.js')
+    assert.equal(cloneCalls, 0)
+    assert.equal(textCalls, 0)
+
+    // SSE stream must return immediately without awaiting an unbounded clone.text().
+    const sse = await Promise.race([
+      mockWindow.fetch?.('https://example.test/api/sse'),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('SSE fetch hung')), 100)),
+    ])
+    assert.equal((sse as Response).status, 200)
+    assert.equal(cloneCalls, 0)
+    assert.equal(textCalls, 0)
+
+    // Request-like object with empty response.url falls back to input.url cleanly.
+    nextFetchImpl = async () => makeSpyResponse('', 'application/json') as unknown as Response
+    await mockWindow.fetch?.({ url: 'https://example.test/api/req' } as unknown as Request)
+    assert.equal(cloneCalls, 1)
+    assert.equal(textCalls, 1)
+
+    // Buffer full (max = 2): third request skips clone/text.
+    nextFetchImpl = async (input: RequestInfo | URL) => makeSpyResponse(String(input), 'application/json') as unknown as Response
+    await mockWindow.fetch?.('https://example.test/api/third')
+    assert.equal(cloneCalls, 1)
+    assert.equal(textCalls, 1)
+
+    assert.deepEqual(
+      collectNetworkCapture(false).map((entry) => [entry.url, entry.body]),
+      [
+        ['https://example.test/api/sse', ''],
+        ['https://example.test/api/req', '{"ok":true}'],
+      ],
+    )
+
+    // After stop(): subsequent fetches do not clone or read body.
+    disableAndClearNetworkCapture()
+    await mockWindow.fetch?.('https://example.test/api/after-stop')
+    assert.equal(cloneCalls, 1)
+    assert.equal(textCalls, 1)
+  } finally {
+    restoreWindow()
+  }
+})
+
+test('reused XMLHttpRequest does not stack duplicate load listeners', () => {
+  const MockXMLHttpRequest = createMockXMLHttpRequest()
+  const mockWindow: MockWindow = {
+    XMLHttpRequest: MockXMLHttpRequest as unknown as typeof XMLHttpRequest,
+  }
+  setMockWindow(mockWindow)
+
+  try {
+    installAndConfigureNetworkCapture(['/api'], 10)
+    const xhr = new MockXMLHttpRequest()
+    xhr.open('GET', 'https://example.test/api/first')
+    xhr.status = 200
+    xhr.responseText = '1'
+    xhr.send()
+    xhr.emitLoad()
+
+    xhr.open('GET', 'https://example.test/api/second')
+    xhr.status = 200
+    xhr.responseText = '2'
+    xhr.send()
+    xhr.emitLoad()
+
+    assert.deepEqual(
+      collectNetworkCapture(true).map((entry) => [entry.url, entry.body]),
+      [
+        ['https://example.test/api/first', '1'],
+        ['https://example.test/api/second', '2'],
+      ],
+    )
+  } finally {
+    restoreWindow()
+  }
+})

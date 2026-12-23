@@ -29,6 +29,7 @@ type RadiusNetworkWindow = Window & typeof globalThis & {
 
 type RadiusNetworkXMLHttpRequest = XMLHttpRequest & {
   __radiusUrl?: unknown
+  __radiusLoadHooked?: boolean
 }
 
 /**
@@ -46,7 +47,17 @@ export function installAndConfigureNetworkCapture(
   const defaultPageCaptureMaxEntries = 200
   const captureBodyCharLimit = 20_000
   const textLikeContentTypePattern = /json|text|javascript|xml/i
+  const streamingContentTypePattern = /event-stream/i
   const g = window as RadiusNetworkWindow
+
+  const resolveUrl = (input: unknown): string => {
+    if (typeof input === 'string') return input
+    if (input && typeof input === 'object' && 'url' in input) {
+      const candidate = (input as { url?: unknown }).url
+      if (typeof candidate === 'string') return candidate
+    }
+    return input != null ? String(input) : ''
+  }
 
   if (!g.__radiusNet) {
     g.__radiusNet = { entries: [], patterns: [], max: defaultPageCaptureMaxEntries, enabled: false }
@@ -91,7 +102,7 @@ export function installAndConfigureNetworkCapture(
       body: unknown,
     ): void => {
       try {
-        const normalizedUrl = String(url || '')
+        const normalizedUrl = resolveUrl(url)
         if (!matches(normalizedUrl)) return
         if (net.entries.length >= net.max) return
         net.entries.push({
@@ -113,11 +124,17 @@ export function installAndConfigureNetworkCapture(
       g.fetch = async function (...args: Parameters<typeof fetch>): Promise<Response> {
         const response = await Reflect.apply(originalFetch, g, args) as Response
         try {
-          const clone = response.clone()
-          const contentType = clone.headers.get('content-type') || ''
+          const requestUrl = resolveUrl(response.url || args[0])
+          if (!matches(requestUrl) || net.entries.length >= net.max) {
+            return response
+          }
+          const contentType = response.headers?.get('content-type') || ''
           let body = ''
-          if (textLikeContentTypePattern.test(contentType)) body = await clone.text()
-          record(response.url || args[0], response.status, response.ok, contentType, body)
+          if (textLikeContentTypePattern.test(contentType) && !streamingContentTypePattern.test(contentType)) {
+            const clone = response.clone()
+            body = await clone.text()
+          }
+          record(requestUrl, response.status, response.ok, contentType, body)
         } catch {
           // Keep fetch transparent even when cloning/reading the response fails.
         }
@@ -137,7 +154,7 @@ export function installAndConfigureNetworkCapture(
         username?: string | null,
         password?: string | null,
       ): void {
-        this.__radiusUrl = url
+        this.__radiusUrl = resolveUrl(url)
         const args = async === undefined
           ? [method, url]
           : username === undefined && password === undefined
@@ -149,26 +166,29 @@ export function installAndConfigureNetworkCapture(
         this: RadiusNetworkXMLHttpRequest,
         ...args: Parameters<XMLHttpRequest['send']>
       ): void {
-        this.addEventListener('load', () => {
-          try {
-            const contentType = this.getResponseHeader('content-type') || ''
-            let text = ''
+        if (!this.__radiusLoadHooked) {
+          this.__radiusLoadHooked = true
+          this.addEventListener('load', () => {
             try {
-              text = typeof this.responseText === 'string' ? this.responseText : ''
+              const contentType = this.getResponseHeader('content-type') || ''
+              let text = ''
+              try {
+                text = typeof this.responseText === 'string' ? this.responseText : ''
+              } catch {
+                text = ''
+              }
+              record(
+                this.__radiusUrl || this.responseURL,
+                this.status,
+                this.status >= 200 && this.status < 300,
+                contentType,
+                text,
+              )
             } catch {
-              text = ''
+              // Keep XHR transparent even when response inspection fails.
             }
-            record(
-              this.__radiusUrl || this.responseURL,
-              this.status,
-              this.status >= 200 && this.status < 300,
-              contentType,
-              text,
-            )
-          } catch {
-            // Keep XHR transparent even when response inspection fails.
-          }
-        })
+          })
+        }
         return Reflect.apply(send, this, args) as void
       }
     }
