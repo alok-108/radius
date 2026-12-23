@@ -195,12 +195,14 @@ export class AgentHarnessRegistryService extends EventEmitter<AgentHarnessRegist
 
       let extension: RuntimeManagedAgentExtension
       if (descriptor.activationMode === 'external-process-required') {
-        extension = createExternalProcessRuntimeExtension({
+        let createdExtension: RuntimeManagedAgentExtension | undefined
+        createdExtension = createExternalProcessRuntimeExtension({
           descriptor,
           onProcessError: (message) => {
-            this.markProcessError(provider, message)
+            this.markProcessError(provider, message, createdExtension)
           },
         })
+        extension = createdExtension
       } else {
         const definition = bundledById.get(descriptor.manifest.id)
         if (!definition) {
@@ -221,6 +223,7 @@ export class AgentHarnessRegistryService extends EventEmitter<AgentHarnessRegist
       statuses.push(status)
     }
 
+    const previousExtensions = this.registry.list()
     this.registry.replaceAll(records.flatMap((record) => record.extension ? [record.extension] : []))
     this.recordsByProvider.clear()
     for (const record of records) {
@@ -234,6 +237,7 @@ export class AgentHarnessRegistryService extends EventEmitter<AgentHarnessRegist
       ...BUNDLED_AGENT_HARNESS_SETTINGS_CONFIGS,
       ...this.installedSettingsConfigSources(statuses),
     ]
+    void this.shutdownExtensions(previousExtensions)
     const snapshot = this.snapshot()
     this.emit('refresh', snapshot)
     return snapshot
@@ -291,6 +295,7 @@ export class AgentHarnessRegistryService extends EventEmitter<AgentHarnessRegist
       manifestPath,
     )
     const targetId = id?.trim() || manifest.id
+    this.shutdownExtensionById(targetId)
     const root = this.extensionRoot ?? defaultAgentHarnessUserExtensionRoot(this.env)
     const target = join(root, targetId)
     mkdirSync(root, { recursive: true })
@@ -322,16 +327,20 @@ export class AgentHarnessRegistryService extends EventEmitter<AgentHarnessRegist
     }
   }
 
-  private markProcessError(provider: BrowserShellRuntimeProvider, message: string): void {
+  private markProcessError(
+    provider: BrowserShellRuntimeProvider,
+    message: string,
+    sourceExtension?: RuntimeManagedAgentExtension,
+  ): void {
     const record = this.recordsByProvider.get(provider)
-    if (!record) return
+    if (!record || (sourceExtension && record.extension !== sourceExtension)) return
     record.status = {
       ...record.status,
       state: 'process-error',
       message,
     }
     this.statuses = this.statuses.map((status) =>
-      status.provider === provider ? record.status : status
+      status.id === record.status.id ? record.status : status
     )
     this.emit('refresh', this.snapshot())
   }
@@ -340,12 +349,19 @@ export class AgentHarnessRegistryService extends EventEmitter<AgentHarnessRegist
     void this.shutdownExternalProcesses(id)
   }
 
+  private shutdownExtensions(extensions: readonly RuntimeManagedAgentExtension[]): Promise<void> {
+    return Promise.allSettled(
+      extensions.map((extension) =>
+        (extension as Partial<ExternalProcessRuntimeManagedAgentExtension>).shutdownExternalProcess?.(),
+      ),
+    ).then(() => undefined)
+  }
+
   /** Stops the worker of one extension, or of every extension. */
   async shutdownExternalProcesses(id?: string): Promise<void> {
-    await Promise.allSettled(this.registry.list()
-      .filter((extension) => id === undefined || extension.id === id)
-      .map((extension) =>
-        (extension as Partial<ExternalProcessRuntimeManagedAgentExtension>).shutdownExternalProcess?.()))
+    await this.shutdownExtensions(
+      this.registry.list().filter((extension) => id === undefined || extension.id === id),
+    )
   }
 
   private installedSettingsConfigSources(

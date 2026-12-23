@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -173,4 +173,120 @@ test('ready installed harness settings rows come from config.toml', async () => 
   const installedSource = sources.find((source) => source.sourceLabel === join(extensionRoot, 'config.toml'))
   assert.ok(installedSource)
   assert.match(installedSource.toml, /Configured Fake/)
+})
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function waitForPidExit(pid: number, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  throw new Error(`Worker pid ${pid} did not exit within ${timeoutMs}ms`)
+}
+
+test('process-error updates only the failing harness status and ignores stale replaced workers', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'radius-harness-refresh-error-'))
+  const workerScript = join(root, 'worker.mjs')
+  const modeFile = join(root, 'mode.txt')
+  const pidLog = join(root, 'pids.log')
+  await writeFile(modeFile, 'crash-on-shutdown')
+  await writeFile(workerScript, `
+import { appendFileSync, readFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + '\\n')
+const mode = readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim()
+let buffer = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buffer += chunk
+  let idx = buffer.indexOf('\\n')
+  while (idx >= 0) {
+    const line = buffer.slice(0, idx).trim()
+    buffer = buffer.slice(idx + 1)
+    if (line) {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, extensionId: 'fake-primary', provider: 'codex-bridge', protocolVersion: 1 } }) + '\\n')
+      } else if (msg.method === 'models/list') {
+        if (mode === 'crash-on-models') {
+          process.exit(1)
+        }
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { provider: 'codex-bridge', harnessId: 'fake-primary', label: 'Fake Primary', shortLabel: 'Fake', defaultModel: 'm1', models: [{ id: 'm1', label: 'M1' }] } }) + '\\n')
+      } else if (msg.method === 'shutdown') {
+        if (mode === 'crash-on-shutdown') process.exit(1)
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n')
+        process.exit(0)
+      }
+    }
+    idx = buffer.indexOf('\\n')
+  }
+})
+`)
+
+  // Conflicting installed harness sharing the same provider must stay 'conflict'.
+  await writeInstalledHarness(root, { id: 'fake-conflict', provider: 'codex-bridge' })
+
+  const service = new AgentHarnessRegistryService({
+    bundledDefinitions: [{
+      manifestYaml: [
+        'schemaVersion: 1',
+        'id: fake-primary',
+        'kind: agent-harness',
+        'version: 0.1.0',
+        'entry: ./index.js',
+        'activation:',
+        '  type: external-process',
+        `  command: ${JSON.stringify(process.execPath)}`,
+        '  args:',
+        `    - ${JSON.stringify(workerScript)}`,
+        '  catalogSource: rpc',
+        'runtime:',
+        '  provider: codex-bridge',
+        '  rawAdapter: codex',
+        '  label: Fake Primary',
+        '',
+      ].join('\n'),
+      sourceLabel: 'fake-primary-bundled',
+    }],
+    extensionRoot: root,
+    env: {},
+  })
+
+  try {
+    // 1. Spawn the first worker, then refresh(): old worker shuts down (and crashes 1 on shutdown),
+    // yet must not mark the new healthy replacement as process-error.
+    const firstFetch = service.getByProvider('codex-bridge')?.models?.fetch
+    assert.ok(firstFetch)
+    const firstCatalog = await firstFetch({})
+    assert.equal(firstCatalog?.defaultModel, 'm1')
+    const firstPid = Number((await readFile(pidLog, 'utf8')).trim().split(/\r?\n/)[0])
+    assert.ok(firstPid > 0)
+
+    await writeFile(modeFile, 'crash-on-models')
+    service.refresh()
+    await waitForPidExit(firstPid)
+
+    assert.equal(service.getByProvider('codex-bridge')?.id, 'fake-primary')
+    assert.equal(service.listStatuses().find((entry) => entry.id === 'fake-primary')?.state, 'ready')
+    assert.equal(service.listStatuses().find((entry) => entry.id === 'fake-conflict')?.state, 'conflict')
+
+    // 2. When the current worker actually errors, only fake-primary becomes process-error;
+    // fake-conflict keeps its own 'conflict' status.
+    const currentFetch = service.getByProvider('codex-bridge')?.models?.fetch
+    assert.ok(currentFetch)
+    await assert.rejects(() => currentFetch({}), /exited/)
+    assert.equal(service.listStatuses().find((entry) => entry.id === 'fake-primary')?.state, 'process-error')
+    assert.equal(service.listStatuses().find((entry) => entry.id === 'fake-conflict')?.state, 'conflict')
+  } finally {
+    await service.shutdownExternalProcesses()
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
 })
