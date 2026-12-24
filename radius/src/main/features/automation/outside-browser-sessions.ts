@@ -44,6 +44,8 @@ export type OutsideBrowserHost = {
   runCommand(command: RadiusAutomationCommand): Promise<unknown>
 }
 
+type HarnessModules = Awaited<ReturnType<typeof harnessModules>>
+
 type OutsideBrowserSession = {
   id: string
   socket: Socket
@@ -51,8 +53,11 @@ type OutsideBrowserSession = {
   context: RadiusAgentHostBrowserHarnessContext
   /** Throws once the user has taken control (or the lease lapsed), like every browser tool. */
   assertLeaseActive(method: string): void
+  modules: HarnessModules
   definitions: ToolDefinition[]
   groupId: string | null
+  groupInit: Promise<void> | null
+  closed: boolean
   refreshTimer: ReturnType<typeof setInterval>
 }
 
@@ -72,7 +77,7 @@ async function harnessModules() {
 }
 
 function definitionsFor(
-  modules: Awaited<ReturnType<typeof harnessModules>>,
+  modules: HarnessModules,
   getContext: () => RadiusAgentHostBrowserHarnessContext,
 ): ToolDefinition[] {
   const execute = async (method: string, params: Record<string, unknown> | undefined): Promise<ToolResult> => (
@@ -88,8 +93,10 @@ function definitionsFor(
 }
 
 /** The MCP tool list. Definitions are built with an unused executor: only names, schemas and text are read. */
-export async function listOutsideBrowserTools(): Promise<OutsideBrowserTool[]> {
-  const modules = await harnessModules()
+export async function listOutsideBrowserTools(
+  options: { loadModules?: () => Promise<HarnessModules> } = {},
+): Promise<OutsideBrowserTool[]> {
+  const modules = await (options.loadModules ?? harnessModules)()
   const unused = async (): Promise<ToolResult> => ({ content: [], isError: true })
   return outsideBrowserTools([
     ...modules.factory.createBrowserHarnessToolDefinitions(unused),
@@ -104,13 +111,22 @@ function automationError(code: string, message: string): Error {
 export async function openOutsideBrowserSession(
   socket: Socket,
   host: OutsideBrowserHost,
-  options: { windowId?: string } = {},
+  options: { windowId?: string; loadModules?: () => Promise<HarnessModules> } = {},
 ): Promise<{ sessionId: string; windowId: string }> {
+  if (socket.destroyed) {
+    throw automationError('INVALID_REQUEST', 'Socket closed before browser session opened')
+  }
   const target = host.hostWindow(options.windowId)
   if (!target || target.webContents.isDestroyed()) {
     throw automationError('WINDOW_NOT_READY', 'No Radius browser window is open to host agent tabs')
   }
-  const modules = await harnessModules()
+  const modules = await (options.loadModules ?? harnessModules)()
+  if (socket.destroyed) {
+    throw automationError('INVALID_REQUEST', 'Socket closed before browser session opened')
+  }
+  if (target.webContents.isDestroyed()) {
+    throw automationError('WINDOW_NOT_READY', 'No Radius browser window is open to host agent tabs')
+  }
   const id = randomUUID()
   const controlLease = modules.lease.createBrowserHarnessControlLease({
     requestId: `outside-${id}`,
@@ -122,21 +138,27 @@ export async function openOutsideBrowserSession(
   // it does for a Radius chat.
   modules.cursor.registerBrowserHarnessCursorTurn(controlLease, target.webContents)
   const context = outsideBrowserContext({ sessionId: id, controlLease })
-  const refreshTimer = setInterval(() => {
-    // A user takeover makes refresh fail; the lease then stays stopped until the session ends.
-    modules.lease.refreshBrowserHarnessControlLease(controlLease)
-  }, LEASE_REFRESH_MS)
-  refreshTimer.unref?.()
   const session: OutsideBrowserSession = {
     id,
     socket,
     windowId: target.windowId,
     context,
     assertLeaseActive: (method) => modules.lease.assertBrowserHarnessControlLeaseActive(controlLease, method),
+    modules,
     definitions: definitionsFor(modules, () => context),
     groupId: null,
-    refreshTimer,
+    groupInit: null,
+    closed: false,
+    refreshTimer: setInterval(() => {
+      if (session.closed || socket.destroyed) {
+        void closeOutsideBrowserSession(id)
+        return
+      }
+      // A user takeover makes refresh fail; the lease then stays stopped until the session ends.
+      modules.lease.refreshBrowserHarnessControlLease(controlLease)
+    }, LEASE_REFRESH_MS),
   }
+  session.refreshTimer.unref?.()
   sessions.set(id, session)
   return { sessionId: id, windowId: target.windowId }
 }
@@ -144,7 +166,7 @@ export async function openOutsideBrowserSession(
 function requireSession(sessionId: unknown, socket: Socket): OutsideBrowserSession {
   const session = typeof sessionId === 'string' ? sessions.get(sessionId) : undefined
   // A session answers only on the connection that opened it.
-  if (!session || session.socket !== socket) {
+  if (!session || session.closed || session.socket !== socket || socket.destroyed) {
     throw automationError('INVALID_REQUEST', 'Unknown browser session; open a new one')
   }
   return session
@@ -186,48 +208,73 @@ async function openTab(
 ): Promise<McpCallToolResult> {
   const url = typeof args.url === 'string' ? args.url.trim() : ''
   if (!url) return errorResult(new Error('browser_open_tab requires url'))
-  let tabId: string | null
-  try {
-    // Tab and group commands run with the person's access, so they skip the
-    // lease check every browser tool makes: make it here, before anything opens.
-    session.assertLeaseActive(OUTSIDE_BROWSER_OPEN_TAB_TOOL)
-    tabId = idOf(await host.runCommand({
-      resource: 'tab',
-      verb: 'open',
-      subject: url,
-      options: {
-        background: true,
-        windowId: session.windowId,
-        ...(session.groupId ? { groupId: session.groupId } : {}),
-      },
-    }))
-  } catch (error) {
-    return errorResult(error)
+  while (!session.groupId && session.groupInit) {
+    await session.groupInit
   }
-  if (!tabId) return errorResult(new Error('Radius opened no tab'))
-  const notes = [`Opened ${url} in background tab ${tabId}.`]
-  if (!session.groupId) {
-    const title = typeof args.groupTitle === 'string' && args.groupTitle.trim()
-      ? args.groupTitle.trim()
-      : OUTSIDE_BROWSER_DEFAULT_GROUP_TITLE
+  if (session.closed || session.socket.destroyed) {
+    return errorResult(automationError('INVALID_REQUEST', 'Unknown browser session; open a new one'))
+  }
+  const openInGroup = async (): Promise<McpCallToolResult> => {
+    let tabId: string | null
     try {
+      // Tab and group commands run with the person's access, so they skip the
+      // lease check every browser tool makes: make it here, before anything opens.
       session.assertLeaseActive(OUTSIDE_BROWSER_OPEN_TAB_TOOL)
-      session.groupId = idOf(await host.runCommand({
-        resource: 'group',
-        verb: 'create',
-        subject: title,
-        options: { tabId, windowId: session.windowId },
+      tabId = idOf(await host.runCommand({
+        resource: 'tab',
+        verb: 'open',
+        subject: url,
+        options: {
+          background: true,
+          windowId: session.windowId,
+          ...(session.groupId ? { groupId: session.groupId } : {}),
+        },
       }))
-      if (session.groupId) notes.push(`Tabs from this session go in the "${title}" group.`)
-    } catch {
-      // The tab is usable without a group; the next open tries again.
+    } catch (error) {
+      return errorResult(error)
+    }
+    if (!tabId) return errorResult(new Error('Radius opened no tab'))
+    const notes = [`Opened ${url} in background tab ${tabId}.`]
+    if (!session.groupId && !session.closed && !session.socket.destroyed) {
+      const title = typeof args.groupTitle === 'string' && args.groupTitle.trim()
+        ? args.groupTitle.trim()
+        : OUTSIDE_BROWSER_DEFAULT_GROUP_TITLE
+      try {
+        session.assertLeaseActive(OUTSIDE_BROWSER_OPEN_TAB_TOOL)
+        session.groupId = idOf(await host.runCommand({
+          resource: 'group',
+          verb: 'create',
+          subject: title,
+          options: { tabId, windowId: session.windowId },
+        }))
+        if (session.groupId) notes.push(`Tabs from this session go in the "${title}" group.`)
+      } catch {
+        // The tab is usable without a group; the next open tries again.
+      }
+    }
+    if (session.closed || session.socket.destroyed) {
+      return errorResult(automationError('INVALID_REQUEST', 'Unknown browser session; open a new one'))
+    }
+    const claimed = await callDefinition(session, 'browser_claim_tab', { tabId })
+    return {
+      ...claimed,
+      content: [{ type: 'text', text: notes.join(' ') }, ...claimed.content],
     }
   }
-  const claimed = await callDefinition(session, 'browser_claim_tab', { tabId })
-  return {
-    ...claimed,
-    content: [{ type: 'text', text: notes.join(' ') }, ...claimed.content],
+  if (!session.groupId && !session.groupInit) {
+    let settleGroupInit!: () => void
+    const init = new Promise<void>((resolve) => {
+      settleGroupInit = resolve
+    })
+    session.groupInit = init
+    try {
+      return await openInGroup()
+    } finally {
+      if (session.groupInit === init) session.groupInit = null
+      settleGroupInit()
+    }
   }
+  return openInGroup()
 }
 
 export async function callOutsideBrowserTool(
@@ -247,9 +294,10 @@ export async function callOutsideBrowserTool(
 export async function closeOutsideBrowserSession(sessionId: string): Promise<void> {
   const session = sessions.get(sessionId)
   if (!session) return
+  session.closed = true
   sessions.delete(sessionId)
   clearInterval(session.refreshTimer)
-  const modules = await harnessModules()
+  const { modules } = session
   const lease = session.context.controlLease
   // Stop input immediately, and finish page cleanup before any other agent
   // can acquire a tab this session was driving.
