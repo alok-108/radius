@@ -58,7 +58,7 @@ class ContextWindowManagerImpl {
       ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
       ...options.config,
     }
-    this.tokenLimit = getTokenLimitForModel(options.modelId)
+    this.tokenLimit = getTokenLimitForModel(options.modelId, this.config.tokenLimits)
     
     this.currentState = options.initialState ?? {
       tokensUsed: 0,
@@ -99,10 +99,12 @@ class ContextWindowManagerImpl {
    * Update the model and recalculate token limit
    */
   setModel(modelId: string): void {
-    this.tokenLimit = getTokenLimitForModel(modelId)
+    this.tokenLimit = getTokenLimitForModel(modelId, this.config.tokenLimits)
+    const effectiveLimit = this.tokenLimit - getReservedTokens(this.tokenLimit)
     this.currentState.tokenLimit = this.tokenLimit
-    this.currentState.percentageRemaining = 
-      Math.max(0, 100 - (this.currentState.tokensUsed / this.tokenLimit) * 100)
+    this.currentState.percentageRemaining = effectiveLimit > 0
+      ? Math.max(0, 100 - (this.currentState.tokensUsed / effectiveLimit) * 100)
+      : 0
   }
 
   // ============================================================================
@@ -137,7 +139,9 @@ class ContextWindowManagerImpl {
       tokensUsed = tokenResult.total
     }
     
-    const percentageRemaining = Math.max(0, 100 - (tokensUsed / effectiveLimit) * 100)
+    const percentageRemaining = effectiveLimit > 0
+      ? Math.max(0, 100 - (tokensUsed / effectiveLimit) * 100)
+      : 0
     // Calculate how many messages should be compacted (based on effective messages)
     const { shouldCompact, isForced } = shouldTriggerCompaction(
       tokensUsed,
@@ -194,7 +198,9 @@ class ContextWindowManagerImpl {
     return {
       tokensUsed: tokenResult.total,
       tokenLimit: this.tokenLimit,
-      percentageRemaining: Math.max(0, 100 - (tokenResult.total / this.tokenLimit) * 100),
+      percentageRemaining: this.tokenLimit > 0
+        ? Math.max(0, 100 - (tokenResult.total / this.tokenLimit) * 100)
+        : 0,
     }
   }
 
@@ -227,6 +233,13 @@ class ContextWindowManagerImpl {
       )
       if (lastSummarizedIdx >= 0) {
         startIndex = lastSummarizedIdx + 1
+      } else if (this.currentSummary.clientShouldStartSendingFromInclusiveBubbleId) {
+        const effectiveStartIdx = messages.findIndex(
+          m => m.id === this.currentSummary!.clientShouldStartSendingFromInclusiveBubbleId
+        )
+        if (effectiveStartIdx >= 0) {
+          startIndex = effectiveStartIdx
+        }
       }
     }
     

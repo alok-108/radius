@@ -41,8 +41,65 @@ const TOOL_CALL_OVERHEAD_TOKENS = 20
 // Token Counter Service
 // ============================================================================
 
+interface PartCacheSignature {
+  part: unknown
+  type: string
+  text: string | undefined
+  toolName: unknown
+  args: unknown
+  result: unknown
+  data: unknown
+  output: unknown
+}
+
+function capturePartSignatures(parts: ChatMessageLike['parts']): PartCacheSignature[] {
+  if (!parts || parts.length === 0) return []
+  return parts.map((part) => {
+    const record = (part ?? {}) as Record<string, unknown>
+    return {
+      part,
+      type: typeof record.type === 'string' ? record.type : '',
+      text: typeof record.text === 'string' ? record.text : undefined,
+      toolName: record.toolName,
+      args: record.args,
+      result: record.result,
+      data: record.data,
+      output: record.output,
+    }
+  })
+}
+
+function signaturesMatch(
+  cached: readonly PartCacheSignature[],
+  parts: ChatMessageLike['parts']
+): boolean {
+  const currentLength = parts?.length ?? 0
+  if (cached.length !== currentLength) return false
+  for (let i = 0; i < currentLength; i++) {
+    const entry = cached[i]
+    const part = parts![i]
+    if (part !== entry.part) return false
+    const record = (part ?? {}) as Record<string, unknown>
+    const currentType = typeof record.type === 'string' ? record.type : ''
+    const currentText = typeof record.text === 'string' ? record.text : undefined
+    if (
+      currentType !== entry.type ||
+      currentText !== entry.text ||
+      record.toolName !== entry.toolName ||
+      record.args !== entry.args ||
+      record.result !== entry.result ||
+      record.data !== entry.data ||
+      record.output !== entry.output
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 class TokenCounterServiceImpl {
   private cache = new Map<string, TokenCountResult>()
+  private partSignatures = new Map<string, PartCacheSignature[]>()
 
   /**
    * Count tokens in a text string
@@ -69,10 +126,16 @@ class TokenCounterServiceImpl {
    * Count tokens for a single message
    */
   countMessageTokens(message: ChatMessageLike): TokenCountResult {
-    // Check cache first
+    // Check cache first, verifying the message's parts have not been replaced
+    // (e.g. by ImageStripper / truncateOldToolResults) or mutated in-place.
     const cacheKey = message.id
-    const cached = this.cache.get(cacheKey)
-    if (cached) return cached
+    if (cacheKey) {
+      const cached = this.cache.get(cacheKey)
+      const cachedSig = this.partSignatures.get(cacheKey)
+      if (cached && cachedSig && signaturesMatch(cachedSig, message.parts)) {
+        return cached
+      }
+    }
 
     const breakdown: TokenCountBreakdown = {
       text: 0,
@@ -139,8 +202,11 @@ class TokenCounterServiceImpl {
 
     const result: TokenCountResult = { total, breakdown }
 
-    // Cache the result
-    this.cache.set(cacheKey, result)
+    // Cache the result along with lightweight structural signatures
+    if (cacheKey) {
+      this.cache.set(cacheKey, result)
+      this.partSignatures.set(cacheKey, capturePartSignatures(message.parts))
+    }
 
     return result
   }
@@ -209,6 +275,7 @@ class TokenCounterServiceImpl {
    */
   invalidateCache(messageId: string): void {
     this.cache.delete(messageId)
+    this.partSignatures.delete(messageId)
   }
 
   /**
@@ -216,6 +283,7 @@ class TokenCounterServiceImpl {
    */
   clearCache(): void {
     this.cache.clear()
+    this.partSignatures.clear()
   }
 
   /**

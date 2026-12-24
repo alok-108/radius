@@ -146,22 +146,44 @@ export const DEFAULT_CONTEXT_MANAGEMENT_CONFIG: ContextManagementConfig = {
 /**
  * Get token limit for a specific model
  */
-export function getTokenLimitForModel(modelId: string | undefined): number {
-  if (!modelId) return DEFAULT_TOKEN_LIMITS['default']
-  
+export function getTokenLimitForModel(
+  modelId: string | undefined,
+  limits: Record<string, number> = DEFAULT_TOKEN_LIMITS
+): number {
+  const fallback = limits['default'] ?? DEFAULT_TOKEN_LIMITS['default']
+  if (!modelId) return fallback
+
   // Try exact match first
-  if (DEFAULT_TOKEN_LIMITS[modelId]) {
-    return DEFAULT_TOKEN_LIMITS[modelId]
+  if (modelId !== 'default' && Object.hasOwn(limits, modelId)) {
+    return limits[modelId]
   }
-  
-  // Try prefix matching for versioned models
-  for (const [key, limit] of Object.entries(DEFAULT_TOKEN_LIMITS)) {
-    if (modelId.startsWith(key) || key.startsWith(modelId)) {
-      return limit
+
+  // Prefer the most specific (longest) matching model prefix so versioned IDs
+  // like `claude-opus-4-7-20260101` or `gpt-5.3-codex-spark-latest` resolve
+  // before shorter prefixes like `claude-opus-4` or `gpt-5.3-codex`.
+  const entries = Object.entries(limits).filter(([key]) => key !== 'default')
+  let bestPrefixMatch: [string, number] | undefined
+  for (const entry of entries) {
+    if (modelId.startsWith(entry[0]) && (!bestPrefixMatch || entry[0].length > bestPrefixMatch[0].length)) {
+      bestPrefixMatch = entry
     }
   }
-  
-  return DEFAULT_TOKEN_LIMITS['default']
+  if (bestPrefixMatch) {
+    return bestPrefixMatch[1]
+  }
+
+  // Fall back to short model aliases that prefix a configured entry
+  let bestAliasMatch: [string, number] | undefined
+  for (const entry of entries) {
+    if (entry[0].startsWith(modelId) && (!bestAliasMatch || entry[0].length < bestAliasMatch[0].length)) {
+      bestAliasMatch = entry
+    }
+  }
+  if (bestAliasMatch) {
+    return bestAliasMatch[1]
+  }
+
+  return fallback
 }
 
 /**
