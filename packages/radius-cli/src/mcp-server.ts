@@ -123,19 +123,31 @@ export function createMcpServer(options: McpServerOptions) {
     return entry.pending
   }
 
+  function resetLink(current: RadiusBrowserLink, clearLink: boolean): void {
+    if (session?.link === current) session = null
+    if (clearLink && link?.current === current) link = null
+    if (clearLink && !current.isClosed) current.close()
+  }
+
   async function listTools(): Promise<McpTool[]> {
-    try {
-      const current = await ensureLink()
-      const listed = await current.command('tools', undefined, {}, LIST_TIMEOUT_MS) as { tools?: McpTool[]; instructions?: string }
-      if (typeof listed?.instructions === 'string') manual = listed.instructions
-      toolsListedEmpty = false
-      return [MANUAL_TOOL, ...(Array.isArray(listed?.tools) ? listed.tools : [])]
-    } catch {
-      // Radius is closed (or too old to have the browser resource). List nothing
-      // and say so once it can answer, so the client fetches the list again.
-      toolsListedEmpty = true
-      options.onToolsUnavailable?.()
-      return []
+    for (let attempt = 0; ; attempt += 1) {
+      let current: RadiusBrowserLink | undefined
+      try {
+        current = await ensureLink()
+        const listed = await current.command('tools', undefined, {}, LIST_TIMEOUT_MS) as { tools?: McpTool[]; instructions?: string }
+        if (typeof listed?.instructions === 'string') manual = listed.instructions
+        toolsListedEmpty = false
+        return [MANUAL_TOOL, ...(Array.isArray(listed?.tools) ? listed.tools : [])]
+      } catch (error) {
+        const notRunning = error instanceof RadiusCliError && error.code === 'RADIUS_NOT_RUNNING'
+        if (current && notRunning) resetLink(current, true)
+        if (notRunning && attempt === 0 && !closed) continue
+        // Radius is closed (or too old to have the browser resource). List nothing
+        // and say so once it can answer, so the client fetches the list again.
+        toolsListedEmpty = true
+        options.onToolsUnavailable?.()
+        return []
+      }
     }
   }
 
@@ -143,24 +155,39 @@ export function createMcpServer(options: McpServerOptions) {
     try {
       if (name === MCP_MANUAL_TOOL) {
         if (!manual) {
-          const current = await ensureLink()
-          const read = await current.command('manual', undefined, {}, LIST_TIMEOUT_MS) as { text?: string }
-          manual = typeof read?.text === 'string' ? read.text : null
+          for (let attempt = 0; ; attempt += 1) {
+            const current = await ensureLink()
+            try {
+              const read = await current.command('manual', undefined, {}, LIST_TIMEOUT_MS) as { text?: string }
+              manual = typeof read?.text === 'string' ? read.text : null
+              break
+            } catch (error) {
+              const notRunning = error instanceof RadiusCliError && error.code === 'RADIUS_NOT_RUNNING'
+              if (!notRunning || attempt > 0 || closed) {
+                if (notRunning) resetLink(current, true)
+                throw error
+              }
+              resetLink(current, true)
+            }
+          }
         }
         return manual ? textResult(manual) : textResult('The Radius browser manual is unavailable.', true)
       }
       for (let attempt = 0; ; attempt += 1) {
         const current = await ensureLink()
-        const sessionId = await ensureSession(current)
         try {
+          const sessionId = await ensureSession(current)
           return await current.command('call', sessionId, { name, arguments: args }, CALL_TIMEOUT_MS) as McpCallResult
         } catch (error) {
           // Radius restarted under us, or dropped the session: open a fresh one once.
-          const stale = error instanceof RadiusCliError
-            && (error.code === 'RADIUS_NOT_RUNNING' || (error.code === 'INVALID_REQUEST' && /browser session/i.test(error.message)))
-          if (!stale || attempt > 0 || closed) throw error
-          if (session?.link === current) session = null
-          if (error.code === 'RADIUS_NOT_RUNNING' && link?.current === current) link = null
+          const isNotRunning = error instanceof RadiusCliError && error.code === 'RADIUS_NOT_RUNNING'
+          const isStaleSession = error instanceof RadiusCliError
+            && error.code === 'INVALID_REQUEST' && /browser session/i.test(error.message)
+          if ((!isNotRunning && !isStaleSession) || attempt > 0 || closed) {
+            if (isNotRunning) resetLink(current, true)
+            throw error
+          }
+          resetLink(current, isNotRunning)
         }
       }
     } catch (error) {
@@ -202,8 +229,9 @@ export function createMcpServer(options: McpServerOptions) {
         return
       case 'tools/call': {
         const name = typeof message.params?.name === 'string' ? message.params.name : ''
-        const args = message.params?.arguments && typeof message.params.arguments === 'object'
-          ? message.params.arguments as Record<string, unknown>
+        const rawArgs = message.params?.arguments
+        const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+          ? rawArgs as Record<string, unknown>
           : {}
         if (hasId) respond(id, await callTool(name, args))
         return
@@ -219,7 +247,7 @@ export function createMcpServer(options: McpServerOptions) {
     handle,
     /** Tell the client to list tools again (Radius became reachable after an empty list). */
     notifyToolsChanged(): void {
-      if (!toolsListedEmpty) return
+      if (closed || !toolsListedEmpty) return
       toolsListedEmpty = false
       options.write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
     },
@@ -252,6 +280,8 @@ export async function runMcpServer(input: {
           clearInterval(poller)
           poller = null
           server.notifyToolsChanged()
+        }).catch(() => {
+          // Keep polling on transient reachability errors.
         })
       }, RECONNECT_POLL_MS)
       poller.unref?.()
@@ -279,7 +309,9 @@ export async function runMcpServer(input: {
   }
   // The client is gone. Close the connection first so Radius stops its browser
   // work and releases the tabs, then let pending calls settle.
-  if (poller) clearInterval(poller)
+  const activePoller = poller
+  poller = null
+  if (activePoller) clearInterval(activePoller)
   server.close()
   await Promise.all(inFlight)
 }

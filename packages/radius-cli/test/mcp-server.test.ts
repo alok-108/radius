@@ -153,3 +153,74 @@ test('close drops the connection at once, even with a call still running', async
   finish({ content: [] })
   await pending
 })
+
+test('reconnects cleanly when session-open fails with RADIUS_NOT_RUNNING on a stale link', async () => {
+  const first = fakeLink((sent) => {
+    if (sent.verb === 'tools') return { tools: TOOLS }
+    if (sent.verb === 'session-open') throw new RadiusCliError('RADIUS_NOT_RUNNING', 'Radius exited')
+    return {}
+  })
+  const second = fakeLink((sent) => {
+    if (sent.verb === 'session-open') return { sessionId: 'fresh-session' }
+    if (sent.verb === 'call') return { content: [{ type: 'text', text: `ok:${String(sent.subject)}` }] }
+    return {}
+  })
+  let connects = 0
+  const { server, written } = harness(async () => {
+    connects += 1
+    return connects === 1 ? first : second
+  })
+
+  await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  await server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_observe', arguments: { full: true } } })
+
+  assert.equal(connects, 2)
+  assert.equal(first.isClosed, true)
+  assert.deepEqual(written[1].result, { content: [{ type: 'text', text: 'ok:fresh-session' }] })
+})
+
+test('recovers stale link during tools/list and browser_manual after RADIUS_NOT_RUNNING', async () => {
+  let firstCalls = 0
+  const first = fakeLink((sent) => {
+    firstCalls += 1
+    if (sent.verb === 'tools' && firstCalls === 1) return { tools: TOOLS }
+    throw new RadiusCliError('RADIUS_NOT_RUNNING', 'Radius exited')
+  })
+  const second = fakeLink((sent) => {
+    if (sent.verb === 'manual') return { text: 'FRESH_MANUAL' }
+    if (sent.verb === 'tools') return { tools: TOOLS, instructions: 'FRESH_MANUAL' }
+    return {}
+  })
+  let connects = 0
+  const { server, written } = harness(async () => {
+    connects += 1
+    return connects === 1 ? first : second
+  })
+
+  await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  await server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: MCP_MANUAL_TOOL } })
+
+  assert.equal(connects, 2)
+  assert.equal(first.isClosed, true)
+  assert.deepEqual(written[1].result, { content: [{ type: 'text', text: 'FRESH_MANUAL' }] })
+})
+
+test('normalizes array tool arguments to empty object and suppresses notifications after close', async () => {
+  const link = fakeLink((sent) => {
+    if (sent.verb === 'session-open') return { sessionId: 's1' }
+    if (sent.verb === 'call') return { content: [{ type: 'text', text: JSON.stringify(sent.options.arguments) }] }
+    return {}
+  })
+  const { server, written } = harness(async () => link)
+  await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_tabs', arguments: ['invalid'] } })
+  assert.deepEqual(written[0].result, { content: [{ type: 'text', text: '{}' }] })
+
+  const down = harness(async () => {
+    throw new RadiusCliError('RADIUS_NOT_RUNNING', 'Radius is not running')
+  })
+  await down.server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+  assert.equal(down.written.length, 1)
+  down.server.close()
+  down.server.notifyToolsChanged()
+  assert.equal(down.written.length, 1)
+})
