@@ -571,6 +571,9 @@ export class RadiusAutomationEventBroker {
       snapshot.groups.some((group) => group.id === groupId)))) {
       return { ok: false, code: 'GROUP_NOT_FOUND', message: `Group ${requestedGroup} was not found` }
     }
+    for (const existing of this.subscribers) {
+      if (existing.writer.destroyed) this.subscribers.delete(existing)
+    }
     const subscriber: AutomationEventSubscriber = {
       filters: {
         ...(windowId ? { windowId } : {}),
@@ -583,6 +586,10 @@ export class RadiusAutomationEventBroker {
   }
 
   writeInitialSnapshots(subscriber: AutomationEventSubscriber, timestamp = new Date().toISOString()): void {
+    if (subscriber.writer.destroyed) {
+      this.subscribers.delete(subscriber)
+      return
+    }
     const snapshots = [...this.snapshots.entries()]
       .filter(([windowId, snapshot]) => {
         if (subscriber.filters.windowId && windowId !== subscriber.filters.windowId) return false
@@ -602,7 +609,7 @@ export class RadiusAutomationEventBroker {
         groupIds: allSnapshotGroupIds(deliveredSnapshot),
         tabIds: allSnapshotTabIds(deliveredSnapshot),
       })
-      this.write(subscriber, event)
+      if (!this.write(subscriber, event)) return
     }
   }
 
@@ -632,8 +639,13 @@ export class RadiusAutomationEventBroker {
       ...(input.windowId ? { windowId: input.windowId } : {}),
       ...scope,
     })
-    for (const subscriber of this.subscribers) {
-      if (subscriber.writer.destroyed || !eventMatchesFilters(event, subscriber.filters)) continue
+    for (const subscriber of [...this.subscribers]) {
+      if (!this.subscribers.has(subscriber)) continue
+      if (subscriber.writer.destroyed) {
+        this.subscribers.delete(subscriber)
+        continue
+      }
+      if (!eventMatchesFilters(event, subscriber.filters)) continue
       this.write(subscriber, event)
     }
     return event
@@ -670,9 +682,22 @@ export class RadiusAutomationEventBroker {
     }
   }
 
-  private write(subscriber: AutomationEventSubscriber, event: RadiusAutomationEvent): void {
-    if (subscriber.writer.destroyed) return
+  private write(subscriber: AutomationEventSubscriber, event: RadiusAutomationEvent): boolean {
+    if (subscriber.writer.destroyed) {
+      this.subscribers.delete(subscriber)
+      return false
+    }
     const projected = eventForSubscriber(event, subscriber)
-    subscriber.writer.write(`${JSON.stringify(projected)}\n`)
+    try {
+      subscriber.writer.write(`${JSON.stringify(projected)}\n`)
+      if (subscriber.writer.destroyed) {
+        this.subscribers.delete(subscriber)
+        return false
+      }
+      return true
+    } catch {
+      this.subscribers.delete(subscriber)
+      return false
+    }
   }
 }

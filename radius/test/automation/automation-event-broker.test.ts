@@ -388,3 +388,98 @@ test('removes subscribers when their writer closes and never replays prior live 
   if (laterSubscription.ok) broker.writeInitialSnapshots(laterSubscription.subscriber)
   assert.deepEqual(later.events, [])
 })
+
+test('isolates throwing subscribers on publish and evicts failed writers', () => {
+  const broker = new RadiusAutomationEventBroker('instance-test')
+  let brokenWrites = 0
+  const broken: AutomationEventWriter = {
+    destroyed: false,
+    write: () => {
+      brokenWrites += 1
+      throw new Error('EPIPE')
+    },
+  }
+  const healthy = writer()
+  assert.equal(broker.addSubscriber({}, broken).ok, true)
+  assert.equal(broker.addSubscriber({}, healthy).ok, true)
+
+  broker.publish({ event: 'command.started', timestamp: '2026-08-21T20:00:00.000Z', payload: { requestId: 'first' } })
+  broker.publish({ event: 'command.finished', timestamp: '2026-08-21T20:00:01.000Z', payload: { requestId: 'second' } })
+
+  assert.equal(brokenWrites, 1)
+  assert.deepEqual(healthy.events.map((event) => (event.payload as { requestId: string }).requestId), ['first', 'second'])
+})
+
+test('evicts failing writers during writeInitialSnapshots without throwing', () => {
+  const broker = new RadiusAutomationEventBroker('instance-test')
+  broker.publishRendererEvent('window_1', {
+    event: 'window.ready',
+    timestamp: '2026-08-21T20:00:00.000Z',
+    payload: snapshot(),
+  })
+  broker.publishRendererEvent('window_2', {
+    event: 'window.ready',
+    timestamp: '2026-08-21T20:00:01.000Z',
+    payload: snapshot({ workspaceRevision: 2 }),
+  })
+
+  let snapshotWrites = 0
+  const broken: AutomationEventWriter = {
+    destroyed: false,
+    write: () => {
+      snapshotWrites += 1
+      broken.destroyed = true
+      throw new Error('socket closed')
+    },
+  }
+  const sub = broker.addSubscriber({}, broken)
+  assert.equal(sub.ok, true)
+  if (sub.ok) broker.writeInitialSnapshots(sub.subscriber)
+  broker.publish({ event: 'command.started', timestamp: '2026-08-21T20:00:02.000Z', payload: { requestId: 'after' } })
+
+  assert.equal(snapshotWrites, 1)
+})
+
+test('prunes destroyed subscribers automatically on publish and addSubscriber', () => {
+  const broker = new RadiusAutomationEventBroker('instance-test')
+  broker.publishRendererEvent('window_1', {
+    event: 'window.ready',
+    timestamp: '2026-08-21T20:00:00.000Z',
+    payload: snapshot(),
+  })
+
+  let staleWrites = 0
+  const stale: AutomationEventWriter = {
+    destroyed: false,
+    write: () => {
+      staleWrites += 1
+    },
+  }
+  assert.equal(broker.addSubscriber({ windowId: 'window_1' }, stale).ok, true)
+  stale.destroyed = true
+
+  // Even an unmatched event prunes already-destroyed subscribers from the broker set.
+  broker.publish({ event: 'command.started', timestamp: '2026-08-21T20:00:01.000Z', payload: { requestId: 'other' } }, { windowId: 'window_2' })
+  stale.destroyed = false
+  broker.publish({ event: 'command.finished', timestamp: '2026-08-21T20:00:02.000Z', payload: { requestId: 'target' } }, { windowId: 'window_1' })
+
+  assert.equal(staleWrites, 0)
+
+  // Adding a new subscriber also prunes prior destroyed writers before any publish runs.
+  let secondWrites = 0
+  const staleBeforeSubscribe: AutomationEventWriter = {
+    destroyed: false,
+    write: () => {
+      secondWrites += 1
+    },
+  }
+  assert.equal(broker.addSubscriber({ windowId: 'window_1' }, staleBeforeSubscribe).ok, true)
+  staleBeforeSubscribe.destroyed = true
+  const healthy = writer()
+  assert.equal(broker.addSubscriber({ windowId: 'window_1' }, healthy).ok, true)
+  staleBeforeSubscribe.destroyed = false
+  broker.publish({ event: 'command.finished', timestamp: '2026-08-21T20:00:03.000Z', payload: { requestId: 'live' } }, { windowId: 'window_1' })
+
+  assert.equal(secondWrites, 0)
+  assert.deepEqual(healthy.events.map((event) => (event.payload as { requestId: string }).requestId), ['live'])
+})
